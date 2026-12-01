@@ -4,6 +4,7 @@ import { DEFAULT_EXCLUDES } from './core/exclude';
 import type { PathMode } from './core/paths';
 import type { ConflictPolicy } from './core/uploadPolicy';
 import { normalizeRemotePath } from './core/url';
+import { normalizeWorkspaceLocation, type WorkspaceLocation } from './core/workspaceLocation';
 
 export const SECRET_KEY = 'kaggleConnector.serverUrl';
 
@@ -103,6 +104,10 @@ export function getKeepAliveEnabled(): boolean {
 
 export function getKeepAliveIntervalMinutes(): number {
   const value = configuration().get<number>('keepAliveIntervalMinutes', 10);
+  return clampKeepAliveIntervalMinutes(value);
+}
+
+export function clampKeepAliveIntervalMinutes(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return 10;
   }
@@ -112,6 +117,10 @@ export function getKeepAliveIntervalMinutes(): number {
 export function getAutoCdRemoteDir(): boolean {
   const value = configuration().get<boolean>('autoCdRemoteDir', true);
   return typeof value === 'boolean' ? value : true;
+}
+
+export function getWorkspaceLocation(): WorkspaceLocation {
+  return normalizeWorkspaceLocation(configuration().get<string>('workspaceLocation', 'explorer'));
 }
 
 async function updateSetting(key: string, value: unknown): Promise<void> {
@@ -125,7 +134,7 @@ export async function setRemoteDir(value: string): Promise<void> {
   const normalized = normalizeRemotePath(value);
   if (!normalized) {
     throw new KaggleError('badRequest', '工作目录不能为空', {
-      hint: '填写一个可写目录，例如 news_recommender；Kaggle 上实际位于 /kaggle/working。'
+      hint: '请填写一个可写目录，例如 news_recommender（Kaggle 上实际位于 /kaggle/working）。'
     });
   }
   await updateSetting('remoteDir', normalized);
@@ -133,4 +142,22 @@ export async function setRemoteDir(value: string): Promise<void> {
 
 export async function setPathMode(value: PathMode): Promise<void> {
   await updateSetting('pathMode', value === 'basename' ? 'basename' : 'workspaceRelative');
+}
+
+export async function setWorkspaceLocation(value: WorkspaceLocation): Promise<void> {
+  const normalized = normalizeWorkspaceLocation(value);
+  const config = configuration();
+  const inspected = config.inspect<string>('workspaceLocation');
+  await config.update('workspaceLocation', normalized, vscode.ConfigurationTarget.Global);
+  if (inspected?.workspaceValue !== undefined) {
+    await config.update('workspaceLocation', normalized, vscode.ConfigurationTarget.Workspace);
+  }
+}
+
+export async function setKeepAliveEnabled(enabled: boolean): Promise<void> {
+  await updateSetting('keepAlive', Boolean(enabled));
+}
+
+export async function setKeepAliveIntervalMinutes(minutes: number): Promise<void> {
+  await updateSetting('keepAliveIntervalMinutes', clampKeepAliveIntervalMinutes(minutes));
 }

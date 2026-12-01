@@ -287,7 +287,7 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
     this.promptOffered = true;
     const install = '安装 Jupyter 扩展';
     const choice = await vscode.window.showInformationMessage(
-      '已保存 Kaggle Jupyter URL。安装 Jupyter 扩展后可在 Notebook 内核选择器中选择 “Kaggle Connector → Kaggle Jupyter Server”；不安装不影响上传。',
+      '已保存 Kaggle Jupyter URL。安装 Jupyter 扩展后可在 Notebook 内核选择器中选择“Kaggle Connector → Kaggle Jupyter Server”；不安装不影响上传。',
       install
     );
     if (choice === install) {

@@ -1,28 +1,54 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { JupyterClient, SessionProbeResult } from '../src/client';
+import type {
+  JupyterClient,
+  KeepAliveEndpoint,
+  KeepAliveOptions,
+  KeepAliveResult
+} from '../src/client';
 import { ConnectionState } from '../src/core/connectionState';
 import { KaggleError } from '../src/core/errors';
-import { KeepAliveManager } from '../src/keepAlive';
+import {
+  evaluateKeepAliveActivity,
+  KeepAliveManager,
+  parseJupyterSessions,
+  selectPrimaryKeepAliveSession,
+  type KeepAliveStatusSnapshot
+} from '../src/keepAlive';
 
 interface MockClientOptions {
   alive?: boolean;
   likelyExpired?: boolean;
   error?: KaggleError;
+  lastActivity?: string;
+  kernelLastActivity?: string;
+  previousKernelLastActivity?: string;
+  kernelSessionPath?: string;
+  activityRefreshed?: boolean;
+  endpoint?: KeepAliveEndpoint;
 }
 
 function createMockClient(options: MockClientOptions = {}): {
   client: JupyterClient;
-  calls: number[];
+  calls: Array<{ deadlineMs: number; options?: KeepAliveOptions }>;
 } {
-  const calls: number[] = [];
+  const calls: Array<{ deadlineMs: number; options?: KeepAliveOptions }> = [];
   const client = {
-    keepAlive: async (deadlineMs: number): Promise<SessionProbeResult> => {
-      calls.push(deadlineMs);
+    keepAlive: async (
+      deadlineMs: number,
+      keepAliveOptions?: KeepAliveOptions
+    ): Promise<KeepAliveResult> => {
+      calls.push({ deadlineMs, options: keepAliveOptions });
       return {
         alive: options.alive ?? true,
         likelyExpired: options.likelyExpired ?? false,
-        error: options.error
+        error: options.error,
+        lastActivity: options.lastActivity,
+        kernelLastActivity: options.kernelLastActivity,
+        previousKernelLastActivity: options.previousKernelLastActivity,
+        kernelSessionPath: options.kernelSessionPath,
+        activityRefreshed: options.activityRefreshed,
+        endpoint: options.endpoint
       };
     }
   } as unknown as JupyterClient;
@@ -127,7 +153,7 @@ test('triggerNow pings successfully and logs activity refresh', async () => {
   const ok = await manager.triggerNow();
   assert.equal(ok, true);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0], 5000);
+  assert.equal(calls[0].deadlineMs, 5000);
   assert.equal(manager.getLastPingAt(), 1700000000000);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /\[保活\] Kaggle 会话活跃时间已刷新/);
@@ -236,6 +262,243 @@ test('scheduled timer tick triggers keep-alive ping', async () => {
 
   assert.equal(calls.length, 1);
   assert.match(logs[0], /\[保活\] Kaggle 会话活跃时间已刷新/);
+
+  manager.dispose();
+});
+
+test('evaluateKeepAliveActivity checks timestamp advancement and recent clock window', () => {
+  const serverNowMs = Date.parse('2026-11-25T03:10:00.000Z');
+  assert.equal(evaluateKeepAliveActivity({ serverNowMs }), undefined);
+  assert.equal(evaluateKeepAliveActivity({ lastActivity: 'not-a-date', serverNowMs }), undefined);
+  assert.equal(
+    evaluateKeepAliveActivity({
+      lastActivity: '2026-11-25T03:09:45.000Z',
+      serverNowMs
+    }),
+    true
+  );
+  assert.equal(
+    evaluateKeepAliveActivity({
+      lastActivity: '2026-11-25T03:00:00.000Z',
+      serverNowMs
+    }),
+    false
+  );
+  assert.equal(
+    evaluateKeepAliveActivity({
+      lastActivity: '2026-11-25T03:05:00.000Z',
+      previousLastActivity: '2026-11-25T03:00:00.000Z',
+      serverNowMs
+    }),
+    true
+  );
+  assert.equal(
+    evaluateKeepAliveActivity({
+      lastActivity: '2026-11-25T03:00:00.000Z',
+      previousLastActivity: '2026-11-25T03:00:00.000Z',
+      serverNowMs
+    }),
+    false
+  );
+});
+
+test('KeepAliveManager reschedules immediately when interval changes', () => {
+  const state = new ConnectionState();
+  state.syncUrl('https://host/proxy');
+  const ticket = state.beginProbe('https://host/proxy');
+  if (ticket) state.completeProbe(ticket, true);
+
+  let intervalMs = 600_000;
+  let clearedCount = 0;
+  const scheduled: number[] = [];
+  const snapshots: KeepAliveStatusSnapshot[] = [];
+  const nowMs = 1_700_000_000_000;
+
+  const manager = new KeepAliveManager({
+    clientFactory: () => createMockClient().client,
+    loadUrl: async () => 'https://host/proxy',
+    isEnabled: () => true,
+    getIntervalMs: () => intervalMs,
+    getDeadlineMs: () => 5000,
+    state,
+    log: () => {},
+    onDidChange: (status) => snapshots.push(status),
+    now: () => nowMs,
+    setTimer: (_fn, ms) => {
+      scheduled.push(ms);
+      return scheduled.length as unknown as NodeJS.Timeout;
+    },
+    clearTimer: () => {
+      clearedCount += 1;
+    }
+  });
+
+  manager.sync();
+  assert.deepEqual(scheduled, [600_000]);
+  assert.equal(manager.getStatus().nextPingAt, nowMs + 600_000);
+
+  // Calling sync with same interval does not reset timer.
+  manager.sync();
+  assert.deepEqual(scheduled, [600_000]);
+  assert.equal(clearedCount, 0);
+
+  // Changing interval immediately reschedules.
+  intervalMs = 120_000;
+  manager.sync();
+  assert.deepEqual(scheduled, [600_000, 120_000]);
+  assert.equal(clearedCount, 1);
+  assert.equal(manager.getStatus().nextPingAt, nowMs + 120_000);
+  assert.ok(snapshots.length >= 2);
+
+  manager.dispose();
+});
+
+test('KeepAliveManager reports refreshed and activity-stale status snapshots', async () => {
+  const state = new ConnectionState();
+  state.syncUrl('https://host/proxy');
+  const ticket = state.beginProbe('https://host/proxy');
+  if (ticket) state.completeProbe(ticket, true);
+
+  const logs: string[] = [];
+  const snapshots: KeepAliveStatusSnapshot[] = [];
+  let nextResult: MockClientOptions = {
+    alive: true,
+    lastActivity: '2026-11-25T03:10:00.000Z',
+    activityRefreshed: true,
+    endpoint: 'kernels'
+  };
+  const seenPrev: Array<string | undefined> = [];
+
+  const manager = new KeepAliveManager({
+    clientFactory: () =>
+      ({
+        keepAlive: async (_deadlineMs: number, options?: KeepAliveOptions): Promise<KeepAliveResult> => {
+          seenPrev.push(options?.previousLastActivity);
+          return {
+            alive: nextResult.alive ?? true,
+            likelyExpired: nextResult.likelyExpired ?? false,
+            lastActivity: nextResult.lastActivity,
+            activityRefreshed: nextResult.activityRefreshed,
+            endpoint: nextResult.endpoint
+          };
+        }
+      }) as unknown as JupyterClient,
+    loadUrl: async () => 'https://host/proxy',
+    isEnabled: () => true,
+    getIntervalMs: () => 600_000,
+    getDeadlineMs: () => 5000,
+    state,
+    log: (msg) => logs.push(msg),
+    onDidChange: (status) => snapshots.push(status),
+    setTimer: () => 1 as unknown as NodeJS.Timeout,
+    clearTimer: () => {}
+  });
+
+  await manager.triggerNow();
+  assert.equal(manager.getStatus().outcome, 'refreshed');
+  assert.equal(manager.getStatus().lastActivity, '2026-11-25T03:10:00.000Z');
+  assert.equal(seenPrev[0], undefined);
+
+  nextResult = {
+    alive: true,
+    lastActivity: '2026-11-25T03:10:00.000Z',
+    activityRefreshed: false,
+    endpoint: 'contents'
+  };
+  await manager.triggerNow();
+  assert.equal(manager.getStatus().outcome, 'activity-stale');
+  assert.equal(seenPrev[1], '2026-11-25T03:10:00.000Z');
+  assert.match(logs[1], /last_activity 未刷新/);
+  assert.ok(snapshots.some((s) => s.outcome === 'running'));
+  assert.ok(snapshots.some((s) => s.outcome === 'refreshed'));
+  assert.ok(snapshots.some((s) => s.outcome === 'activity-stale'));
+
+  manager.dispose();
+});
+
+test('parseJupyterSessions and selectPrimaryKeepAliveSession locate __notebook_source__.ipynb python kernel', () => {
+  const sessions = parseJupyterSessions([
+    {
+      id: 's1',
+      path: 'run_pipeline.ipynb',
+      name: 'run_pipeline.ipynb',
+      kernel: { id: 'k-run', name: 'python3', execution_state: 'idle' }
+    },
+    {
+      id: 's2',
+      path: 'work/__notebook_source__.ipynb',
+      name: '__notebook_source__.ipynb',
+      kernel: {
+        id: 'k-main',
+        name: 'python3',
+        execution_state: 'idle',
+        last_activity: '2026-11-30T06:41:00.000Z'
+      }
+    },
+    {
+      id: 's3',
+      path: '__notebook_source__.ipynb',
+      name: '__notebook_source__.ipynb',
+      kernel: { id: 'k-r', name: 'ir', execution_state: 'idle' }
+    }
+  ]);
+
+  assert.equal(sessions.length, 3);
+  const selected = selectPrimaryKeepAliveSession(sessions);
+  assert.equal(selected?.kernelId, 'k-main');
+  assert.equal(selected?.lastActivity, '2026-11-30T06:41:00.000Z');
+
+  // Non-python __notebook_source__.ipynb is ignored.
+  assert.equal(selectPrimaryKeepAliveSession([sessions[2]!]), undefined);
+  assert.equal(selectPrimaryKeepAliveSession([sessions[0]!]), undefined);
+});
+
+test('KeepAliveManager logs primary kernel transition and kernel-busy skip', async () => {
+  const state = new ConnectionState();
+  state.syncUrl('https://host/proxy');
+  const ticket = state.beginProbe('https://host/proxy');
+  if (ticket) state.completeProbe(ticket, true);
+
+  const logs: string[] = [];
+  let response: MockClientOptions = {
+    alive: true,
+    endpoint: 'kernel',
+    kernelSessionPath: '__notebook_source__.ipynb',
+    previousKernelLastActivity: '2026-11-30T06:41:00.000Z',
+    kernelLastActivity: '2026-11-30T07:50:17.000Z',
+    lastActivity: '2026-11-30T07:50:17.000Z',
+    activityRefreshed: true
+  };
+
+  const manager = new KeepAliveManager({
+    clientFactory: () => createMockClient(response).client,
+    loadUrl: async () => 'https://host/proxy',
+    isEnabled: () => true,
+    getIntervalMs: () => 600_000,
+    getDeadlineMs: () => 5000,
+    state,
+    log: (msg) => logs.push(msg),
+    setTimer: () => 1 as unknown as NodeJS.Timeout,
+    clearTimer: () => {}
+  });
+
+  await manager.triggerNow();
+  assert.equal(manager.getStatus().outcome, 'refreshed');
+  assert.equal(manager.getStatus().endpoint, 'kernel');
+  assert.equal(manager.getStatus().kernelLastActivity, '2026-11-30T07:50:17.000Z');
+  assert.match(logs[0], /复用 __notebook_source__\.ipynb/);
+  assert.match(logs[0], /06:41:00\.000Z -> 2026-11-30T07:50:17\.000Z/);
+
+  response = {
+    alive: true,
+    endpoint: 'kernel-busy',
+    kernelSessionPath: '__notebook_source__.ipynb',
+    activityRefreshed: true
+  };
+  await manager.triggerNow();
+  assert.equal(manager.getStatus().outcome, 'refreshed');
+  assert.equal(manager.getStatus().endpoint, 'kernel-busy');
+  assert.match(logs[1], /正在运行，跳过心跳/);
 
   manager.dispose();
 });

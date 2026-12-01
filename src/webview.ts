@@ -1,12 +1,19 @@
 import * as vscode from 'vscode';
 import { JupyterClient } from './client';
 import {
+  clampKeepAliveIntervalMinutes,
+  getKeepAliveEnabled,
+  getKeepAliveIntervalMinutes,
   getPathMode,
   getProbeTimeoutMs,
   getRemoteDir,
+  getWorkspaceLocation,
   SECRET_KEY,
+  setKeepAliveEnabled,
+  setKeepAliveIntervalMinutes,
   setPathMode,
-  setRemoteDir
+  setRemoteDir,
+  setWorkspaceLocation
 } from './config';
 import type { ConnectionState } from './core/connectionState';
 import {
@@ -17,13 +24,21 @@ import {
 } from './core/errors';
 import type { PathMode } from './core/paths';
 import { normalizeRemotePath, normalizeServerUrl } from './core/url';
+import {
+  normalizeWorkspaceLocation,
+  type WorkspaceLocation
+} from './core/workspaceLocation';
 import type { ProbeCoordinator } from './probe';
+import type { WorkspaceViewController } from './workspaceWebview';
 
 interface ViewState {
   url: string;
   remoteDir: string;
   pathMode: PathMode;
-  hasUrl: boolean;
+  workspaceLocation: WorkspaceLocation;
+  keepAlive: boolean;
+  keepAliveIntervalMinutes: number;
+  connected: boolean;
 }
 
 interface SaveMessage {
@@ -31,10 +46,9 @@ interface SaveMessage {
   url?: string;
   remoteDir?: string;
   pathMode?: string;
-}
-
-interface ClearMessage {
-  type: 'clearUrl';
+  workspaceLocation?: string;
+  keepAlive?: boolean;
+  keepAliveIntervalMinutes?: number;
 }
 
 interface ReadyMessage {
@@ -48,11 +62,23 @@ interface AutosaveMessage {
   pathMode?: string;
 }
 
+interface SetWorkspaceLocationMessage {
+  type: 'setWorkspaceLocation';
+  workspaceLocation?: string;
+}
+
+interface SetKeepAliveMessage {
+  type: 'setKeepAlive';
+  keepAlive?: boolean;
+  keepAliveIntervalMinutes?: number;
+}
+
 type IncomingMessage =
   | SaveMessage
-  | ClearMessage
   | ReadyMessage
-  | AutosaveMessage;
+  | AutosaveMessage
+  | SetWorkspaceLocationMessage
+  | SetKeepAliveMessage;
 
 export class ConnectionViewProvider implements vscode.WebviewViewProvider {
   static readonly viewType = 'kaggleConnector.connection';
@@ -69,24 +95,33 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     private readonly log: (message: string) => void,
     private readonly connectionState: ConnectionState,
     private readonly probes: ProbeCoordinator,
-    private readonly onWorkingDirSync?: (options?: { force?: boolean }) => void
+    private readonly onWorkingDirSync?: (options?: { force?: boolean }) => void,
+    private readonly embeddedWorkspace?: WorkspaceViewController,
+    private readonly showOutput?: () => void
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    this.embeddedWorkspace?.attach(view.webview);
     view.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')]
     };
     // Register the listener before loading HTML so the webview's initial
     // "ready" message cannot race with provider setup.
-    view.webview.onDidReceiveMessage((message: IncomingMessage) => {
-      void this.handleMessage(message);
+    view.webview.onDidReceiveMessage((message: unknown) => {
+      void this.dispatchMessage(message);
+    });
+    view.onDidChangeVisibility(() => {
+      if (view.visible) {
+        this.embeddedWorkspace?.onBecameVisible();
+      }
     });
     view.onDidDispose(() => {
       if (this.view === view) {
         this.view = undefined;
       }
+      this.embeddedWorkspace?.detach(view.webview);
     });
     view.webview.html = this.html(view.webview);
     void this.refresh();
@@ -102,20 +137,97 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  async triggerSaveAndConnect(): Promise<boolean> {
+    if (!this.view) {
+      return false;
+    }
+    await this.post({ type: 'triggerSave' });
+    return true;
+  }
+
+  async syncWorkspaceLocation(workspaceLocation: WorkspaceLocation): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: 'workspaceLocation',
+      workspaceLocation
+    });
+  }
+
+  async syncConnectionState(connected: boolean): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: 'connectionState',
+      connected
+    });
+  }
+
+  async syncKeepAliveSettings(
+    keepAlive: boolean,
+    keepAliveIntervalMinutes: number
+  ): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: 'keepAliveSettings',
+      keepAlive,
+      keepAliveIntervalMinutes
+    });
+  }
+
   private async state(): Promise<ViewState> {
     const url = (await this.context.secrets.get(SECRET_KEY)) ?? '';
     return {
       url,
       remoteDir: getRemoteDir(),
       pathMode: getPathMode(),
-      hasUrl: Boolean(url)
+      workspaceLocation: getWorkspaceLocation(),
+      keepAlive: getKeepAliveEnabled(),
+      keepAliveIntervalMinutes: getKeepAliveIntervalMinutes(),
+      connected: this.connectionState.connected
     };
   }
 
+  private async dispatchMessage(message: unknown): Promise<void> {
+    if (this.embeddedWorkspace && (await this.embeddedWorkspace.handleMessage(message))) {
+      return;
+    }
+    await this.handleMessage(message as IncomingMessage);
+  }
+
   private async handleMessage(message: IncomingMessage): Promise<void> {
+    const isAction = message.type === 'save' || message.type === 'test';
     try {
       if (message.type === 'ready') {
         await this.refresh();
+        return;
+      }
+
+      if (message.type === 'setWorkspaceLocation') {
+        const location = normalizeWorkspaceLocation(message.workspaceLocation);
+        if (getWorkspaceLocation() !== location) {
+          await setWorkspaceLocation(location);
+        }
+        return;
+      }
+
+      if (message.type === 'setKeepAlive') {
+        if (
+          typeof message.keepAlive === 'boolean' &&
+          getKeepAliveEnabled() !== message.keepAlive
+        ) {
+          await setKeepAliveEnabled(message.keepAlive);
+        }
+        if (typeof message.keepAliveIntervalMinutes === 'number') {
+          const clamped = clampKeepAliveIntervalMinutes(message.keepAliveIntervalMinutes);
+          if (getKeepAliveIntervalMinutes() !== clamped) {
+            await setKeepAliveIntervalMinutes(clamped);
+          }
+        }
         return;
       }
 
@@ -124,89 +236,141 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
         return;
       }
 
-      if (message.type === 'clearUrl') {
-        await this.context.secrets.delete(SECRET_KEY);
-        this.connectionState.syncUrl('');
-        this.probes.invalidate();
-        this.onUrlChange('', true);
-        this.onChanged();
-        await this.refresh();
-        this.postStatus('info', '已清除 Jupyter URL');
-        return;
-      }
-
       const url = normalizeServerUrl(message.url ?? '');
       const remoteDir = normalizeRemotePath(message.remoteDir ?? '');
-      if (!remoteDir) {
-        throw new KaggleError('badRequest', '工作目录不能为空', {
-          hint: '填写一个可写目录，例如 news_recommender；Kaggle 上实际位于 /kaggle/working。'
-        });
-      }
 
       if (message.type === 'save') {
+        if (!remoteDir) {
+          throw new KaggleError('badRequest', '工作目录不能为空', {
+            hint: '请填写一个可写目录，例如 news_recommender（Kaggle 上实际位于 /kaggle/working）。'
+          });
+        }
         const pathMode: PathMode =
           message.pathMode === 'basename' ? 'basename' : 'workspaceRelative';
-        await this.context.secrets.store(SECRET_KEY, url);
-        this.connectionState.syncUrl(url);
-        this.probes.invalidate();
-        this.onUrlChange(url, true);
-        await setRemoteDir(remoteDir);
-        await setPathMode(pathMode);
-        this.onChanged();
-        await this.refresh();
-        const probe = await this.probes.probe(url);
-        if (probe.alive) {
-          this.onWorkingDirSync?.({ force: true });
-        }
-        this.postStatus(
-          'success',
-          '已保存。URL 存放在 VS Code SecretStorage，不会写入 settings.json。'
+
+        await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: '连接并保存 Kaggle',
+            cancellable: false
+          },
+          async () => {
+            await this.context.secrets.store(SECRET_KEY, url);
+            this.connectionState.syncUrl(url);
+            this.probes.invalidate();
+            this.onUrlChange(url, true);
+            await setRemoteDir(remoteDir);
+            await setPathMode(pathMode);
+            if (message.workspaceLocation !== undefined) {
+              const workspaceLocation = normalizeWorkspaceLocation(message.workspaceLocation);
+              if (getWorkspaceLocation() !== workspaceLocation) {
+                await setWorkspaceLocation(workspaceLocation);
+              }
+            }
+            if (
+              typeof message.keepAlive === 'boolean' &&
+              getKeepAliveEnabled() !== message.keepAlive
+            ) {
+              await setKeepAliveEnabled(message.keepAlive);
+            }
+            if (typeof message.keepAliveIntervalMinutes === 'number') {
+              const clamped = clampKeepAliveIntervalMinutes(message.keepAliveIntervalMinutes);
+              if (getKeepAliveIntervalMinutes() !== clamped) {
+                await setKeepAliveIntervalMinutes(clamped);
+              }
+            }
+            this.onChanged();
+            await this.refresh();
+
+            const probe = await this.probes.probeFresh(url);
+            if (!probe.alive) {
+              this.notify('error', `配置已保存，但连接失败：${shortError(probe.error)}`);
+              return;
+            }
+
+            const client = this.clientFactory(url);
+            let result = await client.test(remoteDir);
+            if (!result.exists && remoteDir) {
+              await client.ensureDirectories([remoteDir]);
+              this.log(`远端工作目录不存在，已自动创建并进入: ${remoteDir}`);
+              result = await client.test(remoteDir);
+              this.onChanged();
+            }
+            this.onWorkingDirSync?.({ force: true });
+
+            if (result.writable === false) {
+              this.notify(
+                'warning',
+                `已保存并连接，但目录“${result.path}”不可写（Kaggle 只能写 /kaggle/working）。`
+              );
+            } else {
+              this.notify(
+                'success',
+                `已保存并连接到 Kaggle：${result.path || 'Jupyter 根目录'}${result.writable === true ? '（可写）' : ''}`
+              );
+            }
+          }
         );
         return;
       }
 
       if (message.type === 'test') {
-        const client = this.clientFactory(url);
-        // A test may target an unsaved draft; only a probe of the persisted
-        // URL is allowed to flip the global connection state.
-        const persistedUrl = (await this.context.secrets.get(SECRET_KEY)) ?? '';
-        const probe =
-          persistedUrl === url
-            ? await this.probes.probeFresh(url)
-            : await client.probeSession(getProbeTimeoutMs());
-        if (!probe.alive) {
-          this.postStatus('error', shortError(probe.error));
-          return;
-        }
-        if (persistedUrl === url) {
-          // A successful test of the saved URL is an explicit intent to use
-          // this session, just like Save.
-          this.onUrlChange(url, true);
-          this.onWorkingDirSync?.({ force: true });
-        }
-        let result = await client.test(remoteDir);
-        if (!result.exists && persistedUrl === url && remoteDir) {
-          await client.ensureDirectories([remoteDir]);
-          this.log(`远端工作目录不存在，已自动创建并进入: ${remoteDir}`);
-          result = await client.test(remoteDir);
-          this.onChanged();
-        }
-        if (!result.exists) {
-          this.postStatus(
-            'warning',
-            `连接成功，但工作目录 “${result.path}” 尚不存在，保存或上传时会自动创建。`
-          );
-        } else if (result.writable === false) {
-          this.postStatus(
-            'warning',
-            `连接成功，但目录 “${result.path}” 不可写（Kaggle 只能写 /kaggle/working）。`
-          );
-        } else {
-          this.postStatus(
-            'success',
-            `连接成功：${result.path || 'Jupyter 根目录'}${result.writable === true ? '（可写）' : ''}`
-          );
-        }
+        await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: '测试 Kaggle 连接',
+            cancellable: false
+          },
+          async () => {
+            const client = this.clientFactory(url);
+            // A test may target an unsaved draft; only a probe of the persisted
+            // URL is allowed to flip the global connection state.
+            const persistedUrl = (await this.context.secrets.get(SECRET_KEY)) ?? '';
+            const probe =
+              persistedUrl === url
+                ? await this.probes.probeFresh(url)
+                : await client.probeSession(getProbeTimeoutMs());
+            if (!probe.alive) {
+              this.notify('error', `连接失败：${shortError(probe.error)}`);
+              return;
+            }
+            if (persistedUrl === url) {
+              // A successful test of the saved URL is an explicit intent to use
+              // this session, just like Save.
+              this.onUrlChange(url, true);
+              if (remoteDir) {
+                this.onWorkingDirSync?.({ force: true });
+              }
+            }
+            if (!remoteDir) {
+              this.notify('warning', '连接成功，但尚未填写工作目录，请填写后再保存。');
+              return;
+            }
+            let result = await client.test(remoteDir);
+            if (!result.exists && persistedUrl === url && remoteDir) {
+              await client.ensureDirectories([remoteDir]);
+              this.log(`远端工作目录不存在，已自动创建并进入: ${remoteDir}`);
+              result = await client.test(remoteDir);
+              this.onChanged();
+            }
+            if (!result.exists) {
+              this.notify(
+                'warning',
+                `连接成功，但工作目录“${result.path}”尚不存在，保存或上传时会自动创建。`
+              );
+            } else if (result.writable === false) {
+              this.notify(
+                'warning',
+                `连接成功，但目录“${result.path}”不可写（Kaggle 只能写 /kaggle/working）。`
+              );
+            } else {
+              this.notify(
+                'success',
+                `连接成功：${result.path || 'Jupyter 根目录'}${result.writable === true ? '（可写）' : ''}`
+              );
+            }
+          }
+        );
       }
     } catch (error) {
       if (isConnectionError(error)) {
@@ -214,11 +378,15 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
         this.probes.invalidate();
       }
       if (error instanceof KaggleError && error.kind === 'cancelled') {
-        this.postStatus('info', '已取消');
+        this.notify('info', '已取消');
         return;
       }
       this.log(`操作失败: ${describeError(error)}`);
-      this.postStatus('error', shortError(error));
+      this.notify('error', shortError(error));
+    } finally {
+      if (isAction) {
+        await this.post({ type: 'busy', busy: false });
+      }
     }
   }
 
@@ -267,8 +435,20 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private postStatus(kind: 'success' | 'warning' | 'error' | 'info', message: string): void {
-    void this.post({ type: 'status', kind, message });
+  private notify(kind: 'success' | 'warning' | 'error' | 'info', message: string): void {
+    if (kind === 'error') {
+      void vscode.window.showErrorMessage(message, '查看日志').then((choice) => {
+        if (choice === '查看日志') {
+          this.showOutput?.();
+        }
+      });
+      return;
+    }
+    if (kind === 'warning') {
+      void vscode.window.showWarningMessage(message);
+      return;
+    }
+    void vscode.window.showInformationMessage(message);
   }
 
   private async post(message: unknown): Promise<void> {
@@ -276,16 +456,24 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
   }
 
   private html(webview: vscode.Webview): string {
+    const workspaceStyleUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'media', 'workspace.css')
+    );
     const styleUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.extensionUri, 'media', 'webview.css')
     );
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.extensionUri, 'media', 'webview.js')
     );
+    const workspaceScriptUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'media', 'workspace.js')
+    );
     const csp = [
       "default-src 'none'",
       `style-src ${webview.cspSource}`,
-      `script-src ${webview.cspSource}`
+      `script-src ${webview.cspSource}`,
+      'img-src data:',
+      'font-src data:'
     ].join('; ');
 
     return `<!DOCTYPE html>
@@ -294,10 +482,11 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="${workspaceStyleUri}">
   <link rel="stylesheet" href="${styleUri}">
   <title>Kaggle Connector</title>
 </head>
-<body>
+<body data-location="sidebar">
   <div id="app" class="app">
     <section id="settingsPane" class="settings-pane" aria-label="连接设置">
       <div class="settings-scroll">
@@ -308,10 +497,10 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
             </button>
           </div>
-          <div class="row">
-            <input id="url" type="password" autocomplete="off" spellcheck="false"
+          <div class="row url-row">
+            <input id="url" type="text" autocomplete="off" spellcheck="false"
               placeholder="https://kkb-production.jupyter-proxy.kaggle.net/k/.../proxy">
-            <button id="toggle" class="secondary" type="button">显示</button>
+            <button id="save" class="secondary" type="button">连接</button>
           </div>
 
           <div class="label-row">
@@ -323,35 +512,94 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
           <input id="remoteDir" type="text" autocomplete="off" spellcheck="false"
             placeholder="例如 news_recommender">
 
+          <div class="field-grid">
+            <div class="field-col">
+              <div class="label-row">
+                <label for="pathMode">路径策略</label>
+                <button class="info-button" type="button" data-help="pathMode" aria-label="路径策略说明" aria-expanded="false" title="查看说明">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                </button>
+              </div>
+              <select id="pathMode">
+                <option value="workspaceRelative">保留相对路径</option>
+                <option value="basename">仅文件名</option>
+              </select>
+            </div>
+
+            <div class="field-col">
+              <div class="label-row">
+                <label for="workspaceLocation">工作区位置</label>
+                <button class="info-button" type="button" data-help="workspaceLocation" aria-label="工作区显示位置说明" aria-expanded="false" title="查看说明">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                </button>
+              </div>
+              <select id="workspaceLocation">
+                <option value="explorer">资源管理器</option>
+                <option value="sidebar">插件页</option>
+              </select>
+            </div>
+          </div>
+
           <div class="label-row">
-            <label for="pathMode">路径策略</label>
-            <button class="info-button" type="button" data-help="pathMode" aria-label="路径策略说明" aria-expanded="false" title="查看说明">
+            <label for="keepAlive">自动保活</label>
+            <button class="info-button" type="button" data-help="keepAlive" aria-label="自动保活说明" aria-expanded="false" title="查看说明">
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
             </button>
           </div>
-          <select id="pathMode">
-            <option value="workspaceRelative">保留工作区相对路径</option>
-            <option value="basename">仅文件名</option>
-          </select>
-
-          <div class="actions">
-            <button id="save" type="button">保存</button>
-            <button id="test" class="secondary" type="button">测试连接</button>
-            <button id="clear" class="secondary hidden" type="button">清除 URL</button>
+          <div class="row keepalive-row">
+            <select id="keepAlive" aria-label="自动保活开关">
+              <option value="true">开启</option>
+              <option value="false">关闭</option>
+            </select>
+            <div class="interval-field">
+              <input id="keepAliveInterval" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="保活间隔（分钟）">
+              <span class="interval-unit">分钟</span>
+            </div>
           </div>
-
-          <div id="status" class="status"></div>
         </div>
         <div id="settingsScrollbar" class="custom-scrollbar" aria-hidden="true">
           <div id="settingsScrollbarThumb" class="custom-scrollbar-thumb"></div>
         </div>
       </div>
     </section>
+
+    <div id="paneSash" class="pane-sash hidden" role="separator" aria-orientation="horizontal" aria-label="调整设置区与工作区高度" tabindex="0"></div>
+
+    <section id="workspacePane" class="workspace-pane hidden" aria-label="Kaggle Workspace">
+      <div class="workspace-header">
+        <button id="workspaceToggle" class="workspace-title-btn" type="button" aria-expanded="true" aria-label="Kaggle Workspace">
+          <span class="workspace-chevron" aria-hidden="true">
+            <svg viewBox="0 0 16 16"><path d="M5.7 13.7L5 13l4.6-4.6L5 3.7l.7-.7 5 5v.7l-5 5z"/></svg>
+          </span>
+          <span class="workspace-title">KAGGLE WORKSPACE</span>
+        </button>
+        <div class="workspace-actions">
+          <button id="workspaceNewFile" class="workspace-icon-btn hidden" type="button" title="新建文件..." aria-label="新建文件">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M9.5 1.1l3.4 3.5.1.4v2h-1V6H8V2H3v11h4v1H2.5l-.5-.5v-12l.5-.5h6.7l.3.1zM9 2v3h2.9L9 2zm4 14h-1v-3H9v-1h3V9h1v3h3v1h-3v3z"/></svg>
+          </button>
+          <button id="workspaceNewFolder" class="workspace-icon-btn hidden" type="button" title="新建文件夹..." aria-label="新建文件夹">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M14.5 2H7.71l-.85-.85L6.51 1h-5l-.5.5v11l.5.5H7v-1H2V6h4.5l.35-.15.86-.86H14v2h1V2.5l-.5-.5zM6.29 5H2V2h4.29l.86.85.35.15H14v1H7.5l-.35.15-.86.85zM13 16h-1v-3H9v-1h3V9h1v3h3v1h-3v3z"/></svg>
+          </button>
+          <button id="workspaceRefresh" class="workspace-icon-btn" type="button" title="刷新" aria-label="刷新">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M4.681 3H2V2h3.5l.5.5V6H5V4a5 5 0 1 0 4.53-.761l.302-.954A6 6 0 1 1 4.681 3z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="workspaceBodyWrap" class="contents-scroll">
+        <div id="contentsBody" class="contents-body" role="tree" aria-multiselectable="true" aria-label="Kaggle Workspace 目录树"></div>
+        <div id="contentsScrollbar" class="custom-scrollbar" aria-hidden="true">
+          <div id="contentsScrollbarThumb" class="custom-scrollbar-thumb"></div>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div id="helpPopover" class="help-popover hidden" role="tooltip"></div>
+  <div id="contextMenu" class="context-menu hidden" role="menu" aria-label="远端文件操作" tabindex="-1"></div>
+  <div id="renameError" class="rename-error hidden" role="alert"></div>
 
   <script src="${scriptUri}"></script>
+  <script src="${workspaceScriptUri}"></script>
 </body>
 </html>`;
   }

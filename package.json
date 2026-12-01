@@ -1,8 +1,8 @@
 {
   "name": "kaggle-connector",
   "displayName": "Kaggle Connector",
-  "description": "右键把本地文件/文件夹上传到当前 Kaggle Jupyter 会话，支持多选、保留相对路径和文件夹递归上传。",
-  "version": "0.6.18",
+  "description": "在 VS Code 中连接运行中的 Kaggle Jupyter 会话：支持批量上传本地文件/文件夹、浏览与管理远端工作区（在线编辑、下载、新建、重命名、复制与移动）、直接选用 Kaggle 远程内核，以及会话自动保活与内核工作目录同步。",
+  "version": "0.6.24",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -15,8 +15,12 @@
   "keywords": [
     "kaggle",
     "jupyter",
+    "notebook",
     "upload",
-    "notebook"
+    "remote",
+    "workspace",
+    "kernel",
+    "sync"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -46,6 +50,12 @@
         "title": "设置工作目录 (REMOTE_DIR)",
         "category": "Kaggle Connector",
         "icon": "$(folder)"
+      },
+      {
+        "command": "kaggleConnector.saveAndConnect",
+        "title": "连接并保存",
+        "category": "Kaggle Connector",
+        "icon": "$(debug-start)"
       },
       {
         "command": "kaggleConnector.testConnection",
@@ -126,7 +136,7 @@
       ],
       "view/title": [
         {
-          "command": "kaggleConnector.testConnection",
+          "command": "kaggleConnector.saveAndConnect",
           "when": "view == kaggleConnector.connection",
           "group": "navigation@3"
         },
@@ -177,7 +187,8 @@
           "id": "kaggleConnector.workspace",
           "type": "webview",
           "name": "Kaggle Workspace",
-          "visibility": "visible"
+          "visibility": "visible",
+          "when": "config.kaggleConnector.workspaceLocation != 'sidebar'"
         }
       ]
     },
@@ -304,7 +315,7 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "是否在后台定期向 Kaggle Jupyter Server 发送请求以保活会话，防止因闲置超过 40 分钟被 Kaggle 释放资源。"
+          "description": "是否在后台定期保活 Kaggle Jupyter 会话：优先复用主内核（__notebook_source__.ipynb）执行静默心跳并校验内核 last_activity，不可用时自动回退到轻量 API 探活。注：若浏览器页面触发 Kaggle 网页端交互确认弹窗，仍需在网页确认。"
         },
         "kaggleConnector.keepAliveIntervalMinutes": {
           "type": "number",
@@ -312,13 +323,27 @@
           "minimum": 1,
           "maximum": 30,
           "scope": "resource",
-          "description": "保活请求的发送间隔（分钟）。默认 10 分钟。"
+          "description": "保活请求的发送间隔（分钟，1~30）。默认 10 分钟，修改后立即生效。"
         },
         "kaggleConnector.autoCdRemoteDir": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "连接或启动远端 Python 内核时，自动将工作目录切换到 REMOTE_DIR 并将该目录加入 sys.path 与 PYTHONPATH。"
+          "description": "连接或启动远端 Python 内核时，自动将工作目录切换到已配置的工作目录（REMOTE_DIR），并将该目录加入 sys.path 与 PYTHONPATH。"
+        },
+        "kaggleConnector.workspaceLocation": {
+          "type": "string",
+          "enum": [
+            "explorer",
+            "sidebar"
+          ],
+          "enumDescriptions": [
+            "在资源管理器（Explorer）中显示 Kaggle Workspace。",
+            "在 Kaggle Connector 侧栏的连接设置下方显示 Kaggle Workspace。"
+          ],
+          "default": "explorer",
+          "scope": "window",
+          "description": "选择 Kaggle Workspace 目录树的显示位置。"
         }
       }
     }
@@ -328,7 +353,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts",
+    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts",
     "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository"
   },
   "dependencies": {

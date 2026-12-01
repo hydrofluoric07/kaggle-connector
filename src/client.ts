@@ -7,6 +7,14 @@ import {
   nonJsonError
 } from './core/errors';
 import {
+  evaluateKeepAliveActivity,
+  extractStatusLastActivity,
+  parseJupyterSessions,
+  selectPrimaryKeepAliveSession,
+  type JupyterSessionSummary,
+  type KeepAliveEndpoint
+} from './core/keepAliveActivity';
+import {
   buildKernelConfigureCwdCode,
   parseKernelConfigureCwdResult,
   splitRemoteDirParts,
@@ -21,6 +29,7 @@ import {
   kernelspecsUrl,
   normalizeRemotePath,
   normalizeServerUrl,
+  sessionsUrl,
   statusUrl
 } from './core/url';
 import { httpRequest } from './http';
@@ -47,6 +56,31 @@ export interface SessionProbeResult {
    * TLS problems, where updating the URL would not help.
    */
   likelyExpired: boolean;
+}
+
+export interface KeepAliveOptions {
+  /** Last server `last_activity` ISO timestamp observed by a previous keep-alive check. */
+  previousLastActivity?: string;
+}
+
+export type { KeepAliveEndpoint } from './core/keepAliveActivity';
+
+export interface KeepAliveResult extends SessionProbeResult {
+  /** ISO timestamp of Jupyter Server's `last_activity` reported by GET /api/status. */
+  lastActivity?: string;
+  /** ISO timestamp of the reused kernel's `last_activity` after keep-alive. */
+  kernelLastActivity?: string;
+  /** ISO timestamp of the reused kernel's `last_activity` before keep-alive. */
+  previousKernelLastActivity?: string;
+  /** Session path/name of the reused kernel (e.g. `__notebook_source__.ipynb`). */
+  kernelSessionPath?: string;
+  /**
+   * Whether keep-alive confirmed that activity was refreshed.
+   * Undefined when no valid `last_activity` was returned.
+   */
+  activityRefreshed?: boolean;
+  /** Strategy/endpoint that performed the keep-alive touch. */
+  endpoint?: KeepAliveEndpoint;
 }
 
 export interface JupyterContentsEntry {
@@ -129,10 +163,16 @@ export class JupyterClient {
         | { writable?: unknown; type?: unknown }
         | undefined;
       if (path && typeof model?.type === 'string' && model.type !== 'directory') {
+        const typeLabel =
+          model.type === 'notebook'
+            ? 'Notebook 文件'
+            : model.type === 'file'
+              ? '文件'
+              : model.type;
         throw new KaggleError(
           'badRequest',
-          `远端路径 “${path}” 是一个 ${model.type}，不是目录`,
-          { hint: '请把 REMOTE_DIR 改成目录路径，或先删除同名文件。' }
+          `远端路径“${path}”是${typeLabel}，不是目录`,
+          { hint: '请将工作目录改为目录路径，或先删除同名文件。' }
         );
       }
       return {
@@ -156,11 +196,7 @@ export class JupyterClient {
    */
   async probeSession(deadlineMs: number): Promise<SessionProbeResult> {
     try {
-      await this.requestUrl('GET', statusUrl(this.baseUrl), undefined, undefined, {
-        deadlineMs,
-        skipSessionConfirmation: true
-      });
-      this.lastSessionConfirmedAt = Date.now();
+      await this.fetchServerStatus(deadlineMs);
       return { alive: true, likelyExpired: false };
     } catch (error) {
       this.lastSessionConfirmedAt = 0;
@@ -174,26 +210,291 @@ export class JupyterClient {
   }
 
   /**
-   * Lightweight keep-alive ping against GET /api/kernels (refreshes last_activity)
-   * with automatic fallback to GET /api/status if the kernels endpoint is not available.
-   * Expired Kaggle links or timeouts return likelyExpired: true. Never throws.
+   * Session keep-alive:
+   * 1. Prefer reusing Kaggle's primary notebook kernel (`__notebook_source__.ipynb`)
+   *    discovered via GET /api/sessions:
+   *    - If the kernel is already `busy`, skip execution and confirm via GET /api/status.
+   *    - Otherwise run a silent no-op (`pass`, `silent=true, store_history=false`)
+   *      over WebSocket and verify `kernel.last_activity` via GET /api/kernels/{id}
+   *      + GET /api/status.
+   * 2. If `__notebook_source__.ipynb` is absent (or /api/sessions is unavailable),
+   *    gracefully fall back to the lightweight REST chain
+   *    (GET /api/kernels -> GET /api/status -> GET /api/contents?content=0 if stale).
+   * Never throws.
    */
-  async keepAlive(deadlineMs: number): Promise<SessionProbeResult> {
+  async keepAlive(
+    deadlineMs: number,
+    options: KeepAliveOptions = {}
+  ): Promise<KeepAliveResult> {
+    let sessions: JupyterSessionSummary[] = [];
+    let sessionsAvailable = true;
     try {
-      await this.requestUrl('GET', kernelsUrl(this.baseUrl), undefined, undefined, {
-        deadlineMs
-      });
-      return { alive: true, likelyExpired: false };
+      sessions = await this.listSessions(deadlineMs);
     } catch (error) {
       const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
       if (typed.kind === 'notFound') {
-        return this.probeSession(deadlineMs);
+        sessionsAvailable = false;
+      } else {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
+        };
       }
+    }
+
+    if (sessionsAvailable) {
+      const primary = selectPrimaryKeepAliveSession(sessions);
+      if (primary) {
+        const kernelResult = await this.keepAliveViaPrimaryKernel(primary, deadlineMs, options);
+        if (kernelResult) {
+          return kernelResult;
+        }
+      }
+    }
+
+    return this.keepAliveViaRest(deadlineMs, options);
+  }
+
+  private async keepAliveViaPrimaryKernel(
+    session: JupyterSessionSummary,
+    deadlineMs: number,
+    options: KeepAliveOptions
+  ): Promise<KeepAliveResult | undefined> {
+    const sessionPath = session.path || session.name;
+
+    if (session.executionState === 'busy') {
+      try {
+        const status = await this.fetchServerStatus(deadlineMs);
+        return {
+          alive: true,
+          likelyExpired: false,
+          endpoint: 'kernel-busy',
+          kernelSessionPath: sessionPath,
+          previousKernelLastActivity: session.lastActivity,
+          kernelLastActivity: session.lastActivity,
+          lastActivity: status.lastActivity,
+          activityRefreshed: true
+        };
+      } catch (error) {
+        this.lastSessionConfirmedAt = 0;
+        const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
+        };
+      }
+    }
+
+    try {
+      await executePythonInKernel({
+        channelsUrl: kernelChannelsUrl(this.baseUrl, session.kernelId),
+        token: this.token,
+        proxy: this.proxy,
+        timeoutMs: Math.max(deadlineMs, 10_000),
+        code: 'pass',
+        waitForReady: session.executionState === 'starting'
+      });
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (isSessionError(typed)) {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: true
+        };
+      }
+      // Kernel disappeared mid-flight or transient WS error: fall back to REST.
+      return undefined;
+    }
+
+    let kernelInfo: { executionState?: string; lastActivity?: string } | undefined;
+    try {
+      kernelInfo = await this.getKernelInfo(session.kernelId, deadlineMs);
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (isSessionError(typed) || typed.kind === 'timeout') {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: true
+        };
+      }
+      kernelInfo = undefined;
+    }
+
+    let statusLastActivity: string | undefined;
+    try {
+      const status = await this.fetchServerStatus(deadlineMs);
+      statusLastActivity = status.lastActivity;
+    } catch (error) {
+      this.lastSessionConfirmedAt = 0;
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
       return {
         alive: false,
         error: typed,
         likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
       };
+    }
+
+    const afterKernelActivity = kernelInfo?.lastActivity;
+    const serverNowMs = Date.now() + this.clockOffsetMs;
+    const activityRefreshed = afterKernelActivity
+      ? evaluateKeepAliveActivity({
+          lastActivity: afterKernelActivity,
+          previousLastActivity: session.lastActivity,
+          serverNowMs
+        })
+      : evaluateKeepAliveActivity({
+          lastActivity: statusLastActivity,
+          previousLastActivity: options.previousLastActivity,
+          serverNowMs
+        });
+
+    return {
+      alive: true,
+      likelyExpired: false,
+      endpoint: 'kernel',
+      kernelSessionPath: sessionPath,
+      previousKernelLastActivity: session.lastActivity,
+      kernelLastActivity: afterKernelActivity,
+      lastActivity: statusLastActivity,
+      activityRefreshed
+    };
+  }
+
+  private async keepAliveViaRest(
+    deadlineMs: number,
+    options: KeepAliveOptions
+  ): Promise<KeepAliveResult> {
+    let endpoint: 'kernels' | 'status' = 'kernels';
+    try {
+      await this.requestUrl('GET', kernelsUrl(this.baseUrl), undefined, undefined, {
+        deadlineMs
+      });
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (typed.kind === 'notFound') {
+        endpoint = 'status';
+      } else {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
+        };
+      }
+    }
+
+    const firstCheck = await this.checkKeepAliveStatus(
+      deadlineMs,
+      options.previousLastActivity,
+      endpoint
+    );
+    if (!firstCheck.alive || firstCheck.activityRefreshed !== false) {
+      return firstCheck;
+    }
+
+    // `last_activity` stayed stale after `/api/kernels` (or `/api/status` fallback):
+    // attempt a lightweight `GET /api/contents?content=0` touch and re-verify.
+    const touch = await this.touchContentsRoot(deadlineMs);
+    if (!touch.ok) {
+      return touch.fatalResult ?? firstCheck;
+    }
+
+    const baseline = firstCheck.lastActivity ?? options.previousLastActivity;
+    return this.checkKeepAliveStatus(deadlineMs, baseline, 'contents');
+  }
+
+  private async listSessions(deadlineMs: number): Promise<JupyterSessionSummary[]> {
+    const payload = await this.requestUrl('GET', sessionsUrl(this.baseUrl), undefined, undefined, {
+      deadlineMs
+    });
+    return parseJupyterSessions(payload);
+  }
+
+  private async getKernelInfo(
+    kernelId: string,
+    deadlineMs: number
+  ): Promise<{ executionState?: string; lastActivity?: string } | undefined> {
+    const payload = await this.requestUrl(
+      'GET',
+      kernelUrl(this.baseUrl, kernelId),
+      undefined,
+      undefined,
+      { deadlineMs }
+    );
+    if (!payload || typeof payload !== 'object') {
+      return undefined;
+    }
+    const record = payload as { execution_state?: unknown; last_activity?: unknown };
+    return {
+      executionState:
+        typeof record.execution_state === 'string' ? record.execution_state : undefined,
+      lastActivity: extractStatusLastActivity(record)
+    };
+  }
+
+  private async fetchServerStatus(deadlineMs: number): Promise<{ lastActivity?: string }> {
+    const payload = await this.requestUrl('GET', statusUrl(this.baseUrl), undefined, undefined, {
+      deadlineMs,
+      skipSessionConfirmation: true
+    });
+    this.lastSessionConfirmedAt = Date.now();
+    return { lastActivity: extractStatusLastActivity(payload) };
+  }
+
+  private async checkKeepAliveStatus(
+    deadlineMs: number,
+    previousLastActivity: string | undefined,
+    endpoint: 'kernels' | 'contents' | 'status'
+  ): Promise<KeepAliveResult> {
+    try {
+      const status = await this.fetchServerStatus(deadlineMs);
+      const activityRefreshed = evaluateKeepAliveActivity({
+        lastActivity: status.lastActivity,
+        previousLastActivity,
+        serverNowMs: Date.now() + this.clockOffsetMs
+      });
+      return {
+        alive: true,
+        likelyExpired: false,
+        lastActivity: status.lastActivity,
+        activityRefreshed,
+        endpoint
+      };
+    } catch (error) {
+      this.lastSessionConfirmedAt = 0;
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      return {
+        alive: false,
+        error: typed,
+        likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
+      };
+    }
+  }
+
+  private async touchContentsRoot(
+    deadlineMs: number
+  ): Promise<{ ok: true } | { ok: false; fatalResult?: KeepAliveResult }> {
+    try {
+      const url = new URL(this.contentsUrl(''));
+      url.searchParams.set('content', '0');
+      await this.requestUrl('GET', url.toString(), undefined, undefined, { deadlineMs });
+      return { ok: true };
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (isSessionError(typed) || typed.kind === 'timeout') {
+        return {
+          ok: false,
+          fatalResult: {
+            alive: false,
+            error: typed,
+            likelyExpired: true
+          }
+        };
+      }
+      return { ok: false };
     }
   }
 
@@ -1104,7 +1405,7 @@ function throwIfKernelDeleteFailed(result: {
       return;
     }
     if (payload.notFound === true) {
-      throw new KaggleError('notFound', '远程路径不存在（HTTP 404）', {
+      throw new KaggleError('notFound', '远端路径不存在（HTTP 404）', {
         status: 404,
         detail: 'not found'
       });

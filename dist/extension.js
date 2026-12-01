@@ -1594,7 +1594,7 @@ var KaggleError = class extends Error {
     }
   }
 };
-var URL_HINT = "\u8BF7\u91CD\u65B0\u590D\u5236 Kaggle Notebook \u2192 Run \u2192 Kaggle Jupyter Server \u4E2D\u7684 \u201CVS Code Compatible URL\u201D\uFF0C\u5E76\u5728\u4FA7\u680F\u66F4\u65B0\u3002";
+var URL_HINT = "\u8BF7\u91CD\u65B0\u590D\u5236 Kaggle Notebook \u2192 Run \u2192 Kaggle Jupyter Server \u4E2D\u7684\u201CVS Code Compatible URL\u201D\uFF0C\u5E76\u5728\u4FA7\u680F\u66F4\u65B0\u3002";
 function classifyHttpError(info) {
   const { status } = info;
   const parsed = parseJupyterBody(info.body);
@@ -1603,7 +1603,7 @@ function classifyHttpError(info) {
     return new KaggleError("redirect", `\u8BF7\u6C42\u88AB\u91CD\u5B9A\u5411\uFF08HTTP ${status}\uFF09`, {
       status,
       detail: truncate(info.location || detail, 300),
-      hint: `\u8FD9\u901A\u5E38\u610F\u5473\u7740 Kaggle \u4F1A\u8BDD\u5DF2\u7ED3\u675F\u5E76\u88AB\u8DF3\u8F6C\u5230\u767B\u5F55\u9875\u3002${URL_HINT}`
+      hint: `\u8FD9\u901A\u5E38\u8868\u793A Kaggle \u4F1A\u8BDD\u5DF2\u7ED3\u675F\u5E76\u8DF3\u8F6C\u5230\u4E86\u767B\u5F55\u9875\u3002${URL_HINT}`
     });
   }
   switch (status) {
@@ -1615,10 +1615,10 @@ function classifyHttpError(info) {
       });
     case 403: {
       if (/permission denied|read[- ]only|\/kaggle\/input/i.test(info.body)) {
-        return new KaggleError("forbidden", "\u8FDC\u7A0B\u76EE\u5F55\u4E0D\u53EF\u5199\uFF08HTTP 403\uFF09", {
+        return new KaggleError("forbidden", "\u8FDC\u7AEF\u76EE\u5F55\u4E0D\u53EF\u5199\uFF08HTTP 403\uFF09", {
           status,
           detail,
-          hint: "Kaggle \u4E0A\u53EA\u6709 /kaggle/working \u53EF\u5199\uFF1B\u8BF7\u628A REMOTE_DIR \u8BBE\u7F6E\u5230\u53EF\u5199\u76EE\u5F55\u3002"
+          hint: "Kaggle \u4E0A\u53EA\u6709 /kaggle/working \u53EF\u5199\uFF1B\u8BF7\u5C06\u5DE5\u4F5C\u76EE\u5F55\u8BBE\u7F6E\u5230\u53EF\u5199\u76EE\u5F55\u3002"
         });
       }
       return new KaggleError("auth", "\u8BBF\u95EE\u88AB\u62D2\u7EDD\uFF08HTTP 403\uFF09", {
@@ -1631,21 +1631,21 @@ function classifyHttpError(info) {
       const looksJson = isJsonHttpResponse(info.contentType, info.body);
       const isPlainNotFound = !looksJson && isPlainTextNotFoundBody(info.contentType, info.body);
       if (isFixedSessionEndpoint(info.url) || !looksJson && !isPlainNotFound) {
-        return new KaggleError("auth", "Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5DF2\u5931\u6548\uFF08\u4EE3\u7406\u8FD4\u56DE 404\uFF09", {
+        return new KaggleError("auth", "Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5DF2\u5931\u6548\uFF08HTTP 404\uFF09", {
           status,
           detail,
-          hint: `\u5931\u6548\u94FE\u63A5\u5E38\u88AB\u4EE3\u7406\u4EE5\u7EAF\u6587\u672C 404 \u62D2\u7EDD\u3002${URL_HINT}`
+          hint: `\u5F53\u524D\u94FE\u63A5\u5DF2\u65E0\u6CD5\u8BBF\u95EE\u3002${URL_HINT}`
         });
       }
-      return new KaggleError("notFound", "\u8FDC\u7A0B\u8DEF\u5F84\u4E0D\u5B58\u5728\uFF08HTTP 404\uFF09", {
+      return new KaggleError("notFound", "\u8FDC\u7AEF\u8DEF\u5F84\u4E0D\u5B58\u5728\uFF08HTTP 404\uFF09", {
         status,
         detail,
-        hint: "\u68C0\u67E5 REMOTE_DIR \u548C Jupyter URL\uFF1B\u82E5 URL \u7F3A\u5C11 /proxy \u6216\u4F1A\u8BDD\u5DF2\u7ED3\u675F\u4E5F\u4F1A\u8FD4\u56DE 404\u3002"
+        hint: "\u8BF7\u68C0\u67E5\u5DE5\u4F5C\u76EE\u5F55\u548C Jupyter URL\uFF1B\u82E5\u94FE\u63A5\u7F3A\u5C11 /proxy \u6216\u4F1A\u8BDD\u5DF2\u7ED3\u675F\u4E5F\u4F1A\u8FD4\u56DE 404\u3002"
       });
     }
     case 400:
       if (/not empty/i.test(info.body)) {
-        return new KaggleError("badRequest", "\u5DE5\u4F5C\u76EE\u5F55\u975E\u7A7A\uFF08HTTP 400\uFF09", {
+        return new KaggleError("badRequest", "\u76EE\u5F55\u975E\u7A7A\uFF08HTTP 400\uFF09", {
           status,
           detail,
           hint: "\u670D\u52A1\u5668\u7981\u6B62\u76F4\u63A5\u5220\u9664\u975E\u7A7A\u76EE\u5F55\uFF1B\u8BF7\u5148\u5220\u9664\u76EE\u5F55\u5185\u7684\u6587\u4EF6\uFF0C\u6216\u786E\u8BA4\u670D\u52A1\u5668\u5141\u8BB8\u9012\u5F52\u5220\u9664\u3002"
@@ -1654,25 +1654,25 @@ function classifyHttpError(info) {
       return new KaggleError("badRequest", "\u8BF7\u6C42\u88AB Jupyter \u62D2\u7EDD\uFF08HTTP 400\uFF09", {
         status,
         detail,
-        hint: "\u5E38\u89C1\u539F\u56E0\u662F\u8DEF\u5F84\u683C\u5F0F\u3001\u6587\u4EF6\u683C\u5F0F\u6216\u76EE\u6807\u76EE\u5F55\u51B2\u7A81\uFF1B\u65E5\u5FD7\u91CC\u6709\u670D\u52A1\u5668\u8FD4\u56DE\u7684 reason\u3002"
+        hint: "\u5E38\u89C1\u539F\u56E0\u662F\u8DEF\u5F84\u683C\u5F0F\u4E0D\u5408\u6CD5\u3001\u6587\u4EF6\u683C\u5F0F\u5F02\u5E38\u6216\u76EE\u6807\u76EE\u5F55\u51B2\u7A81\uFF0C\u53EF\u67E5\u770B\u65E5\u5FD7\u4E86\u89E3\u8BE6\u60C5\u3002"
       });
     case 409:
       return new KaggleError("badRequest", "\u76EE\u6807\u8DEF\u5F84\u5DF2\u5B58\u5728\uFF08HTTP 409\uFF09", {
         status,
         detail,
-        hint: "\u6362\u4E00\u4E2A\u76EE\u6807\u540D\u79F0\uFF0C\u6216\u5148\u5220\u9664/\u91CD\u547D\u540D\u76EE\u6807\u8DEF\u5F84\u3002"
+        hint: "\u8BF7\u6362\u4E00\u4E2A\u76EE\u6807\u540D\u79F0\uFF0C\u6216\u5148\u5220\u9664/\u91CD\u547D\u540D\u76EE\u6807\u8DEF\u5F84\u3002"
       });
     case 413:
       return new KaggleError("tooLarge", "\u6587\u4EF6\u8FC7\u5927\uFF0C\u670D\u52A1\u5668\u62D2\u7EDD\u63A5\u6536\uFF08HTTP 413\uFF09", {
         status,
         detail,
-        hint: "\u8C03\u4F4E kaggleConnector.maxFileSizeMB\uFF0C\u6216\u628A\u5927\u6587\u4EF6\u62C6\u5206\u6210\u591A\u4E2A\u6587\u4EF6/\u6539\u7528 Kaggle Dataset\u3002"
+        hint: "\u8BF7\u8C03\u4F4E\u8BBE\u7F6E\u4E2D\u7684 kaggleConnector.maxFileSizeMB\uFF0C\u6216\u6539\u7528 Kaggle Dataset \u4E0A\u4F20\u5927\u6587\u4EF6\u3002"
       });
     case 500:
       return new KaggleError("server", "Jupyter \u670D\u52A1\u5668\u4FDD\u5B58\u6587\u4EF6\u5931\u8D25\uFF08HTTP 500\uFF09", {
         status,
         detail,
-        hint: /No such file or directory|Not a directory|Permission denied/i.test(info.body) ? "\u8FDC\u7A0B\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u6216\u8DEF\u5F84\u51B2\u7A81\u3002\u63D2\u4EF6\u4F1A\u5C1D\u8BD5\u81EA\u52A8\u521B\u5EFA\u76EE\u5F55\uFF1B\u82E5\u4ECD\u5931\u8D25\u8BF7\u68C0\u67E5 REMOTE_DIR\u3002" : "\u670D\u52A1\u5668\u5185\u90E8\u9519\u8BEF\uFF1B\u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u5E76\u67E5\u770B\u65E5\u5FD7\u4E2D\u7684\u670D\u52A1\u5668\u8FD4\u56DE\u5185\u5BB9\u3002",
+        hint: /No such file or directory|Not a directory|Permission denied/i.test(info.body) ? "\u8FDC\u7AEF\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u6216\u8DEF\u5F84\u51B2\u7A81\u3002\u63D2\u4EF6\u4F1A\u5C1D\u8BD5\u81EA\u52A8\u521B\u5EFA\u76EE\u5F55\uFF1B\u82E5\u4ECD\u5931\u8D25\u8BF7\u68C0\u67E5\u5DE5\u4F5C\u76EE\u5F55\u8BBE\u7F6E\u3002" : "\u670D\u52A1\u5668\u5185\u90E8\u9519\u8BEF\uFF1B\u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u5E76\u67E5\u770B\u65E5\u5FD7\u4E86\u89E3\u8BE6\u60C5\u3002",
         retryable: true
       });
     case 502:
@@ -1681,7 +1681,7 @@ function classifyHttpError(info) {
       return new KaggleError("gateway", `Kaggle \u4EE3\u7406\u6682\u4E0D\u53EF\u7528\uFF08HTTP ${status}\uFF09`, {
         status,
         detail,
-        hint: "Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5C1A\u672A\u542F\u52A8\u3001\u5DF2\u505C\u6B62\u6216\u6B63\u5728\u91CD\u542F\uFF1B\u8BF7\u786E\u8BA4 Notebook \u4F1A\u8BDD\u4ECD\u5728\u8FD0\u884C\u3002",
+        hint: "Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5C1A\u672A\u542F\u52A8\u3001\u5DF2\u505C\u6B62\u6216\u6B63\u5728\u91CD\u542F\uFF0C\u8BF7\u786E\u8BA4 Notebook \u4F1A\u8BDD\u4ECD\u5728\u8FD0\u884C\u3002",
         retryable: true
       });
     default:
@@ -1693,10 +1693,10 @@ function classifyHttpError(info) {
   }
 }
 function nonJsonError(_url, body, status = 200) {
-  return new KaggleError("nonJson", `\u670D\u52A1\u5668\u8FD4\u56DE\u7684\u4E0D\u662F Jupyter JSON\uFF08HTTP ${status}\uFF09`, {
+  return new KaggleError("nonJson", `\u670D\u52A1\u5668\u8FD4\u56DE\u4E86\u975E\u9884\u671F\u7684\u54CD\u5E94\uFF08HTTP ${status}\uFF09`, {
     status,
     detail: truncate(body, 200),
-    hint: `\u8FD9\u901A\u5E38\u610F\u5473\u7740 URL \u5DF2\u8FC7\u671F\u5E76\u88AB\u91CD\u5B9A\u5411\u5230\u767B\u5F55\u9875\u3002${URL_HINT}`
+    hint: `\u8FD9\u901A\u5E38\u8868\u793A Kaggle \u4F1A\u8BDD\u5DF2\u8FC7\u671F\u5E76\u8DF3\u8F6C\u5230\u4E86\u767B\u5F55\u9875\u3002${URL_HINT}`
   });
 }
 function classifyNetworkError(error) {
@@ -1716,7 +1716,7 @@ function classifyNetworkError(error) {
     case "UND_ERR_BODY_TIMEOUT":
       return new KaggleError("timeout", "\u8BF7\u6C42\u8D85\u65F6", {
         detail: message,
-        hint: "\u68C0\u67E5\u7F51\u7EDC\u3001\u4EE3\u7406\u6216 Kaggle Jupyter Server\u662F\u5426\u5DF2\u8FC7\u671F",
+        hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u3001\u4EE3\u7406\uFF0C\u6216\u786E\u8BA4 Kaggle Jupyter Server \u662F\u5426\u4ECD\u5728\u8FD0\u884C\u6216\u5DF2\u8FC7\u671F\u3002",
         retryable: true,
         cause: error
       });
@@ -1724,7 +1724,7 @@ function classifyNetworkError(error) {
     case "EAI_AGAIN":
       return new KaggleError("dns", "\u65E0\u6CD5\u89E3\u6790 Kaggle \u57DF\u540D\uFF08DNS \u5931\u8D25\uFF09", {
         detail: message,
-        hint: "\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\u8BBE\u7F6E\uFF1B\u5728\u90E8\u5206\u7F51\u7EDC\u73AF\u5883\u4E0B\u9700\u8981\u914D\u7F6E kaggleConnector.proxy\u3002",
+        hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\u8BBE\u7F6E\uFF1B\u90E8\u5206\u7F51\u7EDC\u73AF\u5883\u4E0B\u9700\u8981\u5728 VS Code \u8BBE\u7F6E\u4E2D\u914D\u7F6E kaggleConnector.proxy\u3002",
         retryable: true,
         cause: error
       });
@@ -1735,7 +1735,7 @@ function classifyNetworkError(error) {
     case "ERR_PROXY_CONNECTION_FAILED":
       return new KaggleError("network", "\u65E0\u6CD5\u8FDE\u63A5 Kaggle \u670D\u52A1\u5668", {
         detail: `${code}${message ? `: ${message}` : ""}`,
-        hint: "\u68C0\u67E5\u7F51\u7EDC/\u4EE3\u7406\uFF1B\u5982\u679C\u4F7F\u7528\u672C\u5730\u4EE3\u7406\uFF0C\u8BF7\u5728\u4FA7\u680F\u8BBE\u7F6E kaggleConnector.proxy\u3002",
+        hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\uFF1B\u5982\u4F7F\u7528\u672C\u5730\u4EE3\u7406\uFF0C\u8BF7\u5728 VS Code \u8BBE\u7F6E\u4E2D\u914D\u7F6E kaggleConnector.proxy\u3002",
         retryable: true,
         cause: error
       });
@@ -1747,14 +1747,14 @@ function classifyNetworkError(error) {
     case "ERR_TLS_CERT_ALTNAME_INVALID":
       return new KaggleError("tls", "TLS/\u8BC1\u4E66\u6821\u9A8C\u5931\u8D25", {
         detail: `${code}${message ? `: ${message}` : ""}`,
-        hint: "\u4EE3\u7406\u6216\u7F51\u7EDC\u53EF\u80FD\u62E6\u622A\u4E86 HTTPS\uFF1B\u8BF7\u68C0\u67E5\u4EE3\u7406\u8BC1\u4E66\u8BBE\u7F6E\u3002",
+        hint: "\u4EE3\u7406\u6216\u7F51\u7EDC\u53EF\u80FD\u62E6\u622A\u4E86 HTTPS \u8BF7\u6C42\uFF0C\u8BF7\u68C0\u67E5\u4EE3\u7406\u8BC1\u4E66\u8BBE\u7F6E\u3002",
         cause: error
       });
     default:
       if (/timeout/i.test(message)) {
         return new KaggleError("timeout", "\u8BF7\u6C42\u8D85\u65F6", {
           detail: message,
-          hint: "\u68C0\u67E5\u7F51\u7EDC\u3001\u4EE3\u7406\u6216 Kaggle Jupyter Server\u662F\u5426\u5DF2\u8FC7\u671F",
+          hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u3001\u4EE3\u7406\uFF0C\u6216\u786E\u8BA4 Kaggle Jupyter Server \u662F\u5426\u4ECD\u5728\u8FD0\u884C\u6216\u5DF2\u8FC7\u671F\u3002",
           retryable: true,
           cause: error
         });
@@ -1764,7 +1764,7 @@ function classifyNetworkError(error) {
       }
       return new KaggleError("network", "\u7F51\u7EDC\u8BF7\u6C42\u5931\u8D25", {
         detail: `${code}: ${message}`,
-        hint: "\u68C0\u67E5\u7F51\u7EDC/\u4EE3\u7406\u8BBE\u7F6E\uFF08kaggleConnector.proxy \u6216 HTTPS_PROXY\uFF09\u3002",
+        hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\u8BBE\u7F6E\uFF08kaggleConnector.proxy \u6216 HTTPS_PROXY\uFF09\u3002",
         cause: error
       });
   }
@@ -1788,7 +1788,16 @@ function describeError(error) {
 }
 function shortError(error) {
   const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-  return typed.hint ? `${typed.message}\uFF08${typed.hint}\uFF09` : typed.message;
+  if (!typed.hint) {
+    return typed.message;
+  }
+  const message = typed.message.trim();
+  const separator = /[。！？.!?]$/.test(message) ? " " : "\u3002";
+  return `${message}${separator}${typed.hint}`;
+}
+function formatSessionProblem(error) {
+  const summary = shortError(error);
+  return /^Kaggle 会话可能已失效/.test(summary) ? summary : `Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A${summary}`;
 }
 function isJsonHttpResponse(contentType, body) {
   return /json/i.test(contentType ?? "") || /^\s*[{[]/.test(body);
@@ -1823,6 +1832,84 @@ function truncate(value, max) {
   return trimmed.length > max ? `${trimmed.slice(0, max)}\u2026` : trimmed;
 }
 
+// src/core/keepAliveActivity.ts
+var KEEP_ALIVE_RECENT_WINDOW_MS = 6e4;
+var KAGGLE_MAIN_NOTEBOOK_NAME = "__notebook_source__.ipynb";
+function evaluateKeepAliveActivity(options) {
+  const raw = typeof options.lastActivity === "string" ? options.lastActivity.trim() : "";
+  if (!raw) {
+    return void 0;
+  }
+  const lastActivityMs = Date.parse(raw);
+  if (!Number.isFinite(lastActivityMs)) {
+    return void 0;
+  }
+  const prevRaw = typeof options.previousLastActivity === "string" ? options.previousLastActivity.trim() : "";
+  const prevMs = prevRaw ? Date.parse(prevRaw) : Number.NaN;
+  if (Number.isFinite(prevMs) && lastActivityMs > prevMs) {
+    return true;
+  }
+  const windowMs = options.recentWindowMs ?? KEEP_ALIVE_RECENT_WINDOW_MS;
+  const ageMs = options.serverNowMs - lastActivityMs;
+  if (ageMs >= -windowMs && ageMs <= windowMs) {
+    return true;
+  }
+  return false;
+}
+function extractStatusLastActivity(payload) {
+  if (!payload || typeof payload !== "object") {
+    return void 0;
+  }
+  const candidate = payload.last_activity;
+  if (typeof candidate !== "string") {
+    return void 0;
+  }
+  const trimmed = candidate.trim();
+  return trimmed && Number.isFinite(Date.parse(trimmed)) ? trimmed : void 0;
+}
+function parseJupyterSessions(payload) {
+  if (!Array.isArray(payload)) {
+    return [];
+  }
+  const result = [];
+  for (const item of payload) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item;
+    const kernel = record.kernel;
+    if (!kernel || typeof kernel !== "object" || typeof kernel.id !== "string" || !kernel.id) {
+      continue;
+    }
+    result.push({
+      id: typeof record.id === "string" ? record.id : "",
+      path: typeof record.path === "string" ? record.path : "",
+      name: typeof record.name === "string" ? record.name : "",
+      kernelId: kernel.id,
+      kernelName: typeof kernel.name === "string" ? kernel.name : "",
+      executionState: typeof kernel.execution_state === "string" ? kernel.execution_state : void 0,
+      lastActivity: extractStatusLastActivity(kernel)
+    });
+  }
+  return result;
+}
+function sessionBasename(value) {
+  const normalized = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const idx = normalized.lastIndexOf("/");
+  return (idx >= 0 ? normalized.slice(idx + 1) : normalized).toLowerCase();
+}
+function selectPrimaryKeepAliveSession(sessions) {
+  const targetName = KAGGLE_MAIN_NOTEBOOK_NAME.toLowerCase();
+  return sessions.find((session) => {
+    const matchesPath = sessionBasename(session.path) === targetName;
+    const matchesName = sessionBasename(session.name) === targetName;
+    if (!matchesPath && !matchesName) {
+      return false;
+    }
+    return !session.kernelName || /python/i.test(session.kernelName);
+  });
+}
+
 // src/core/url.ts
 var import_node_crypto = require("node:crypto");
 var HTTP_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
@@ -1854,7 +1941,7 @@ function normalizeRemotePath(input) {
   const parts = value.split("/").filter((part) => part !== "" && part !== ".");
   for (const part of parts) {
     if (part === "..") {
-      throw new Error('\u8FDC\u7A0B\u8DEF\u5F84\u4E0D\u80FD\u5305\u542B ".."');
+      throw new Error('\u8FDC\u7AEF\u8DEF\u5F84\u4E0D\u80FD\u5305\u542B ".."');
     }
   }
   return parts.join("/");
@@ -1893,6 +1980,9 @@ function statusUrl(serverUrl) {
 }
 function kernelsUrl(serverUrl) {
   return apiEndpointUrl(serverUrl, "/api/kernels");
+}
+function sessionsUrl(serverUrl) {
+  return apiEndpointUrl(serverUrl, "/api/sessions");
 }
 function kernelspecsUrl(serverUrl) {
   return apiEndpointUrl(serverUrl, "/api/kernelspecs");
@@ -2758,10 +2848,11 @@ var JupyterClient = class {
     try {
       const model = await this.getContents(path6);
       if (path6 && typeof model?.type === "string" && model.type !== "directory") {
+        const typeLabel = model.type === "notebook" ? "Notebook \u6587\u4EF6" : model.type === "file" ? "\u6587\u4EF6" : model.type;
         throw new KaggleError(
           "badRequest",
-          `\u8FDC\u7AEF\u8DEF\u5F84 \u201C${path6}\u201D \u662F\u4E00\u4E2A ${model.type}\uFF0C\u4E0D\u662F\u76EE\u5F55`,
-          { hint: "\u8BF7\u628A REMOTE_DIR \u6539\u6210\u76EE\u5F55\u8DEF\u5F84\uFF0C\u6216\u5148\u5220\u9664\u540C\u540D\u6587\u4EF6\u3002" }
+          `\u8FDC\u7AEF\u8DEF\u5F84\u201C${path6}\u201D\u662F${typeLabel}\uFF0C\u4E0D\u662F\u76EE\u5F55`,
+          { hint: "\u8BF7\u5C06\u5DE5\u4F5C\u76EE\u5F55\u6539\u4E3A\u76EE\u5F55\u8DEF\u5F84\uFF0C\u6216\u5148\u5220\u9664\u540C\u540D\u6587\u4EF6\u3002" }
         );
       }
       return {
@@ -2784,11 +2875,7 @@ var JupyterClient = class {
    */
   async probeSession(deadlineMs) {
     try {
-      await this.requestUrl("GET", statusUrl(this.baseUrl), void 0, void 0, {
-        deadlineMs,
-        skipSessionConfirmation: true
-      });
-      this.lastSessionConfirmedAt = Date.now();
+      await this.fetchServerStatus(deadlineMs);
       return { alive: true, likelyExpired: false };
     } catch (error) {
       this.lastSessionConfirmedAt = 0;
@@ -2801,26 +2888,248 @@ var JupyterClient = class {
     }
   }
   /**
-   * Lightweight keep-alive ping against GET /api/kernels (refreshes last_activity)
-   * with automatic fallback to GET /api/status if the kernels endpoint is not available.
-   * Expired Kaggle links or timeouts return likelyExpired: true. Never throws.
+   * Session keep-alive:
+   * 1. Prefer reusing Kaggle's primary notebook kernel (`__notebook_source__.ipynb`)
+   *    discovered via GET /api/sessions:
+   *    - If the kernel is already `busy`, skip execution and confirm via GET /api/status.
+   *    - Otherwise run a silent no-op (`pass`, `silent=true, store_history=false`)
+   *      over WebSocket and verify `kernel.last_activity` via GET /api/kernels/{id}
+   *      + GET /api/status.
+   * 2. If `__notebook_source__.ipynb` is absent (or /api/sessions is unavailable),
+   *    gracefully fall back to the lightweight REST chain
+   *    (GET /api/kernels -> GET /api/status -> GET /api/contents?content=0 if stale).
+   * Never throws.
    */
-  async keepAlive(deadlineMs) {
+  async keepAlive(deadlineMs, options = {}) {
+    let sessions = [];
+    let sessionsAvailable = true;
     try {
-      await this.requestUrl("GET", kernelsUrl(this.baseUrl), void 0, void 0, {
-        deadlineMs
-      });
-      return { alive: true, likelyExpired: false };
+      sessions = await this.listSessions(deadlineMs);
     } catch (error) {
       const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
       if (typed.kind === "notFound") {
-        return this.probeSession(deadlineMs);
+        sessionsAvailable = false;
+      } else {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: isSessionError(typed) || typed.kind === "timeout"
+        };
       }
+    }
+    if (sessionsAvailable) {
+      const primary = selectPrimaryKeepAliveSession(sessions);
+      if (primary) {
+        const kernelResult = await this.keepAliveViaPrimaryKernel(primary, deadlineMs, options);
+        if (kernelResult) {
+          return kernelResult;
+        }
+      }
+    }
+    return this.keepAliveViaRest(deadlineMs, options);
+  }
+  async keepAliveViaPrimaryKernel(session, deadlineMs, options) {
+    const sessionPath = session.path || session.name;
+    if (session.executionState === "busy") {
+      try {
+        const status = await this.fetchServerStatus(deadlineMs);
+        return {
+          alive: true,
+          likelyExpired: false,
+          endpoint: "kernel-busy",
+          kernelSessionPath: sessionPath,
+          previousKernelLastActivity: session.lastActivity,
+          kernelLastActivity: session.lastActivity,
+          lastActivity: status.lastActivity,
+          activityRefreshed: true
+        };
+      } catch (error) {
+        this.lastSessionConfirmedAt = 0;
+        const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: isSessionError(typed) || typed.kind === "timeout"
+        };
+      }
+    }
+    try {
+      await executePythonInKernel({
+        channelsUrl: kernelChannelsUrl(this.baseUrl, session.kernelId),
+        token: this.token,
+        proxy: this.proxy,
+        timeoutMs: Math.max(deadlineMs, 1e4),
+        code: "pass",
+        waitForReady: session.executionState === "starting"
+      });
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (isSessionError(typed)) {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: true
+        };
+      }
+      return void 0;
+    }
+    let kernelInfo;
+    try {
+      kernelInfo = await this.getKernelInfo(session.kernelId, deadlineMs);
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (isSessionError(typed) || typed.kind === "timeout") {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: true
+        };
+      }
+      kernelInfo = void 0;
+    }
+    let statusLastActivity;
+    try {
+      const status = await this.fetchServerStatus(deadlineMs);
+      statusLastActivity = status.lastActivity;
+    } catch (error) {
+      this.lastSessionConfirmedAt = 0;
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
       return {
         alive: false,
         error: typed,
         likelyExpired: isSessionError(typed) || typed.kind === "timeout"
       };
+    }
+    const afterKernelActivity = kernelInfo?.lastActivity;
+    const serverNowMs = Date.now() + this.clockOffsetMs;
+    const activityRefreshed = afterKernelActivity ? evaluateKeepAliveActivity({
+      lastActivity: afterKernelActivity,
+      previousLastActivity: session.lastActivity,
+      serverNowMs
+    }) : evaluateKeepAliveActivity({
+      lastActivity: statusLastActivity,
+      previousLastActivity: options.previousLastActivity,
+      serverNowMs
+    });
+    return {
+      alive: true,
+      likelyExpired: false,
+      endpoint: "kernel",
+      kernelSessionPath: sessionPath,
+      previousKernelLastActivity: session.lastActivity,
+      kernelLastActivity: afterKernelActivity,
+      lastActivity: statusLastActivity,
+      activityRefreshed
+    };
+  }
+  async keepAliveViaRest(deadlineMs, options) {
+    let endpoint = "kernels";
+    try {
+      await this.requestUrl("GET", kernelsUrl(this.baseUrl), void 0, void 0, {
+        deadlineMs
+      });
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (typed.kind === "notFound") {
+        endpoint = "status";
+      } else {
+        return {
+          alive: false,
+          error: typed,
+          likelyExpired: isSessionError(typed) || typed.kind === "timeout"
+        };
+      }
+    }
+    const firstCheck = await this.checkKeepAliveStatus(
+      deadlineMs,
+      options.previousLastActivity,
+      endpoint
+    );
+    if (!firstCheck.alive || firstCheck.activityRefreshed !== false) {
+      return firstCheck;
+    }
+    const touch = await this.touchContentsRoot(deadlineMs);
+    if (!touch.ok) {
+      return touch.fatalResult ?? firstCheck;
+    }
+    const baseline = firstCheck.lastActivity ?? options.previousLastActivity;
+    return this.checkKeepAliveStatus(deadlineMs, baseline, "contents");
+  }
+  async listSessions(deadlineMs) {
+    const payload = await this.requestUrl("GET", sessionsUrl(this.baseUrl), void 0, void 0, {
+      deadlineMs
+    });
+    return parseJupyterSessions(payload);
+  }
+  async getKernelInfo(kernelId, deadlineMs) {
+    const payload = await this.requestUrl(
+      "GET",
+      kernelUrl(this.baseUrl, kernelId),
+      void 0,
+      void 0,
+      { deadlineMs }
+    );
+    if (!payload || typeof payload !== "object") {
+      return void 0;
+    }
+    const record = payload;
+    return {
+      executionState: typeof record.execution_state === "string" ? record.execution_state : void 0,
+      lastActivity: extractStatusLastActivity(record)
+    };
+  }
+  async fetchServerStatus(deadlineMs) {
+    const payload = await this.requestUrl("GET", statusUrl(this.baseUrl), void 0, void 0, {
+      deadlineMs,
+      skipSessionConfirmation: true
+    });
+    this.lastSessionConfirmedAt = Date.now();
+    return { lastActivity: extractStatusLastActivity(payload) };
+  }
+  async checkKeepAliveStatus(deadlineMs, previousLastActivity, endpoint) {
+    try {
+      const status = await this.fetchServerStatus(deadlineMs);
+      const activityRefreshed = evaluateKeepAliveActivity({
+        lastActivity: status.lastActivity,
+        previousLastActivity,
+        serverNowMs: Date.now() + this.clockOffsetMs
+      });
+      return {
+        alive: true,
+        likelyExpired: false,
+        lastActivity: status.lastActivity,
+        activityRefreshed,
+        endpoint
+      };
+    } catch (error) {
+      this.lastSessionConfirmedAt = 0;
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      return {
+        alive: false,
+        error: typed,
+        likelyExpired: isSessionError(typed) || typed.kind === "timeout"
+      };
+    }
+  }
+  async touchContentsRoot(deadlineMs) {
+    try {
+      const url = new URL(this.contentsUrl(""));
+      url.searchParams.set("content", "0");
+      await this.requestUrl("GET", url.toString(), void 0, void 0, { deadlineMs });
+      return { ok: true };
+    } catch (error) {
+      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
+      if (isSessionError(typed) || typed.kind === "timeout") {
+        return {
+          ok: false,
+          fatalResult: {
+            alive: false,
+            error: typed,
+            likelyExpired: true
+          }
+        };
+      }
+      return { ok: false };
     }
   }
   async getContents(remotePath, signal) {
@@ -3595,7 +3904,7 @@ function throwIfKernelDeleteFailed(result) {
       return;
     }
     if (payload.notFound === true) {
-      throw new KaggleError("notFound", "\u8FDC\u7A0B\u8DEF\u5F84\u4E0D\u5B58\u5728\uFF08HTTP 404\uFF09", {
+      throw new KaggleError("notFound", "\u8FDC\u7AEF\u8DEF\u5F84\u4E0D\u5B58\u5728\uFF08HTTP 404\uFF09", {
         status: 404,
         detail: "not found"
       });
@@ -5227,6 +5536,15 @@ function matches(value, pattern) {
   });
 }
 
+// src/core/workspaceLocation.ts
+var WORKSPACE_VIEW_IDS = {
+  explorer: "kaggleConnector.workspace",
+  sidebar: "kaggleConnector.connection"
+};
+function normalizeWorkspaceLocation(value) {
+  return value === "sidebar" ? "sidebar" : "explorer";
+}
+
 // src/config.ts
 var SECRET_KEY = "kaggleConnector.serverUrl";
 function configuration() {
@@ -5308,6 +5626,9 @@ function getKeepAliveEnabled() {
 }
 function getKeepAliveIntervalMinutes() {
   const value = configuration().get("keepAliveIntervalMinutes", 10);
+  return clampKeepAliveIntervalMinutes(value);
+}
+function clampKeepAliveIntervalMinutes(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return 10;
   }
@@ -5317,6 +5638,9 @@ function getAutoCdRemoteDir() {
   const value = configuration().get("autoCdRemoteDir", true);
   return typeof value === "boolean" ? value : true;
 }
+function getWorkspaceLocation() {
+  return normalizeWorkspaceLocation(configuration().get("workspaceLocation", "explorer"));
+}
 async function updateSetting(key, value) {
   const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
   await configuration().update(key, value, target);
@@ -5325,13 +5649,28 @@ async function setRemoteDir(value) {
   const normalized = normalizeRemotePath(value);
   if (!normalized) {
     throw new KaggleError("badRequest", "\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u80FD\u4E3A\u7A7A", {
-      hint: "\u586B\u5199\u4E00\u4E2A\u53EF\u5199\u76EE\u5F55\uFF0C\u4F8B\u5982 news_recommender\uFF1BKaggle \u4E0A\u5B9E\u9645\u4F4D\u4E8E /kaggle/working\u3002"
+      hint: "\u8BF7\u586B\u5199\u4E00\u4E2A\u53EF\u5199\u76EE\u5F55\uFF0C\u4F8B\u5982 news_recommender\uFF08Kaggle \u4E0A\u5B9E\u9645\u4F4D\u4E8E /kaggle/working\uFF09\u3002"
     });
   }
   await updateSetting("remoteDir", normalized);
 }
 async function setPathMode(value) {
   await updateSetting("pathMode", value === "basename" ? "basename" : "workspaceRelative");
+}
+async function setWorkspaceLocation(value) {
+  const normalized = normalizeWorkspaceLocation(value);
+  const config = configuration();
+  const inspected = config.inspect("workspaceLocation");
+  await config.update("workspaceLocation", normalized, vscode.ConfigurationTarget.Global);
+  if (inspected?.workspaceValue !== void 0) {
+    await config.update("workspaceLocation", normalized, vscode.ConfigurationTarget.Workspace);
+  }
+}
+async function setKeepAliveEnabled(enabled) {
+  await updateSetting("keepAlive", Boolean(enabled));
+}
+async function setKeepAliveIntervalMinutes(minutes) {
+  await updateSetting("keepAliveIntervalMinutes", clampKeepAliveIntervalMinutes(minutes));
 }
 
 // src/core/connectionState.ts
@@ -5639,7 +5978,7 @@ var KaggleJupyterServers = class {
     this.promptOffered = true;
     const install = "\u5B89\u88C5 Jupyter \u6269\u5C55";
     const choice = await vscode2.window.showInformationMessage(
-      "\u5DF2\u4FDD\u5B58 Kaggle Jupyter URL\u3002\u5B89\u88C5 Jupyter \u6269\u5C55\u540E\u53EF\u5728 Notebook \u5185\u6838\u9009\u62E9\u5668\u4E2D\u9009\u62E9 \u201CKaggle Connector \u2192 Kaggle Jupyter Server\u201D\uFF1B\u4E0D\u5B89\u88C5\u4E0D\u5F71\u54CD\u4E0A\u4F20\u3002",
+      "\u5DF2\u4FDD\u5B58 Kaggle Jupyter URL\u3002\u5B89\u88C5 Jupyter \u6269\u5C55\u540E\u53EF\u5728 Notebook \u5185\u6838\u9009\u62E9\u5668\u4E2D\u9009\u62E9\u201CKaggle Connector \u2192 Kaggle Jupyter Server\u201D\uFF1B\u4E0D\u5B89\u88C5\u4E0D\u5F71\u54CD\u4E0A\u4F20\u3002",
       install
     );
     if (choice === install) {
@@ -5674,28 +6013,58 @@ var KeepAliveManager = class {
     this.options = options;
   }
   timer;
+  scheduledIntervalMs;
+  nextPingAt;
   inFlight = false;
   disposed = false;
+  lastAttemptAt;
   lastPingAt;
+  lastServerActivity;
+  lastKernelActivity;
+  lastKernelSessionPath;
+  lastEndpoint;
+  lastError;
+  outcome = "idle";
   /**
    * Synchronize the keep-alive timer with current connection state & settings.
-   * Starts or keeps the timer if enabled and connected; stops it otherwise.
+   * Starts, stops, or immediately reschedules when the configured interval changes.
    */
   sync() {
     if (this.disposed) {
       return;
     }
-    if (!this.options.isEnabled() || !this.options.state.connected) {
+    const enabled = this.options.isEnabled();
+    const connected = this.options.state.connected;
+    if (!enabled || !connected) {
+      const hadTimer = this.timer !== void 0;
       this.clearScheduledTimer();
+      if (!connected) {
+        this.lastServerActivity = void 0;
+        this.lastKernelActivity = void 0;
+        this.lastKernelSessionPath = void 0;
+        if (this.outcome !== "expired") {
+          this.outcome = "idle";
+          this.lastError = void 0;
+        }
+      }
+      if (hadTimer || !enabled || !connected) {
+        this.notifyChange();
+      }
       return;
     }
-    if (!this.timer) {
+    if (this.outcome === "expired") {
+      this.outcome = "idle";
+      this.lastError = void 0;
+    }
+    const intervalMs = this.resolvedIntervalMs();
+    if (!this.timer || this.scheduledIntervalMs !== intervalMs) {
       this.scheduleNext();
+      this.notifyChange();
     }
   }
   /**
    * Immediately trigger a keep-alive ping.
-   * Returns true if the ping succeeded, false if skipped or failed.
+   * Returns true if the session is confirmed alive, false if skipped or failed.
    */
   async triggerNow() {
     if (this.disposed || !this.options.isEnabled() || !this.options.state.connected) {
@@ -5705,44 +6074,126 @@ var KeepAliveManager = class {
       return false;
     }
     this.inFlight = true;
+    this.lastAttemptAt = this.now();
+    this.outcome = "running";
+    this.notifyChange();
     try {
       const url = (await this.options.loadUrl())?.trim();
       if (!url || !this.options.state.connected || this.disposed) {
+        this.outcome = "idle";
         return false;
       }
       const client = this.options.clientFactory(url);
-      const result = await client.keepAlive(this.options.getDeadlineMs());
+      const result = await client.keepAlive(this.options.getDeadlineMs(), {
+        previousLastActivity: this.lastServerActivity
+      });
       if (result.alive) {
         this.lastPingAt = this.now();
-        const timeStr = new Date(this.lastPingAt).toTimeString().slice(0, 8);
-        this.options.log(`[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u6D3B\u8DC3\u65F6\u95F4\u5DF2\u5237\u65B0 (${timeStr})`);
+        this.lastError = void 0;
+        this.lastEndpoint = result.endpoint;
+        this.lastKernelSessionPath = result.kernelSessionPath;
+        if (result.lastActivity) {
+          this.lastServerActivity = result.lastActivity;
+        }
+        if (result.kernelLastActivity) {
+          this.lastKernelActivity = result.kernelLastActivity;
+        }
+        const timeStr = formatClockTime(this.lastPingAt);
+        const sessionLabel = result.kernelSessionPath || "__notebook_source__.ipynb";
+        if (result.endpoint === "kernel-busy") {
+          this.outcome = "refreshed";
+          this.options.log(
+            `[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u6D3B\u8DC3\u65F6\u95F4\u5DF2\u5237\u65B0 (${timeStr}\uFF0C${sessionLabel} \u6B63\u5728\u8FD0\u884C\uFF0C\u8DF3\u8FC7\u5FC3\u8DF3)`
+          );
+        } else if (result.endpoint === "kernel") {
+          const transition = result.previousKernelLastActivity ? `${result.previousKernelLastActivity} -> ${result.kernelLastActivity ?? "\u672A\u77E5"}` : result.kernelLastActivity ?? result.lastActivity ?? "\u672A\u77E5";
+          if (result.activityRefreshed === false) {
+            this.outcome = "activity-stale";
+            this.options.log(
+              `[\u4FDD\u6D3B] \u5DF2\u5728 ${sessionLabel} \u6267\u884C\u9759\u9ED8\u5FC3\u8DF3\uFF0C\u4F46\u5185\u6838 last_activity \u672A\u5237\u65B0 (${timeStr}\uFF0Ckernel last_activity: ${transition})`
+            );
+          } else if (result.activityRefreshed === true) {
+            this.outcome = "refreshed";
+            this.options.log(
+              `[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u6D3B\u8DC3\u65F6\u95F4\u5DF2\u5237\u65B0 (${timeStr}\uFF0C\u590D\u7528 ${sessionLabel}\uFF0Ckernel last_activity: ${transition})`
+            );
+          } else {
+            this.outcome = "alive-unconfirmed";
+            this.options.log(
+              `[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u6D3B\u8DC3\u65F6\u95F4\u5DF2\u5237\u65B0 (${timeStr}\uFF0C\u590D\u7528 ${sessionLabel}\uFF0C\u670D\u52A1\u7AEF\u672A\u8FD4\u56DE last_activity)`
+            );
+          }
+        } else if (result.activityRefreshed === false) {
+          this.outcome = "activity-stale";
+          this.options.log(
+            `[\u4FDD\u6D3B] \u8FDE\u63A5\u5B58\u6D3B\uFF0C\u4F46\u670D\u52A1\u7AEF last_activity \u672A\u5237\u65B0 (${timeStr}\uFF0C\u5DF2\u5C1D\u8BD5 /api/kernels \u4E0E /api/contents\uFF0Clast_activity=${result.lastActivity ?? "\u672A\u77E5"})`
+          );
+        } else if (result.activityRefreshed === true) {
+          this.outcome = "refreshed";
+          const endpointLabel = formatEndpoint(result.endpoint);
+          this.options.log(
+            `[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u6D3B\u8DC3\u65F6\u95F4\u5DF2\u5237\u65B0 (${timeStr}\uFF0C\u63A5\u53E3=${endpointLabel}\uFF0Clast_activity=${result.lastActivity})`
+          );
+        } else {
+          this.outcome = "alive-unconfirmed";
+          this.options.log(
+            `[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u6D3B\u8DC3\u65F6\u95F4\u5DF2\u5237\u65B0 (${timeStr}\uFF0C\u670D\u52A1\u7AEF\u672A\u8FD4\u56DE last_activity)`
+          );
+        }
         return true;
       }
       if (result.likelyExpired) {
-        this.options.log(
-          `[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u5DF2\u5931\u6548\uFF0C\u5DF2\u6682\u505C\u4FDD\u6D3B: ${result.error ? shortError(result.error) : "\u4F1A\u8BDD\u5DF2\u8FC7\u671F"}`
-        );
+        this.outcome = "expired";
+        this.lastError = result.error ? shortError(result.error) : "\u4F1A\u8BDD\u5DF2\u8FC7\u671F";
+        this.lastServerActivity = void 0;
+        this.lastKernelActivity = void 0;
+        this.lastKernelSessionPath = void 0;
+        this.options.log(`[\u4FDD\u6D3B] Kaggle \u4F1A\u8BDD\u5DF2\u5931\u6548\uFF0C\u5DF2\u6682\u505C\u4FDD\u6D3B: ${this.lastError}`);
         this.options.state.markDisconnected();
         this.clearScheduledTimer();
       } else {
-        this.options.log(
-          `[\u4FDD\u6D3B] \u4FDD\u6D3B\u8BF7\u6C42\u5F02\u5E38: ${result.error ? shortError(result.error) : "\u7F51\u7EDC\u9519\u8BEF"}`
-        );
+        this.outcome = "network-error";
+        this.lastError = result.error ? shortError(result.error) : "\u7F51\u7EDC\u9519\u8BEF";
+        this.options.log(`[\u4FDD\u6D3B] \u4FDD\u6D3B\u8BF7\u6C42\u5F02\u5E38: ${this.lastError}`);
       }
       return false;
     } catch (error) {
-      this.options.log(`[\u4FDD\u6D3B] \u4FDD\u6D3B\u6267\u884C\u5F02\u5E38: ${shortError(error)}`);
+      this.outcome = "network-error";
+      this.lastError = shortError(error);
+      this.options.log(`[\u4FDD\u6D3B] \u4FDD\u6D3B\u6267\u884C\u5F02\u5E38: ${this.lastError}`);
       return false;
     } finally {
       this.inFlight = false;
       if (this.options.state.connected && this.options.isEnabled() && !this.disposed) {
         this.scheduleNext();
+      } else {
+        this.clearScheduledTimer();
+      }
+      if (!this.disposed) {
+        this.notifyChange();
       }
     }
   }
   /** Timestamp of the last successful keep-alive ping in epoch ms. */
   getLastPingAt() {
     return this.lastPingAt;
+  }
+  /** Current keep-alive status snapshot for UI/tooltip rendering. */
+  getStatus() {
+    return {
+      enabled: this.options.isEnabled(),
+      connected: this.options.state.connected,
+      intervalMs: this.resolvedIntervalMs(),
+      outcome: this.outcome,
+      lastAttemptAt: this.lastAttemptAt,
+      lastPingAt: this.lastPingAt,
+      nextPingAt: this.nextPingAt,
+      lastActivity: this.lastServerActivity,
+      kernelLastActivity: this.lastKernelActivity,
+      kernelSessionPath: this.lastKernelSessionPath,
+      endpoint: this.lastEndpoint,
+      lastError: this.lastError
+    };
   }
   /** Whether a keep-alive timer is currently active. */
   isScheduled() {
@@ -5755,15 +6206,22 @@ var KeepAliveManager = class {
     this.disposed = true;
     this.clearScheduledTimer();
   }
+  resolvedIntervalMs() {
+    return Math.max(1e3, this.options.getIntervalMs());
+  }
   scheduleNext() {
     this.clearScheduledTimer();
     if (this.disposed || !this.options.isEnabled() || !this.options.state.connected) {
       return;
     }
-    const intervalMs = Math.max(1e3, this.options.getIntervalMs());
+    const intervalMs = this.resolvedIntervalMs();
+    this.scheduledIntervalMs = intervalMs;
+    this.nextPingAt = this.now() + intervalMs;
     const setter = this.options.setTimer ?? setTimeout;
     this.timer = setter(() => {
       this.timer = void 0;
+      this.scheduledIntervalMs = void 0;
+      this.nextPingAt = void 0;
       void this.triggerNow();
     }, intervalMs);
   }
@@ -5773,11 +6231,34 @@ var KeepAliveManager = class {
       clearer(this.timer);
       this.timer = void 0;
     }
+    this.scheduledIntervalMs = void 0;
+    this.nextPingAt = void 0;
+  }
+  notifyChange() {
+    this.options.onDidChange?.(this.getStatus());
   }
   now() {
     return (this.options.now ?? Date.now)();
   }
 };
+function formatClockTime(epochMs) {
+  return new Date(epochMs).toTimeString().slice(0, 8);
+}
+function formatEndpoint(endpoint) {
+  if (endpoint === "kernel") {
+    return "kernel";
+  }
+  if (endpoint === "kernel-busy") {
+    return "kernel-busy";
+  }
+  if (endpoint === "contents") {
+    return "/api/contents";
+  }
+  if (endpoint === "status") {
+    return "/api/status";
+  }
+  return "/api/kernels";
+}
 
 // src/probe.ts
 var PROBE_CACHE_TTL_MS = 2e4;
@@ -6385,7 +6866,7 @@ function planBatchTransfer(items, targetDir, mode, existingNames) {
     const sourceParent = dirnameRemotePath(source);
     if (isDirectory && isRemoteInsideOrEqual(source, normalizedTarget)) {
       selfContainmentErrors.push(
-        `\u4E0D\u80FD\u628A\u6587\u4EF6\u5939 \u201C${source}\u201D ${mode === "move" ? "\u79FB\u52A8" : "\u590D\u5236"}\u5230\u5B83\u81EA\u5DF1\u5185\u90E8`
+        `\u4E0D\u80FD\u628A\u6587\u4EF6\u5939\u201C${source}\u201D${mode === "move" ? "\u79FB\u52A8" : "\u590D\u5236"}\u5230\u5B83\u81EA\u5DF1\u5185\u90E8`
       );
       continue;
     }
@@ -7019,7 +7500,7 @@ function planUploads(files, config, log2) {
     if (!remotePath) {
       failures.push({
         localPath: file.uri.fsPath,
-        error: new KaggleError("unknown", "\u8BA1\u7B97\u51FA\u7684\u8FDC\u7A0B\u8DEF\u5F84\u4E3A\u7A7A")
+        error: new KaggleError("unknown", "\u8BA1\u7B97\u51FA\u7684\u8FDC\u7AEF\u8DEF\u5F84\u4E3A\u7A7A")
       });
       continue;
     }
@@ -7030,7 +7511,7 @@ function planUploads(files, config, log2) {
         error: new KaggleError(
           "tooLarge",
           `\u6587\u4EF6\u5927\u5C0F ${formatSize(file.size)} \u8D85\u8FC7\u4E0A\u9650 ${config.maxFileSizeMB} MB\uFF0C\u5DF2\u8DF3\u8FC7`,
-          { hint: "\u8C03\u5927 kaggleConnector.maxFileSizeMB\uFF0C\u6216\u6539\u7528 Kaggle Dataset \u4E0A\u4F20\u5927\u6587\u4EF6\u3002" }
+          { hint: "\u8BF7\u8C03\u5927\u8BBE\u7F6E\u4E2D\u7684 kaggleConnector.maxFileSizeMB\uFF0C\u6216\u6539\u7528 Kaggle Dataset \u4E0A\u4F20\u5927\u6587\u4EF6\u3002" }
         )
       });
       continue;
@@ -7042,8 +7523,8 @@ function planUploads(files, config, log2) {
         remotePath,
         error: new KaggleError(
           "unknown",
-          `\u8FDC\u7A0B\u8DEF\u5F84\u51B2\u7A81\uFF1A${remotePath} \u5DF2\u88AB ${owner} \u5360\u7528`,
-          { hint: "\u4F7F\u7528 \u201C\u4FDD\u7559\u5DE5\u4F5C\u533A\u76F8\u5BF9\u8DEF\u5F84\u201D \u6A21\u5F0F\uFF0C\u6216\u907F\u514D\u5728\u9009\u62E9\u591A\u4E2A\u540C\u540D\u6587\u4EF6\u65F6\u4F7F\u7528 \u201C\u4EC5\u6587\u4EF6\u540D\u201D \u6A21\u5F0F\u3002" }
+          `\u8FDC\u7AEF\u8DEF\u5F84\u51B2\u7A81\uFF1A${remotePath} \u5DF2\u88AB ${owner} \u5360\u7528`,
+          { hint: "\u8BF7\u4F7F\u7528\u201C\u4FDD\u7559\u5DE5\u4F5C\u533A\u76F8\u5BF9\u8DEF\u5F84\u201D\u6A21\u5F0F\uFF0C\u6216\u907F\u514D\u5728\u9009\u62E9\u591A\u4E2A\u540C\u540D\u6587\u4EF6\u65F6\u4F7F\u7528\u201C\u4EC5\u6587\u4EF6\u540D\u201D\u6A21\u5F0F\u3002" }
         )
       });
       continue;
@@ -7109,7 +7590,7 @@ async function preflightUploads(client, plans, config, token, log2) {
             directoryCache.set(directory, /* @__PURE__ */ new Map());
           } else {
             log2(
-              `\u65E0\u6CD5\u68C0\u67E5\u5DE5\u4F5C\u76EE\u5F55 \u201C${directory || "/"}\u201D\uFF0C\u8BE5\u76EE\u5F55\u4E0B\u7684\u6587\u4EF6\u5C06\u76F4\u63A5\u4E0A\u4F20\uFF1A${shortError(error)}`
+              `\u65E0\u6CD5\u68C0\u67E5\u8FDC\u7AEF\u76EE\u5F55\u201C${directory || "/"}\u201D\uFF0C\u8BE5\u76EE\u5F55\u4E0B\u7684\u6587\u4EF6\u5C06\u76F4\u63A5\u4E0A\u4F20\uFF1A${shortError(error)}`
             );
             directoryCache.set(directory, null);
           }
@@ -7419,7 +7900,7 @@ var RemoteWorkspaceService = class {
     } else {
       const input = await vscode6.window.showInputBox({
         title: isDirectory ? "\u65B0\u5EFA\u8FDC\u7AEF\u6587\u4EF6\u5939" : "\u65B0\u5EFA\u8FDC\u7AEF\u6587\u4EF6",
-        prompt: `\u5728 \u201C${targetParent || "/"}\u201D \u4E0B\u521B\u5EFA${isDirectory ? "\u6587\u4EF6\u5939" : "\u6587\u4EF6"}\u3002`,
+        prompt: `\u5728\u201C${targetParent || "/"}\u201D\u4E0B\u521B\u5EFA${isDirectory ? "\u6587\u4EF6\u5939" : "\u6587\u4EF6"}\u3002`,
         placeHolder: isDirectory ? "\u6587\u4EF6\u5939\u540D" : "\u6587\u4EF6\u540D\uFF0C\u4F8B\u5982 notes.md",
         ignoreFocusOut: true,
         validateInput: validateEntryName
@@ -7511,7 +7992,7 @@ var RemoteWorkspaceService = class {
       const dot = !isDirectory ? base.lastIndexOf(".") : -1;
       const input = await vscode6.window.showInputBox({
         title: `\u91CD\u547D\u540D${isDirectory ? "\u6587\u4EF6\u5939" : "\u6587\u4EF6"}`,
-        prompt: `\u8F93\u5165 \u201C${base}\u201D \u7684\u65B0\u540D\u79F0`,
+        prompt: `\u8F93\u5165\u201C${base}\u201D\u7684\u65B0\u540D\u79F0`,
         value: base,
         valueSelection: dot > 0 ? [0, dot] : void 0,
         ignoreFocusOut: true,
@@ -7540,7 +8021,7 @@ var RemoteWorkspaceService = class {
         this.options.onRemoteDirUpdated();
         this.options.onMutated({ fullRefresh: true });
         vscode6.window.setStatusBarMessage(
-          `$(check) \u5DF2\u79FB\u52A8\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u5E76\u66F4\u65B0\u4E3A \u201C${normalizedTarget}\u201D`,
+          `$(check) \u5DF2\u79FB\u52A8\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u5E76\u66F4\u65B0\u4E3A\u201C${normalizedTarget}\u201D`,
           4e3
         );
         return;
@@ -7603,7 +8084,7 @@ var RemoteWorkspaceService = class {
         const detail = conflicts.slice(0, 5).map((entry) => entry.baseName).join("\n");
         const options = mode === "copy" ? ["\u4FDD\u7559\u4E24\u8005\uFF08\u526F\u672C\uFF09", "\u8986\u76D6", "\u8DF3\u8FC7\u51B2\u7A81", "\u53D6\u6D88"] : ["\u8986\u76D6", "\u8DF3\u8FC7\u51B2\u7A81", "\u53D6\u6D88"];
         const choice = await vscode6.window.showWarningMessage(
-          `\u76EE\u6807\u76EE\u5F55 \u201C${normalizedTargetDir || "/"}\u201D \u4E2D\u5DF2\u5B58\u5728 ${conflicts.length} \u4E2A\u540C\u540D\u9879\u76EE\uFF1A`,
+          `\u76EE\u6807\u76EE\u5F55\u201C${normalizedTargetDir || "/"}\u201D\u4E2D\u5DF2\u5B58\u5728 ${conflicts.length} \u4E2A\u540C\u540D\u9879\u76EE\uFF1A`,
           {
             modal: true,
             detail: conflicts.length > 5 ? `${detail}
@@ -7809,12 +8290,12 @@ ${detailText}`,
       completedCleanly = true;
       if (mode === "move") {
         vscode6.window.setStatusBarMessage(
-          executions.length === 1 ? `$(check) \u5DF2\u79FB\u52A8\u5230 ${executions[0].target}` : `$(check) \u5DF2\u79FB\u52A8 ${succeededCount} \u4E2A\u9879\u76EE\u5230 ${normalizedTargetDir || "\u6839\u76EE\u5F55"}`,
+          executions.length === 1 ? `$(check) \u5DF2\u79FB\u52A8\u5230 ${executions[0].target}` : `$(check) \u5DF2\u79FB\u52A8 ${succeededCount} \u4E2A\u9879\u76EE\u5230 ${normalizedTargetDir || "Jupyter \u6839\u76EE\u5F55"}`,
           3e3
         );
       } else {
         vscode6.window.setStatusBarMessage(
-          `$(check) \u5DF2\u590D\u5236 ${succeededCount} \u4E2A\u9879\u76EE\uFF08${copiedFilesCount} \u4E2A\u6587\u4EF6\uFF09\u5230 ${normalizedTargetDir || "\u6839\u76EE\u5F55"}`,
+          `$(check) \u5DF2\u590D\u5236 ${succeededCount} \u4E2A\u9879\u76EE\uFF08${copiedFilesCount} \u4E2A\u6587\u4EF6\uFF09\u5230 ${normalizedTargetDir || "Jupyter \u6839\u76EE\u5F55"}`,
           3e3
         );
       }
@@ -7831,20 +8312,19 @@ ${detailText}`,
     try {
       const url = await this.options.context.secrets.get(SECRET_KEY) ?? "";
       if (!url) {
-        void vscode6.window.showErrorMessage("\u5C1A\u672A\u8BBE\u7F6E Kaggle Jupyter URL\u3002", "\u8BBE\u7F6E URL").then(
-          (choice) => {
-            if (choice === "\u8BBE\u7F6E URL") {
-              void vscode6.commands.executeCommand("kaggleConnector.setServerUrl");
-            }
+        void vscode6.window.showErrorMessage("\u5C1A\u672A\u8BBE\u7F6E Kaggle Jupyter URL\u3002", "\u8BBE\u7F6E Jupyter URL").then(async (choice) => {
+          if (choice === "\u8BBE\u7F6E Jupyter URL") {
+            await vscode6.commands.executeCommand("kaggleConnector.setServerUrl");
+            await vscode6.commands.executeCommand("kaggleConnector.connection.focus");
           }
-        );
+        });
         return;
       }
       client = this.options.clientFactory(url);
       const probe = await this.options.probes.probe(url);
       if (!probe.alive) {
         await this.promptFailure(
-          probe.likelyExpired ? `Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A${shortError(probe.error)}` : `\u8FDE\u63A5\u5931\u8D25\uFF1A${shortError(probe.error)}`,
+          probe.likelyExpired ? formatSessionProblem(probe.error) : `\u8FDE\u63A5\u5931\u8D25\uFF1A${shortError(probe.error)}`,
           { offerUpdateUrl: probe.likelyExpired, level: "error" }
         );
         return;
@@ -7894,7 +8374,7 @@ ${detailText}`,
     }
     if (existing) {
       const choice = await vscode6.window.showWarningMessage(
-        `\u672C\u5730\u6587\u4EF6\u5939 \u201C${targetDirectory.fsPath}\u201D \u5DF2\u5B58\u5728\uFF0C\u7EE7\u7EED\u4F1A\u8986\u76D6\u540C\u540D\u6587\u4EF6\u3002`,
+        `\u672C\u5730\u6587\u4EF6\u5939\u201C${targetDirectory.fsPath}\u201D\u5DF2\u5B58\u5728\uFF0C\u7EE7\u7EED\u4F1A\u8986\u76D6\u540C\u540D\u6587\u4EF6\u3002`,
         { modal: true },
         "\u7EE7\u7EED\u4E0B\u8F7D",
         "\u53D6\u6D88"
@@ -8006,12 +8486,8 @@ ${detailText}`,
             } catch (error) {
               throw localFileSystemError("\u5199\u5165\u672C\u5730\u6587\u4EF6\u5931\u8D25", saveUri, error);
             }
-            vscode6.window.setStatusBarMessage(
-              `$(check) \u5DF2\u4E0B\u8F7D ${name}\uFF08${formatSize(bytes.length)}\uFF09`,
-              3e3
-            );
             void vscode6.window.showInformationMessage(
-              `\u5DF2\u4E0B\u8F7D\u5230 \u201C${saveUri.fsPath}\u201D\u3002`,
+              `\u5DF2\u4E0B\u8F7D ${name}\uFF08${formatSize(bytes.length)}\uFF09\u5230\u201C${saveUri.fsPath}\u201D\u3002`,
               "\u6253\u5F00",
               "\u5728\u6587\u4EF6\u5939\u4E2D\u663E\u793A"
             ).then((choice) => {
@@ -8036,10 +8512,10 @@ ${detailText}`,
         this.options.connectionState.markDisconnected();
         this.options.probes.invalidate();
       }
-      await this.promptFailure(
-        isSessionError(error) ? `\u4E0B\u8F7D\u5931\u8D25\uFF1AKaggle \u4F1A\u8BDD\u53EF\u80FD\u5DF2\u8FC7\u671F\uFF08${shortError(error)}\uFF09\u3002` : `\u4E0B\u8F7D ${name} \u5931\u8D25\uFF1A${shortError(error)}`,
-        { offerUpdateUrl: isSessionError(error), level: "error" }
-      );
+      await this.promptFailure(`\u4E0B\u8F7D ${name} \u5931\u8D25\uFF1A${shortError(error)}`, {
+        offerUpdateUrl: isSessionError(error),
+        level: "error"
+      });
     }
   }
   async downloadMultiple(client, rawItems) {
@@ -8197,7 +8673,7 @@ ${details.join("\n")}`,
       return;
     }
     void vscode6.window.showInformationMessage(
-      `\u5DF2\u4E0B\u8F7D ${summary.downloaded} \u4E2A\u6587\u4EF6\u5230 \u201C${targetDirectory.fsPath}\u201D\u3002`,
+      `\u5DF2\u4E0B\u8F7D ${summary.downloaded} \u4E2A\u6587\u4EF6\u5230\u201C${targetDirectory.fsPath}\u201D\u3002`,
       "\u5728\u6587\u4EF6\u5939\u4E2D\u663E\u793A"
     ).then((choice) => {
       if (choice === "\u5728\u6587\u4EF6\u5939\u4E2D\u663E\u793A") {
@@ -8213,7 +8689,7 @@ ${details.join("\n")}`,
 \u6587\u4EF6\u5939\u53CA\u5176\u5185\u5BB9\u4F1A\u88AB\u9012\u5F52\u5220\u9664\uFF0C\u4E14\u65E0\u6CD5\u6062\u590D\u3002` : `${remotePath}
 \u5220\u9664\u540E\u65E0\u6CD5\u6062\u590D\u3002`;
     if (isRoot) {
-      detail += "\n\n\u8FD9\u662F\u5F53\u524D\u5DE5\u4F5C\u76EE\u5F55\uFF1B\u5220\u9664\u540E\u5DE5\u4F5C\u533A\u4F1A\u56DE\u9000\u5230 Jupyter \u6839\u76EE\u5F55\uFF0C\u4E0B\u6B21\u4E0A\u4F20\u4F1A\u81EA\u52A8\u91CD\u5EFA\u3002";
+      detail += "\n\n\u8FD9\u662F\u5F53\u524D\u5DE5\u4F5C\u76EE\u5F55\uFF1B\u5220\u9664\u540E\u5237\u65B0\u5DE5\u4F5C\u533A\u6216\u4E0B\u6B21\u4E0A\u4F20\u65F6\u4F1A\u81EA\u52A8\u91CD\u5EFA\u7A7A\u76EE\u5F55\u3002";
     }
     const choice = await vscode6.window.showWarningMessage(
       `\u786E\u5B9A\u5220\u9664\u8FDC\u7AEF${isDirectory ? "\u6587\u4EF6\u5939" : "\u6587\u4EF6"}\uFF1F`,
@@ -8229,7 +8705,7 @@ ${details.join("\n")}`,
     if (isRoot) {
       this.options.onMutated({ fullRefresh: true });
       vscode6.window.setStatusBarMessage(
-        `\u5DF2\u5220\u9664\u5DE5\u4F5C\u76EE\u5F55 \u201C${remotePath}\u201D\uFF1B\u91CD\u65B0\u52A0\u8F7D\u65F6\u4F1A\u81EA\u52A8\u91CD\u5EFA\u3002`,
+        `\u5DF2\u5220\u9664\u5DE5\u4F5C\u76EE\u5F55\u201C${remotePath}\u201D\uFF1B\u5237\u65B0\u6216\u4E0B\u6B21\u4E0A\u4F20\u65F6\u4F1A\u81EA\u52A8\u91CD\u5EFA\u3002`,
         4e3
       );
       return;
@@ -8412,7 +8888,7 @@ async function prepareRemoteTarget(client, target) {
   } catch (error) {
     if (error instanceof KaggleError && error.kind === "notFound") {
       const choice = await vscode6.window.showWarningMessage(
-        `\u76EE\u6807\u76EE\u5F55 \u201C${parent}\u201D \u4E0D\u5B58\u5728\uFF0C\u662F\u5426\u521B\u5EFA\uFF1F`,
+        `\u76EE\u6807\u76EE\u5F55\u201C${parent}\u201D\u4E0D\u5B58\u5728\uFF0C\u662F\u5426\u521B\u5EFA\uFF1F`,
         { modal: true },
         "\u521B\u5EFA\u5E76\u7EE7\u7EED",
         "\u53D6\u6D88"
@@ -8584,7 +9060,7 @@ function languageIdForRemotePath(remotePath) {
 // src/webview.ts
 var vscode7 = __toESM(require("vscode"));
 var ConnectionViewProvider = class {
-  constructor(context, extensionUri, clientFactory, onChanged, onUrlChange, log2, connectionState, probes, onWorkingDirSync) {
+  constructor(context, extensionUri, clientFactory, onChanged, onUrlChange, log2, connectionState, probes, onWorkingDirSync, embeddedWorkspace, showOutput) {
     this.context = context;
     this.extensionUri = extensionUri;
     this.clientFactory = clientFactory;
@@ -8594,22 +9070,31 @@ var ConnectionViewProvider = class {
     this.connectionState = connectionState;
     this.probes = probes;
     this.onWorkingDirSync = onWorkingDirSync;
+    this.embeddedWorkspace = embeddedWorkspace;
+    this.showOutput = showOutput;
   }
   static viewType = "kaggleConnector.connection";
   view;
   resolveWebviewView(view) {
     this.view = view;
+    this.embeddedWorkspace?.attach(view.webview);
     view.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode7.Uri.joinPath(this.extensionUri, "media")]
     };
     view.webview.onDidReceiveMessage((message) => {
-      void this.handleMessage(message);
+      void this.dispatchMessage(message);
+    });
+    view.onDidChangeVisibility(() => {
+      if (view.visible) {
+        this.embeddedWorkspace?.onBecameVisible();
+      }
     });
     view.onDidDispose(() => {
       if (this.view === view) {
         this.view = void 0;
       }
+      this.embeddedWorkspace?.detach(view.webview);
     });
     view.webview.html = this.html(view.webview);
     void this.refresh();
@@ -8623,97 +9108,207 @@ var ConnectionViewProvider = class {
       state: await this.state()
     });
   }
+  async triggerSaveAndConnect() {
+    if (!this.view) {
+      return false;
+    }
+    await this.post({ type: "triggerSave" });
+    return true;
+  }
+  async syncWorkspaceLocation(workspaceLocation) {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: "workspaceLocation",
+      workspaceLocation
+    });
+  }
+  async syncConnectionState(connected) {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: "connectionState",
+      connected
+    });
+  }
+  async syncKeepAliveSettings(keepAlive, keepAliveIntervalMinutes) {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: "keepAliveSettings",
+      keepAlive,
+      keepAliveIntervalMinutes
+    });
+  }
   async state() {
     const url = await this.context.secrets.get(SECRET_KEY) ?? "";
     return {
       url,
       remoteDir: getRemoteDir(),
       pathMode: getPathMode(),
-      hasUrl: Boolean(url)
+      workspaceLocation: getWorkspaceLocation(),
+      keepAlive: getKeepAliveEnabled(),
+      keepAliveIntervalMinutes: getKeepAliveIntervalMinutes(),
+      connected: this.connectionState.connected
     };
   }
+  async dispatchMessage(message) {
+    if (this.embeddedWorkspace && await this.embeddedWorkspace.handleMessage(message)) {
+      return;
+    }
+    await this.handleMessage(message);
+  }
   async handleMessage(message) {
+    const isAction = message.type === "save" || message.type === "test";
     try {
       if (message.type === "ready") {
         await this.refresh();
+        return;
+      }
+      if (message.type === "setWorkspaceLocation") {
+        const location = normalizeWorkspaceLocation(message.workspaceLocation);
+        if (getWorkspaceLocation() !== location) {
+          await setWorkspaceLocation(location);
+        }
+        return;
+      }
+      if (message.type === "setKeepAlive") {
+        if (typeof message.keepAlive === "boolean" && getKeepAliveEnabled() !== message.keepAlive) {
+          await setKeepAliveEnabled(message.keepAlive);
+        }
+        if (typeof message.keepAliveIntervalMinutes === "number") {
+          const clamped = clampKeepAliveIntervalMinutes(message.keepAliveIntervalMinutes);
+          if (getKeepAliveIntervalMinutes() !== clamped) {
+            await setKeepAliveIntervalMinutes(clamped);
+          }
+        }
         return;
       }
       if (message.type === "autosave") {
         await this.autosave(message);
         return;
       }
-      if (message.type === "clearUrl") {
-        await this.context.secrets.delete(SECRET_KEY);
-        this.connectionState.syncUrl("");
-        this.probes.invalidate();
-        this.onUrlChange("", true);
-        this.onChanged();
-        await this.refresh();
-        this.postStatus("info", "\u5DF2\u6E05\u9664 Jupyter URL");
-        return;
-      }
       const url = normalizeServerUrl(message.url ?? "");
       const remoteDir = normalizeRemotePath(message.remoteDir ?? "");
-      if (!remoteDir) {
-        throw new KaggleError("badRequest", "\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u80FD\u4E3A\u7A7A", {
-          hint: "\u586B\u5199\u4E00\u4E2A\u53EF\u5199\u76EE\u5F55\uFF0C\u4F8B\u5982 news_recommender\uFF1BKaggle \u4E0A\u5B9E\u9645\u4F4D\u4E8E /kaggle/working\u3002"
-        });
-      }
       if (message.type === "save") {
-        const pathMode = message.pathMode === "basename" ? "basename" : "workspaceRelative";
-        await this.context.secrets.store(SECRET_KEY, url);
-        this.connectionState.syncUrl(url);
-        this.probes.invalidate();
-        this.onUrlChange(url, true);
-        await setRemoteDir(remoteDir);
-        await setPathMode(pathMode);
-        this.onChanged();
-        await this.refresh();
-        const probe = await this.probes.probe(url);
-        if (probe.alive) {
-          this.onWorkingDirSync?.({ force: true });
+        if (!remoteDir) {
+          throw new KaggleError("badRequest", "\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u80FD\u4E3A\u7A7A", {
+            hint: "\u8BF7\u586B\u5199\u4E00\u4E2A\u53EF\u5199\u76EE\u5F55\uFF0C\u4F8B\u5982 news_recommender\uFF08Kaggle \u4E0A\u5B9E\u9645\u4F4D\u4E8E /kaggle/working\uFF09\u3002"
+          });
         }
-        this.postStatus(
-          "success",
-          "\u5DF2\u4FDD\u5B58\u3002URL \u5B58\u653E\u5728 VS Code SecretStorage\uFF0C\u4E0D\u4F1A\u5199\u5165 settings.json\u3002"
+        const pathMode = message.pathMode === "basename" ? "basename" : "workspaceRelative";
+        await vscode7.window.withProgress(
+          {
+            location: vscode7.ProgressLocation.Notification,
+            title: "\u8FDE\u63A5\u5E76\u4FDD\u5B58 Kaggle",
+            cancellable: false
+          },
+          async () => {
+            await this.context.secrets.store(SECRET_KEY, url);
+            this.connectionState.syncUrl(url);
+            this.probes.invalidate();
+            this.onUrlChange(url, true);
+            await setRemoteDir(remoteDir);
+            await setPathMode(pathMode);
+            if (message.workspaceLocation !== void 0) {
+              const workspaceLocation = normalizeWorkspaceLocation(message.workspaceLocation);
+              if (getWorkspaceLocation() !== workspaceLocation) {
+                await setWorkspaceLocation(workspaceLocation);
+              }
+            }
+            if (typeof message.keepAlive === "boolean" && getKeepAliveEnabled() !== message.keepAlive) {
+              await setKeepAliveEnabled(message.keepAlive);
+            }
+            if (typeof message.keepAliveIntervalMinutes === "number") {
+              const clamped = clampKeepAliveIntervalMinutes(message.keepAliveIntervalMinutes);
+              if (getKeepAliveIntervalMinutes() !== clamped) {
+                await setKeepAliveIntervalMinutes(clamped);
+              }
+            }
+            this.onChanged();
+            await this.refresh();
+            const probe = await this.probes.probeFresh(url);
+            if (!probe.alive) {
+              this.notify("error", `\u914D\u7F6E\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u8FDE\u63A5\u5931\u8D25\uFF1A${shortError(probe.error)}`);
+              return;
+            }
+            const client = this.clientFactory(url);
+            let result = await client.test(remoteDir);
+            if (!result.exists && remoteDir) {
+              await client.ensureDirectories([remoteDir]);
+              this.log(`\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u5B58\u5728\uFF0C\u5DF2\u81EA\u52A8\u521B\u5EFA\u5E76\u8FDB\u5165: ${remoteDir}`);
+              result = await client.test(remoteDir);
+              this.onChanged();
+            }
+            this.onWorkingDirSync?.({ force: true });
+            if (result.writable === false) {
+              this.notify(
+                "warning",
+                `\u5DF2\u4FDD\u5B58\u5E76\u8FDE\u63A5\uFF0C\u4F46\u76EE\u5F55\u201C${result.path}\u201D\u4E0D\u53EF\u5199\uFF08Kaggle \u53EA\u80FD\u5199 /kaggle/working\uFF09\u3002`
+              );
+            } else {
+              this.notify(
+                "success",
+                `\u5DF2\u4FDD\u5B58\u5E76\u8FDE\u63A5\u5230 Kaggle\uFF1A${result.path || "Jupyter \u6839\u76EE\u5F55"}${result.writable === true ? "\uFF08\u53EF\u5199\uFF09" : ""}`
+              );
+            }
+          }
         );
         return;
       }
       if (message.type === "test") {
-        const client = this.clientFactory(url);
-        const persistedUrl = await this.context.secrets.get(SECRET_KEY) ?? "";
-        const probe = persistedUrl === url ? await this.probes.probeFresh(url) : await client.probeSession(getProbeTimeoutMs());
-        if (!probe.alive) {
-          this.postStatus("error", shortError(probe.error));
-          return;
-        }
-        if (persistedUrl === url) {
-          this.onUrlChange(url, true);
-          this.onWorkingDirSync?.({ force: true });
-        }
-        let result = await client.test(remoteDir);
-        if (!result.exists && persistedUrl === url && remoteDir) {
-          await client.ensureDirectories([remoteDir]);
-          this.log(`\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u5B58\u5728\uFF0C\u5DF2\u81EA\u52A8\u521B\u5EFA\u5E76\u8FDB\u5165: ${remoteDir}`);
-          result = await client.test(remoteDir);
-          this.onChanged();
-        }
-        if (!result.exists) {
-          this.postStatus(
-            "warning",
-            `\u8FDE\u63A5\u6210\u529F\uFF0C\u4F46\u5DE5\u4F5C\u76EE\u5F55 \u201C${result.path}\u201D \u5C1A\u4E0D\u5B58\u5728\uFF0C\u4FDD\u5B58\u6216\u4E0A\u4F20\u65F6\u4F1A\u81EA\u52A8\u521B\u5EFA\u3002`
-          );
-        } else if (result.writable === false) {
-          this.postStatus(
-            "warning",
-            `\u8FDE\u63A5\u6210\u529F\uFF0C\u4F46\u76EE\u5F55 \u201C${result.path}\u201D \u4E0D\u53EF\u5199\uFF08Kaggle \u53EA\u80FD\u5199 /kaggle/working\uFF09\u3002`
-          );
-        } else {
-          this.postStatus(
-            "success",
-            `\u8FDE\u63A5\u6210\u529F\uFF1A${result.path || "Jupyter \u6839\u76EE\u5F55"}${result.writable === true ? "\uFF08\u53EF\u5199\uFF09" : ""}`
-          );
-        }
+        await vscode7.window.withProgress(
+          {
+            location: vscode7.ProgressLocation.Notification,
+            title: "\u6D4B\u8BD5 Kaggle \u8FDE\u63A5",
+            cancellable: false
+          },
+          async () => {
+            const client = this.clientFactory(url);
+            const persistedUrl = await this.context.secrets.get(SECRET_KEY) ?? "";
+            const probe = persistedUrl === url ? await this.probes.probeFresh(url) : await client.probeSession(getProbeTimeoutMs());
+            if (!probe.alive) {
+              this.notify("error", `\u8FDE\u63A5\u5931\u8D25\uFF1A${shortError(probe.error)}`);
+              return;
+            }
+            if (persistedUrl === url) {
+              this.onUrlChange(url, true);
+              if (remoteDir) {
+                this.onWorkingDirSync?.({ force: true });
+              }
+            }
+            if (!remoteDir) {
+              this.notify("warning", "\u8FDE\u63A5\u6210\u529F\uFF0C\u4F46\u5C1A\u672A\u586B\u5199\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u8BF7\u586B\u5199\u540E\u518D\u4FDD\u5B58\u3002");
+              return;
+            }
+            let result = await client.test(remoteDir);
+            if (!result.exists && persistedUrl === url && remoteDir) {
+              await client.ensureDirectories([remoteDir]);
+              this.log(`\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u5B58\u5728\uFF0C\u5DF2\u81EA\u52A8\u521B\u5EFA\u5E76\u8FDB\u5165: ${remoteDir}`);
+              result = await client.test(remoteDir);
+              this.onChanged();
+            }
+            if (!result.exists) {
+              this.notify(
+                "warning",
+                `\u8FDE\u63A5\u6210\u529F\uFF0C\u4F46\u5DE5\u4F5C\u76EE\u5F55\u201C${result.path}\u201D\u5C1A\u4E0D\u5B58\u5728\uFF0C\u4FDD\u5B58\u6216\u4E0A\u4F20\u65F6\u4F1A\u81EA\u52A8\u521B\u5EFA\u3002`
+              );
+            } else if (result.writable === false) {
+              this.notify(
+                "warning",
+                `\u8FDE\u63A5\u6210\u529F\uFF0C\u4F46\u76EE\u5F55\u201C${result.path}\u201D\u4E0D\u53EF\u5199\uFF08Kaggle \u53EA\u80FD\u5199 /kaggle/working\uFF09\u3002`
+              );
+            } else {
+              this.notify(
+                "success",
+                `\u8FDE\u63A5\u6210\u529F\uFF1A${result.path || "Jupyter \u6839\u76EE\u5F55"}${result.writable === true ? "\uFF08\u53EF\u5199\uFF09" : ""}`
+              );
+            }
+          }
+        );
       }
     } catch (error) {
       if (isConnectionError(error)) {
@@ -8721,11 +9316,15 @@ var ConnectionViewProvider = class {
         this.probes.invalidate();
       }
       if (error instanceof KaggleError && error.kind === "cancelled") {
-        this.postStatus("info", "\u5DF2\u53D6\u6D88");
+        this.notify("info", "\u5DF2\u53D6\u6D88");
         return;
       }
       this.log(`\u64CD\u4F5C\u5931\u8D25: ${describeError(error)}`);
-      this.postStatus("error", shortError(error));
+      this.notify("error", shortError(error));
+    } finally {
+      if (isAction) {
+        await this.post({ type: "busy", busy: false });
+      }
     }
   }
   /**
@@ -8766,23 +9365,43 @@ var ConnectionViewProvider = class {
     } catch {
     }
   }
-  postStatus(kind, message) {
-    void this.post({ type: "status", kind, message });
+  notify(kind, message) {
+    if (kind === "error") {
+      void vscode7.window.showErrorMessage(message, "\u67E5\u770B\u65E5\u5FD7").then((choice) => {
+        if (choice === "\u67E5\u770B\u65E5\u5FD7") {
+          this.showOutput?.();
+        }
+      });
+      return;
+    }
+    if (kind === "warning") {
+      void vscode7.window.showWarningMessage(message);
+      return;
+    }
+    void vscode7.window.showInformationMessage(message);
   }
   async post(message) {
     await this.view?.webview.postMessage(message);
   }
   html(webview) {
+    const workspaceStyleUri = webview.asWebviewUri(
+      vscode7.Uri.joinPath(this.extensionUri, "media", "workspace.css")
+    );
     const styleUri = webview.asWebviewUri(
       vscode7.Uri.joinPath(this.extensionUri, "media", "webview.css")
     );
     const scriptUri = webview.asWebviewUri(
       vscode7.Uri.joinPath(this.extensionUri, "media", "webview.js")
     );
+    const workspaceScriptUri = webview.asWebviewUri(
+      vscode7.Uri.joinPath(this.extensionUri, "media", "workspace.js")
+    );
     const csp = [
       "default-src 'none'",
       `style-src ${webview.cspSource}`,
-      `script-src ${webview.cspSource}`
+      `script-src ${webview.cspSource}`,
+      "img-src data:",
+      "font-src data:"
     ].join("; ");
     return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -8790,10 +9409,11 @@ var ConnectionViewProvider = class {
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="${workspaceStyleUri}">
   <link rel="stylesheet" href="${styleUri}">
   <title>Kaggle Connector</title>
 </head>
-<body>
+<body data-location="sidebar">
   <div id="app" class="app">
     <section id="settingsPane" class="settings-pane" aria-label="\u8FDE\u63A5\u8BBE\u7F6E">
       <div class="settings-scroll">
@@ -8804,10 +9424,10 @@ var ConnectionViewProvider = class {
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
             </button>
           </div>
-          <div class="row">
-            <input id="url" type="password" autocomplete="off" spellcheck="false"
+          <div class="row url-row">
+            <input id="url" type="text" autocomplete="off" spellcheck="false"
               placeholder="https://kkb-production.jupyter-proxy.kaggle.net/k/.../proxy">
-            <button id="toggle" class="secondary" type="button">\u663E\u793A</button>
+            <button id="save" class="secondary" type="button">\u8FDE\u63A5\u5E76\u4FDD\u5B58</button>
           </div>
 
           <div class="label-row">
@@ -8819,35 +9439,94 @@ var ConnectionViewProvider = class {
           <input id="remoteDir" type="text" autocomplete="off" spellcheck="false"
             placeholder="\u4F8B\u5982 news_recommender">
 
+          <div class="field-grid">
+            <div class="field-col">
+              <div class="label-row">
+                <label for="pathMode">\u8DEF\u5F84\u7B56\u7565</label>
+                <button class="info-button" type="button" data-help="pathMode" aria-label="\u8DEF\u5F84\u7B56\u7565\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                </button>
+              </div>
+              <select id="pathMode">
+                <option value="workspaceRelative">\u4FDD\u7559\u76F8\u5BF9\u8DEF\u5F84</option>
+                <option value="basename">\u4EC5\u6587\u4EF6\u540D</option>
+              </select>
+            </div>
+
+            <div class="field-col">
+              <div class="label-row">
+                <label for="workspaceLocation">\u5DE5\u4F5C\u533A\u4F4D\u7F6E</label>
+                <button class="info-button" type="button" data-help="workspaceLocation" aria-label="\u5DE5\u4F5C\u533A\u663E\u793A\u4F4D\u7F6E\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                </button>
+              </div>
+              <select id="workspaceLocation">
+                <option value="explorer">\u8D44\u6E90\u7BA1\u7406\u5668</option>
+                <option value="sidebar">\u63D2\u4EF6\u9875</option>
+              </select>
+            </div>
+          </div>
+
           <div class="label-row">
-            <label for="pathMode">\u8DEF\u5F84\u7B56\u7565</label>
-            <button class="info-button" type="button" data-help="pathMode" aria-label="\u8DEF\u5F84\u7B56\u7565\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+            <label for="keepAlive">\u81EA\u52A8\u4FDD\u6D3B</label>
+            <button class="info-button" type="button" data-help="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
             </button>
           </div>
-          <select id="pathMode">
-            <option value="workspaceRelative">\u4FDD\u7559\u5DE5\u4F5C\u533A\u76F8\u5BF9\u8DEF\u5F84</option>
-            <option value="basename">\u4EC5\u6587\u4EF6\u540D</option>
-          </select>
-
-          <div class="actions">
-            <button id="save" type="button">\u4FDD\u5B58</button>
-            <button id="test" class="secondary" type="button">\u6D4B\u8BD5\u8FDE\u63A5</button>
-            <button id="clear" class="secondary hidden" type="button">\u6E05\u9664 URL</button>
+          <div class="row keepalive-row">
+            <select id="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u5F00\u5173">
+              <option value="true">\u5F00\u542F</option>
+              <option value="false">\u5173\u95ED</option>
+            </select>
+            <div class="interval-field">
+              <input id="keepAliveInterval" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="\u4FDD\u6D3B\u95F4\u9694\uFF08\u5206\u949F\uFF09">
+              <span class="interval-unit">\u5206\u949F</span>
+            </div>
           </div>
-
-          <div id="status" class="status"></div>
         </div>
         <div id="settingsScrollbar" class="custom-scrollbar" aria-hidden="true">
           <div id="settingsScrollbarThumb" class="custom-scrollbar-thumb"></div>
         </div>
       </div>
     </section>
+
+    <div id="paneSash" class="pane-sash hidden" role="separator" aria-orientation="horizontal" aria-label="\u8C03\u6574\u8BBE\u7F6E\u533A\u4E0E\u5DE5\u4F5C\u533A\u9AD8\u5EA6" tabindex="0"></div>
+
+    <section id="workspacePane" class="workspace-pane hidden" aria-label="Kaggle Workspace">
+      <div class="workspace-header">
+        <button id="workspaceToggle" class="workspace-title-btn" type="button" aria-expanded="true" aria-label="Kaggle Workspace">
+          <span class="workspace-chevron" aria-hidden="true">
+            <svg viewBox="0 0 16 16"><path d="M5.7 13.7L5 13l4.6-4.6L5 3.7l.7-.7 5 5v.7l-5 5z"/></svg>
+          </span>
+          <span class="workspace-title">KAGGLE WORKSPACE</span>
+        </button>
+        <div class="workspace-actions">
+          <button id="workspaceNewFile" class="workspace-icon-btn hidden" type="button" title="\u65B0\u5EFA\u6587\u4EF6..." aria-label="\u65B0\u5EFA\u6587\u4EF6">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M9.5 1.1l3.4 3.5.1.4v2h-1V6H8V2H3v11h4v1H2.5l-.5-.5v-12l.5-.5h6.7l.3.1zM9 2v3h2.9L9 2zm4 14h-1v-3H9v-1h3V9h1v3h3v1h-3v3z"/></svg>
+          </button>
+          <button id="workspaceNewFolder" class="workspace-icon-btn hidden" type="button" title="\u65B0\u5EFA\u6587\u4EF6\u5939..." aria-label="\u65B0\u5EFA\u6587\u4EF6\u5939">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M14.5 2H7.71l-.85-.85L6.51 1h-5l-.5.5v11l.5.5H7v-1H2V6h4.5l.35-.15.86-.86H14v2h1V2.5l-.5-.5zM6.29 5H2V2h4.29l.86.85.35.15H14v1H7.5l-.35.15-.86.85zM13 16h-1v-3H9v-1h3V9h1v3h3v1h-3v3z"/></svg>
+          </button>
+          <button id="workspaceRefresh" class="workspace-icon-btn" type="button" title="\u5237\u65B0" aria-label="\u5237\u65B0">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M4.681 3H2V2h3.5l.5.5V6H5V4a5 5 0 1 0 4.53-.761l.302-.954A6 6 0 1 1 4.681 3z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="workspaceBodyWrap" class="contents-scroll">
+        <div id="contentsBody" class="contents-body" role="tree" aria-multiselectable="true" aria-label="Kaggle Workspace \u76EE\u5F55\u6811"></div>
+        <div id="contentsScrollbar" class="custom-scrollbar" aria-hidden="true">
+          <div id="contentsScrollbarThumb" class="custom-scrollbar-thumb"></div>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div id="helpPopover" class="help-popover hidden" role="tooltip"></div>
+  <div id="contextMenu" class="context-menu hidden" role="menu" aria-label="\u8FDC\u7AEF\u6587\u4EF6\u64CD\u4F5C" tabindex="-1"></div>
+  <div id="renameError" class="rename-error hidden" role="alert"></div>
 
   <script src="${scriptUri}"></script>
+  <script src="${workspaceScriptUri}"></script>
 </body>
 </html>`;
   }
@@ -9467,42 +10146,55 @@ function sanitizeSvg(svg) {
 }
 
 // src/workspaceWebview.ts
-var WorkspaceViewProvider = class {
+var WorkspaceViewController = class {
   constructor(options) {
     this.options = options;
   }
-  static viewType = "kaggleConnector.workspace";
-  view;
+  webview;
   refreshTimer;
   contentsGeneration = 0;
   iconResolver = new FileIconThemeResolver();
   iconThemeSent = false;
   sentIconKeys = /* @__PURE__ */ new Set();
-  resolveWebviewView(view) {
-    this.view = view;
-    view.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [vscode9.Uri.joinPath(this.options.extensionUri, "media")]
-    };
-    view.webview.onDidReceiveMessage((message) => {
-      void this.handleMessage(message);
-    });
-    view.onDidDispose(() => {
-      if (this.view === view) {
-        this.view = void 0;
-      }
-      if (this.refreshTimer) {
-        clearTimeout(this.refreshTimer);
-        this.refreshTimer = void 0;
-      }
-    });
-    view.webview.html = this.html(view.webview);
-    void this.refreshContents();
+  dirtyWhileHidden = false;
+  attach(webview) {
+    this.webview = webview;
+    this.dirtyWhileHidden = false;
+    this.invalidateIconTheme();
+  }
+  detach(webview) {
+    if (webview && this.webview !== webview) {
+      return;
+    }
+    this.webview = void 0;
+    this.dirtyWhileHidden = false;
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = void 0;
+    }
+  }
+  onBecameVisible() {
+    if (this.dirtyWhileHidden && this.options.isActiveLocation()) {
+      this.dirtyWhileHidden = false;
+      void this.refreshContents();
+    }
   }
   invalidateIconTheme() {
     this.iconResolver.invalidate();
     this.iconThemeSent = false;
     this.sentIconKeys.clear();
+  }
+  markDirtyIfAttached() {
+    if (this.webview) {
+      this.dirtyWhileHidden = true;
+    }
+  }
+  async refreshIfAttached() {
+    if (!this.webview) {
+      return;
+    }
+    this.dirtyWhileHidden = false;
+    await this.refreshContents();
   }
   scheduleRefresh(delayMs = 600) {
     if (this.refreshTimer) {
@@ -9517,7 +10209,7 @@ var WorkspaceViewProvider = class {
     void this.post({ type: "startCreate", isDirectory });
   }
   async handleMutationHint(hint) {
-    if (!this.view) {
+    if (!this.webview) {
       return;
     }
     if (!hint || hint.fullRefresh) {
@@ -9527,9 +10219,10 @@ var WorkspaceViewProvider = class {
     await this.refreshAfterMutation(hint.invalidate ?? [], hint.parents ?? []);
   }
   async refreshContents() {
-    if (!this.view) {
+    if (!this.webview) {
       return;
     }
+    this.dirtyWhileHidden = false;
     const generation = ++this.contentsGeneration;
     const url = await this.options.context.secrets.get(SECRET_KEY) ?? "";
     if (!url) {
@@ -9594,46 +10287,72 @@ var WorkspaceViewProvider = class {
       });
     }
   }
-  dispose() {
-    if (this.refreshTimer) {
-      clearTimeout(this.refreshTimer);
-      this.refreshTimer = void 0;
+  /**
+   * Handle a webview message if it belongs to the workspace protocol.
+   * Returns true when handled, false when the caller should handle it.
+   */
+  async handleMessage(raw) {
+    const message = raw;
+    if (!message || typeof message.type !== "string") {
+      return false;
     }
-  }
-  async handleMessage(message) {
-    try {
-      if (message.type === "ready") {
-        this.invalidateIconTheme();
+    const expectedReady = this.options.location === "sidebar" ? "workspaceReady" : "ready";
+    if (message.type === expectedReady) {
+      this.invalidateIconTheme();
+      if (this.options.isActiveLocation()) {
         await this.refreshContents();
-        return;
+      } else {
+        this.markDirtyIfAttached();
       }
+      return true;
+    }
+    if (message.type !== "listContents" && message.type !== "refreshContents" && message.type !== "resolveFileIcon" && message.type !== "openUrlSettings" && message.type !== "focusConnection" && message.type !== "workspaceNewFile" && message.type !== "workspaceNewFolder" && message.type !== "remoteAction") {
+      return false;
+    }
+    try {
       if (message.type === "listContents") {
         await this.listContents(message.path);
-        return;
+        return true;
       }
       if (message.type === "refreshContents") {
         this.options.probes.invalidate();
         await this.refreshContents();
-        return;
+        return true;
       }
       if (message.type === "resolveFileIcon") {
         await this.handleResolveFileIcon(message);
-        return;
+        return true;
       }
       if (message.type === "openUrlSettings") {
         await vscode9.commands.executeCommand("kaggleConnector.setServerUrl");
-        return;
+        return true;
       }
       if (message.type === "focusConnection") {
         await vscode9.commands.executeCommand("kaggleConnector.connection.focus");
-        return;
+        return true;
+      }
+      if (message.type === "workspaceNewFile") {
+        this.startInlineCreate(false);
+        return true;
+      }
+      if (message.type === "workspaceNewFolder") {
+        this.startInlineCreate(true);
+        return true;
       }
       if (message.type === "remoteAction") {
         await this.handleRemoteAction(message);
+        return true;
       }
     } catch (error) {
       this.options.log(`\u5DE5\u4F5C\u533A\u6D88\u606F\u5904\u7406\u5931\u8D25: ${describeError(error)}`);
       void vscode9.window.showErrorMessage(`\u64CD\u4F5C\u5931\u8D25\uFF1A${shortError(error)}`);
+    }
+    return true;
+  }
+  dispose() {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = void 0;
     }
   }
   async handleRemoteAction(message) {
@@ -9782,7 +10501,40 @@ var WorkspaceViewProvider = class {
     });
   }
   async post(message) {
-    await this.view?.webview.postMessage(message);
+    await this.webview?.postMessage(message);
+  }
+};
+var WorkspaceViewProvider = class {
+  constructor(options) {
+    this.options = options;
+    this.controller = new WorkspaceViewController(options);
+  }
+  static viewType = WORKSPACE_VIEW_IDS.explorer;
+  controller;
+  resolveWebviewView(view) {
+    this.controller.attach(view.webview);
+    view.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode9.Uri.joinPath(this.options.extensionUri, "media")]
+    };
+    view.webview.onDidReceiveMessage((message) => {
+      void this.controller.handleMessage(message);
+    });
+    view.onDidChangeVisibility(() => {
+      if (view.visible) {
+        this.controller.onBecameVisible();
+      }
+    });
+    view.onDidDispose(() => {
+      this.controller.detach(view.webview);
+    });
+    view.webview.html = this.html(view.webview);
+    if (this.options.isActiveLocation()) {
+      void this.controller.refreshContents();
+    }
+  }
+  dispose() {
+    this.controller.dispose();
   }
   html(webview) {
     const styleUri = webview.asWebviewUri(
@@ -9807,7 +10559,7 @@ var WorkspaceViewProvider = class {
   <link rel="stylesheet" href="${styleUri}">
   <title>Kaggle Workspace</title>
 </head>
-<body>
+<body data-location="explorer">
   <div id="app" class="app">
     <div class="contents-scroll">
       <div id="contentsBody" class="contents-body" role="tree" aria-multiselectable="true" aria-label="Kaggle Workspace \u76EE\u5F55\u6811"></div>
@@ -9823,6 +10575,56 @@ var WorkspaceViewProvider = class {
   <script src="${scriptUri}"></script>
 </body>
 </html>`;
+  }
+};
+var WorkspaceViewHost = class {
+  constructor(options) {
+    this.options = options;
+    this.explorer = new WorkspaceViewProvider({
+      ...options,
+      location: "explorer",
+      isActiveLocation: () => this.options.getLocation() === "explorer"
+    });
+    this.embedded = new WorkspaceViewController({
+      ...options,
+      location: "sidebar",
+      isActiveLocation: () => this.options.getLocation() === "sidebar"
+    });
+  }
+  explorer;
+  embedded;
+  active() {
+    return this.options.getLocation() === "sidebar" ? this.embedded : this.explorer.controller;
+  }
+  inactive() {
+    return this.options.getLocation() === "sidebar" ? this.explorer.controller : this.embedded;
+  }
+  invalidateIconTheme() {
+    this.explorer.controller.invalidateIconTheme();
+    this.embedded.invalidateIconTheme();
+  }
+  scheduleRefresh(delayMs = 600) {
+    this.inactive().markDirtyIfAttached();
+    this.active().scheduleRefresh(delayMs);
+  }
+  startInlineCreate(isDirectory) {
+    this.active().startInlineCreate(isDirectory);
+  }
+  async handleMutationHint(hint) {
+    this.inactive().markDirtyIfAttached();
+    await this.active().handleMutationHint(hint);
+  }
+  async refreshContents() {
+    this.inactive().markDirtyIfAttached();
+    await this.active().refreshContents();
+  }
+  onLocationChanged() {
+    this.inactive().markDirtyIfAttached();
+    void this.active().refreshIfAttached();
+  }
+  dispose() {
+    this.explorer.dispose();
+    this.embedded.dispose();
   }
 };
 function resolveActionItems(message) {
@@ -9885,7 +10687,10 @@ function activate(context) {
     getIntervalMs: () => getKeepAliveIntervalMinutes() * 60 * 1e3,
     getDeadlineMs: getProbeTimeoutMs,
     state: connectionState,
-    log
+    log,
+    onDidChange: () => {
+      updateStatusBar();
+    }
   });
   context.subscriptions.push(keepAlive);
   const workingDirSync = new WorkingDirSyncManager({
@@ -9927,9 +10732,10 @@ function activate(context) {
       void workingDirSync.onRemoteDirCreated();
     }
   });
-  workspaceView = new WorkspaceViewProvider({
+  workspaceView = new WorkspaceViewHost({
     context,
     extensionUri: context.extensionUri,
+    getLocation: getWorkspaceLocation,
     clientFactory: createClient,
     connectionState,
     probes,
@@ -9941,15 +10747,18 @@ function activate(context) {
   });
   context.subscriptions.push(
     workspaceView,
-    vscode10.window.registerWebviewViewProvider(WorkspaceViewProvider.viewType, workspaceView, {
-      webviewOptions: { retainContextWhenHidden: true }
-    })
+    vscode10.window.registerWebviewViewProvider(
+      WORKSPACE_VIEW_IDS.explorer,
+      workspaceView.explorer,
+      { webviewOptions: { retainContextWhenHidden: true } }
+    )
   );
   context.subscriptions.push(
     connectionState.onDidChange((connected) => {
       void vscode10.commands.executeCommand("setContext", "kaggleConnector.connected", connected).then(void 0, () => void 0);
       updateStatusBar();
       keepAlive.sync();
+      void provider.syncConnectionState(connected);
       void workspaceView.refreshContents();
       if (connected) {
         void workingDirSync.sync();
@@ -9971,7 +10780,9 @@ function activate(context) {
     probes,
     (options) => {
       void workingDirSync.sync({ force: options?.force });
-    }
+    },
+    workspaceView.embedded,
+    () => output.show()
   );
   context.subscriptions.push(
     vscode10.window.registerWebviewViewProvider(ConnectionViewProvider.viewType, provider, {
@@ -9985,6 +10796,12 @@ function activate(context) {
     vscode10.commands.registerCommand("kaggleConnector.uploadCurrent", uploadCurrent),
     vscode10.commands.registerCommand("kaggleConnector.setServerUrl", setServerUrl),
     vscode10.commands.registerCommand("kaggleConnector.setRemoteDir", setRemoteDirCommand),
+    vscode10.commands.registerCommand("kaggleConnector.saveAndConnect", async () => {
+      const handled = await provider.triggerSaveAndConnect();
+      if (!handled) {
+        await testConnection();
+      }
+    }),
     vscode10.commands.registerCommand("kaggleConnector.testConnection", testConnection),
     vscode10.commands.registerCommand("kaggleConnector.clearServerUrl", clearServerUrl),
     vscode10.commands.registerCommand("kaggleConnector.syncKernelWorkingDir", syncKernelWorkingDir),
@@ -10006,9 +10823,18 @@ function activate(context) {
       }
       if (event.affectsConfiguration("kaggleConnector.keepAlive") || event.affectsConfiguration("kaggleConnector.keepAliveIntervalMinutes")) {
         keepAlive.sync();
+        updateStatusBar();
+        void provider.syncKeepAliveSettings(
+          getKeepAliveEnabled(),
+          getKeepAliveIntervalMinutes()
+        );
       }
       if (event.affectsConfiguration("kaggleConnector.remoteDir")) {
         void workspaceView.refreshContents();
+      }
+      if (event.affectsConfiguration("kaggleConnector.workspaceLocation")) {
+        void provider.syncWorkspaceLocation(getWorkspaceLocation());
+        workspaceView.onLocationChanged();
       }
       if (event.affectsConfiguration("kaggleConnector.remoteDir") || event.affectsConfiguration("kaggleConnector.autoCdRemoteDir")) {
         void workingDirSync.sync({ force: true });
@@ -10083,7 +10909,15 @@ function activate(context) {
       try {
         await remoteFs.flushPending(key);
       } catch (error) {
-        void vscode10.window.showErrorMessage(`\u4FDD\u5B58\u8FDC\u7AEF\u6587\u4EF6\u5931\u8D25\uFF1A${shortError(error)}`);
+        const actions = isSessionError(error) ? ["\u66F4\u65B0 Jupyter URL", "\u67E5\u770B\u65E5\u5FD7"] : ["\u67E5\u770B\u65E5\u5FD7"];
+        void vscode10.window.showErrorMessage(`\u4FDD\u5B58\u8FDC\u7AEF\u6587\u4EF6\u5931\u8D25\uFF1A${shortError(error)}`, ...actions).then(async (choice) => {
+          if (choice === "\u66F4\u65B0 Jupyter URL") {
+            await setServerUrl();
+            await vscode10.commands.executeCommand("kaggleConnector.connection.focus");
+          } else if (choice === "\u67E5\u770B\u65E5\u5FD7") {
+            output.show();
+          }
+        });
         return;
       }
       if (editor.document.isDirty) {
@@ -10112,12 +10946,15 @@ function activate(context) {
   );
   function updateStatusBar() {
     const remoteDir = getRemoteDir();
-    const connectionText = connectionState.connected ? "Kaggle \u5DF2\u8FDE\u63A5" : "Kaggle \u672A\u8FDE\u63A5\uFF08\u5728\u4FA7\u680F\u8BBE\u7F6E URL \u5E76\u8FDE\u63A5\uFF09";
-    const remoteDirText = remoteDir ? `REMOTE_DIR: ${remoteDir}` : "\u5C1A\u672A\u8BBE\u7F6E REMOTE_DIR";
-    statusBar.text = "$(cloud-upload) Kaggle";
+    const connected = connectionState.connected;
+    const connectionText = connected ? "Kaggle \u5DF2\u8FDE\u63A5" : "Kaggle \u672A\u8FDE\u63A5\uFF08\u8BF7\u5728\u4FA7\u680F\u8BBE\u7F6E URL \u5E76\u8FDE\u63A5\uFF09";
+    const remoteDirText = remoteDir ? `\u5DE5\u4F5C\u76EE\u5F55\uFF1A${remoteDir}` : "\u5C1A\u672A\u8BBE\u7F6E\u5DE5\u4F5C\u76EE\u5F55";
+    const keepAliveText = formatKeepAliveTooltip(keepAlive.getStatus());
+    statusBar.text = connected ? "$(cloud-upload) Kaggle" : "$(debug-disconnect) Kaggle";
     statusBar.tooltip = `${connectionText}
 ${remoteDirText}
-\u4E0A\u4F20\u5F53\u524D\u6587\u4EF6\u5230 Kaggle`;
+${keepAliveText}
+\u70B9\u51FB\u4E0A\u4F20\u5F53\u524D\u6587\u4EF6\u5230 Kaggle`;
     statusBar.command = "kaggleConnector.uploadCurrent";
     statusBar.show();
   }
@@ -10133,7 +10970,7 @@ ${remoteDirText}
     const current = await context.secrets.get(SECRET_KEY) ?? "";
     const value = await vscode10.window.showInputBox({
       title: "\u8BBE\u7F6E Kaggle Jupyter URL",
-      prompt: "\u7C98\u8D34 Kaggle Notebook \u2192 Run \u2192 Kaggle Jupyter Server \u4E2D\u7684 \u201CVS Code Compatible URL\u201D",
+      prompt: "\u7C98\u8D34 Kaggle Notebook \u2192 Run \u2192 Kaggle Jupyter Server \u4E2D\u7684\u201CVS Code Compatible URL\u201D",
       value: current,
       ignoreFocusOut: true,
       validateInput: (text) => {
@@ -10168,7 +11005,7 @@ ${remoteDirText}
       ignoreFocusOut: true,
       validateInput: (text) => {
         try {
-          return normalizeRemotePath(text) ? void 0 : "REMOTE_DIR \u4E0D\u80FD\u4E3A\u7A7A";
+          return normalizeRemotePath(text) ? void 0 : "\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u80FD\u4E3A\u7A7A";
         } catch (error) {
           return error instanceof Error ? error.message : String(error);
         }
@@ -10186,7 +11023,7 @@ ${remoteDirText}
     updateStatusBar();
     await provider.refresh();
     void workspaceView.refreshContents();
-    vscode10.window.setStatusBarMessage(`$(check) REMOTE_DIR: ${getRemoteDir()}`, 3e3);
+    vscode10.window.setStatusBarMessage(`$(check) \u5DE5\u4F5C\u76EE\u5F55\u5DF2\u8BBE\u4E3A ${getRemoteDir()}`, 3e3);
   }
   async function clearServerUrl() {
     const stored = await context.secrets.get(SECRET_KEY);
@@ -10250,7 +11087,7 @@ ${remoteDirText}
           void workingDirSync.sync({ force: true });
           if (result.writable === false) {
             void vscode10.window.showWarningMessage(
-              `\u8FDE\u63A5\u6210\u529F\uFF0C\u4F46\u76EE\u5F55 \u201C${result.path}\u201D \u4E0D\u53EF\u5199\uFF08Kaggle \u53EA\u80FD\u5199 /kaggle/working\uFF09\u3002`
+              `\u8FDE\u63A5\u6210\u529F\uFF0C\u4F46\u76EE\u5F55\u201C${result.path}\u201D\u4E0D\u53EF\u5199\uFF08Kaggle \u53EA\u80FD\u5199 /kaggle/working\uFF09\u3002`
             );
           } else {
             vscode10.window.setStatusBarMessage(
@@ -10500,9 +11337,16 @@ ${remoteDirText}
           return;
         }
         if (!getAutoCdRemoteDir()) {
-          void vscode10.window.showWarningMessage(
-            "\u5DF2\u5173\u95ED \u201C\u81EA\u52A8\u5207\u6362\u8FDC\u7AEF\u5185\u6838\u5DE5\u4F5C\u76EE\u5F55 (kaggleConnector.autoCdRemoteDir)\u201D\u3002\u5982\u9700\u540C\u6B65\uFF0C\u8BF7\u5148\u5728\u8BBE\u7F6E\u4E2D\u542F\u7528\u3002"
+          const choice = await vscode10.window.showWarningMessage(
+            "\u5DF2\u5173\u95ED\u201C\u81EA\u52A8\u5207\u6362\u8FDC\u7AEF\u5185\u6838\u5DE5\u4F5C\u76EE\u5F55\u201D\uFF0C\u5982\u9700\u540C\u6B65\u8BF7\u5148\u5728\u8BBE\u7F6E\u4E2D\u542F\u7528\u3002",
+            "\u6253\u5F00\u8BBE\u7F6E"
           );
+          if (choice === "\u6253\u5F00\u8BBE\u7F6E") {
+            await vscode10.commands.executeCommand(
+              "workbench.action.openSettings",
+              "kaggleConnector.autoCdRemoteDir"
+            );
+          }
           return;
         }
         const result = await workingDirSync.sync({ force: true });
@@ -10540,18 +11384,18 @@ ${remoteDirText}
     await upload(active, [active]);
   }
   async function promptForUrl() {
-    const choice = await vscode10.window.showErrorMessage("\u5C1A\u672A\u8BBE\u7F6E Kaggle Jupyter URL\u3002", "\u8BBE\u7F6E URL");
-    if (choice === "\u8BBE\u7F6E URL") {
+    const choice = await vscode10.window.showErrorMessage(
+      "\u5C1A\u672A\u8BBE\u7F6E Kaggle Jupyter URL\u3002",
+      "\u8BBE\u7F6E Jupyter URL"
+    );
+    if (choice === "\u8BBE\u7F6E Jupyter URL") {
       await setServerUrl();
       await vscode10.commands.executeCommand("kaggleConnector.connection.focus");
     }
   }
   async function promptForRemoteDir() {
-    const choice = await vscode10.window.showErrorMessage(
-      "\u5C1A\u672A\u8BBE\u7F6E\u5DE5\u4F5C\u76EE\u5F55 (REMOTE_DIR)\u3002",
-      "\u8BBE\u7F6E\u76EE\u5F55"
-    );
-    if (choice === "\u8BBE\u7F6E\u76EE\u5F55") {
+    const choice = await vscode10.window.showErrorMessage("\u5C1A\u672A\u8BBE\u7F6E\u5DE5\u4F5C\u76EE\u5F55\u3002", "\u8BBE\u7F6E\u5DE5\u4F5C\u76EE\u5F55");
+    if (choice === "\u8BBE\u7F6E\u5DE5\u4F5C\u76EE\u5F55") {
       await setRemoteDirCommand();
       await vscode10.commands.executeCommand("kaggleConnector.connection.focus");
     }
@@ -10561,7 +11405,7 @@ ${remoteDirText}
       return false;
     }
     const choice = await vscode10.window.showErrorMessage(
-      `Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5DF2\u8FC7\u671F\uFF1A${shortError(error)}`,
+      formatSessionProblem(error),
       "\u66F4\u65B0 Jupyter URL",
       "\u67E5\u770B\u65E5\u5FD7"
     );
@@ -10581,7 +11425,7 @@ ${remoteDirText}
     logError(error);
     if (probe.likelyExpired) {
       const choice2 = await vscode10.window.showErrorMessage(
-        `Kaggle \u4F1A\u8BDD\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A${shortError(error)}`,
+        formatSessionProblem(error),
         "\u66F4\u65B0 Jupyter URL",
         "\u67E5\u770B\u65E5\u5FD7"
       );
@@ -10620,6 +11464,10 @@ ${remoteDirText}
       return;
     }
     if (summary.cancelled) {
+      if (summary.uploaded === 0 && summary.failed === 0) {
+        vscode10.window.setStatusBarMessage("\u5DF2\u53D6\u6D88\u4E0A\u4F20", 2e3);
+        return;
+      }
       const choice2 = await vscode10.window.showWarningMessage(
         `\u5DF2\u53D6\u6D88\u4E0A\u4F20\uFF1A\u6210\u529F ${summary.uploaded}\uFF0C\u5931\u8D25 ${summary.failed}\uFF0C\u8DF3\u8FC7 ${summary.skipped}\u3002`,
         "\u67E5\u770B\u65E5\u5FD7"
@@ -10653,7 +11501,7 @@ ${remoteDirText}
         return;
       }
       vscode10.window.setStatusBarMessage(
-        `$(check) \u5DF2\u4E0A\u4F20 ${summary.uploaded} \u4E2A\u6587\u4EF6\u5230 \u201C${remoteDir}\u201D${skippedText}`,
+        `$(check) \u5DF2\u4E0A\u4F20 ${summary.uploaded} \u4E2A\u6587\u4EF6\u5230\u201C${remoteDir}\u201D${skippedText}`,
         6e3
       );
       return;
@@ -10691,6 +11539,46 @@ async function confirmRemoteNewer(files) {
     return "skip";
   }
   return "cancel";
+}
+function formatKeepAliveTooltip(status) {
+  if (!status.enabled) {
+    return "\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5173\u95ED";
+  }
+  const minutes = Math.max(1, Math.round(status.intervalMs / 6e4));
+  if (!status.connected) {
+    if (status.outcome === "expired" && status.lastAttemptAt) {
+      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastAttemptAt)} \u68C0\u6D4B\u5230\u4F1A\u8BDD\u5DF2\u5931\u6548`;
+    }
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF0C\u8FDE\u63A5\u540E\u81EA\u52A8\u542F\u52A8\uFF09`;
+  }
+  if (status.outcome === "running") {
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u6B63\u5728\u68C0\u67E5\u4F1A\u8BDD\u6D3B\u8DC3\u72B6\u6001\u2026`;
+  }
+  if (status.outcome === "refreshed" && status.lastPingAt) {
+    if (status.endpoint === "kernel-busy") {
+      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastPingAt)}\uFF08\u4E3B\u5185\u6838\u8FD0\u884C\u4E2D\uFF0C\u8DF3\u8FC7\u5FC3\u8DF3\uFF09`;
+    }
+    if (status.endpoint === "kernel") {
+      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime2(status.lastPingAt)}\uFF08\u5DF2\u5237\u65B0\u4E3B\u5185\u6838\u6D3B\u8DC3\u65F6\u95F4\uFF09`;
+    }
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime2(status.lastPingAt)}\uFF08\u5DF2\u786E\u8BA4\u6D3B\u8DC3\u65F6\u95F4\u5237\u65B0\uFF09`;
+  }
+  if (status.outcome === "alive-unconfirmed" && status.lastPingAt) {
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime2(status.lastPingAt)}\uFF08\u8FDE\u63A5\u5B58\u6D3B\uFF09`;
+  }
+  if (status.outcome === "activity-stale" && status.lastPingAt) {
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastPingAt)}\uFF08\u8FDE\u63A5\u5B58\u6D3B\uFF0C\u4F46\u670D\u52A1\u7AEF\u6D3B\u8DC3\u65F6\u95F4\u672A\u5237\u65B0\uFF09`;
+  }
+  if (status.outcome === "network-error" && status.lastAttemptAt) {
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastAttemptAt)} \u9047\u7F51\u7EDC\u5F02\u5E38\uFF0C\u5C06\u81EA\u52A8\u91CD\u8BD5`;
+  }
+  if (status.nextPingAt) {
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0B\u6B21\u4FDD\u6D3B\u7EA6 ${formatClockTime2(status.nextPingAt)}`;
+  }
+  return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09`;
+}
+function formatClockTime2(epochMs) {
+  return new Date(epochMs).toTimeString().slice(0, 8);
 }
 function log(message) {
   output.appendLine(`[${(/* @__PURE__ */ new Date()).toISOString()}] ${message}`);

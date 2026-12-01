@@ -11,6 +11,10 @@ import {
 import { type RemoteSelectionItem } from './core/remoteActions';
 import { normalizeRemotePath } from './core/url';
 import {
+  WORKSPACE_VIEW_IDS,
+  type WorkspaceLocation
+} from './core/workspaceLocation';
+import {
   FileIconThemeResolver,
   isLightColorTheme,
   type ResolvedIcon
@@ -22,7 +26,7 @@ import type {
 } from './remoteWorkspaceService';
 
 interface ReadyMessage {
-  type: 'ready';
+  type: 'ready' | 'workspaceReady';
 }
 
 interface ListContentsMessage {
@@ -42,6 +46,10 @@ interface ResolveFileIconMessage {
 
 interface UiCommandMessage {
   type: 'openUrlSettings' | 'focusConnection';
+}
+
+interface InlineCreateCommandMessage {
+  type: 'workspaceNewFile' | 'workspaceNewFolder';
 }
 
 type RemoteAction =
@@ -68,17 +76,21 @@ interface RemoteActionMessage {
   items?: RemoteSelectionItem[];
 }
 
-type IncomingMessage =
+type WorkspaceIncomingMessage =
   | ReadyMessage
   | ListContentsMessage
   | RefreshContentsMessage
   | ResolveFileIconMessage
   | UiCommandMessage
+  | InlineCreateCommandMessage
   | RemoteActionMessage;
 
-export interface WorkspaceViewProviderOptions {
+export interface WorkspaceControllerOptions {
   context: vscode.ExtensionContext;
   extensionUri: vscode.Uri;
+  location: WorkspaceLocation;
+  /** True when this controller's location is currently active. */
+  isActiveLocation: () => boolean;
   clientFactory: (serverUrl: string) => JupyterClient;
   connectionState: ConnectionState;
   probes: ProbeCoordinator;
@@ -88,50 +100,65 @@ export interface WorkspaceViewProviderOptions {
 }
 
 /**
- * Explorer WebviewView provider for `kaggleConnector.workspace`, preserving
- * inline file/folder creation & renaming, live icon theme resolution, custom
- * context menu, multi-select, and drag-and-drop move.
+ * Reusable controller for Kaggle Workspace tree interactions. Can be attached
+ * either to the standalone Explorer WebviewView (`kaggleConnector.workspace`)
+ * or embedded inside the single-view `kaggleConnector.connection` Webview so
+ * both modes share 100% of the tree protocol and frontend assets.
  */
-export class WorkspaceViewProvider
-  implements vscode.WebviewViewProvider, vscode.Disposable
-{
-  static readonly viewType = 'kaggleConnector.workspace';
-
-  private view?: vscode.WebviewView;
+export class WorkspaceViewController implements vscode.Disposable {
+  private webview?: vscode.Webview;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private contentsGeneration = 0;
   private readonly iconResolver = new FileIconThemeResolver();
   private iconThemeSent = false;
   private readonly sentIconKeys = new Set<string>();
+  private dirtyWhileHidden = false;
 
-  constructor(private readonly options: WorkspaceViewProviderOptions) {}
+  constructor(private readonly options: WorkspaceControllerOptions) {}
 
-  resolveWebviewView(view: vscode.WebviewView): void {
-    this.view = view;
-    view.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.options.extensionUri, 'media')]
-    };
-    view.webview.onDidReceiveMessage((message: IncomingMessage) => {
-      void this.handleMessage(message);
-    });
-    view.onDidDispose(() => {
-      if (this.view === view) {
-        this.view = undefined;
-      }
-      if (this.refreshTimer) {
-        clearTimeout(this.refreshTimer);
-        this.refreshTimer = undefined;
-      }
-    });
-    view.webview.html = this.html(view.webview);
-    void this.refreshContents();
+  attach(webview: vscode.Webview): void {
+    this.webview = webview;
+    this.dirtyWhileHidden = false;
+    this.invalidateIconTheme();
+  }
+
+  detach(webview?: vscode.Webview): void {
+    if (webview && this.webview !== webview) {
+      return;
+    }
+    this.webview = undefined;
+    this.dirtyWhileHidden = false;
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = undefined;
+    }
+  }
+
+  onBecameVisible(): void {
+    if (this.dirtyWhileHidden && this.options.isActiveLocation()) {
+      this.dirtyWhileHidden = false;
+      void this.refreshContents();
+    }
   }
 
   invalidateIconTheme(): void {
     this.iconResolver.invalidate();
     this.iconThemeSent = false;
     this.sentIconKeys.clear();
+  }
+
+  markDirtyIfAttached(): void {
+    if (this.webview) {
+      this.dirtyWhileHidden = true;
+    }
+  }
+
+  async refreshIfAttached(): Promise<void> {
+    if (!this.webview) {
+      return;
+    }
+    this.dirtyWhileHidden = false;
+    await this.refreshContents();
   }
 
   scheduleRefresh(delayMs = 600): void {
@@ -149,7 +176,7 @@ export class WorkspaceViewProvider
   }
 
   async handleMutationHint(hint?: RemoteMutationHint): Promise<void> {
-    if (!this.view) {
+    if (!this.webview) {
       return;
     }
     if (!hint || hint.fullRefresh) {
@@ -160,9 +187,10 @@ export class WorkspaceViewProvider
   }
 
   async refreshContents(): Promise<void> {
-    if (!this.view) {
+    if (!this.webview) {
       return;
     }
+    this.dirtyWhileHidden = false;
     const generation = ++this.contentsGeneration;
     const url = (await this.options.context.secrets.get(SECRET_KEY)) ?? '';
     if (!url) {
@@ -235,53 +263,93 @@ export class WorkspaceViewProvider
     }
   }
 
-  dispose(): void {
-    if (this.refreshTimer) {
-      clearTimeout(this.refreshTimer);
-      this.refreshTimer = undefined;
+  /**
+   * Handle a webview message if it belongs to the workspace protocol.
+   * Returns true when handled, false when the caller should handle it.
+   */
+  async handleMessage(raw: unknown): Promise<boolean> {
+    const message = raw as WorkspaceIncomingMessage | undefined;
+    if (!message || typeof message.type !== 'string') {
+      return false;
     }
-  }
 
-  private async handleMessage(message: IncomingMessage): Promise<void> {
-    try {
-      if (message.type === 'ready') {
-        this.invalidateIconTheme();
+    const expectedReady = this.options.location === 'sidebar' ? 'workspaceReady' : 'ready';
+    if (message.type === expectedReady) {
+      this.invalidateIconTheme();
+      if (this.options.isActiveLocation()) {
         await this.refreshContents();
-        return;
+      } else {
+        this.markDirtyIfAttached();
       }
+      return true;
+    }
 
+    if (
+      message.type !== 'listContents' &&
+      message.type !== 'refreshContents' &&
+      message.type !== 'resolveFileIcon' &&
+      message.type !== 'openUrlSettings' &&
+      message.type !== 'focusConnection' &&
+      message.type !== 'workspaceNewFile' &&
+      message.type !== 'workspaceNewFolder' &&
+      message.type !== 'remoteAction'
+    ) {
+      return false;
+    }
+
+    try {
       if (message.type === 'listContents') {
         await this.listContents(message.path);
-        return;
+        return true;
       }
 
       if (message.type === 'refreshContents') {
         this.options.probes.invalidate();
         await this.refreshContents();
-        return;
+        return true;
       }
 
       if (message.type === 'resolveFileIcon') {
         await this.handleResolveFileIcon(message);
-        return;
+        return true;
       }
 
       if (message.type === 'openUrlSettings') {
         await vscode.commands.executeCommand('kaggleConnector.setServerUrl');
-        return;
+        return true;
       }
 
       if (message.type === 'focusConnection') {
         await vscode.commands.executeCommand('kaggleConnector.connection.focus');
-        return;
+        return true;
+      }
+
+      if (message.type === 'workspaceNewFile') {
+        this.startInlineCreate(false);
+        return true;
+      }
+
+      if (message.type === 'workspaceNewFolder') {
+        this.startInlineCreate(true);
+        return true;
       }
 
       if (message.type === 'remoteAction') {
         await this.handleRemoteAction(message);
+        return true;
       }
     } catch (error) {
       this.options.log(`工作区消息处理失败: ${describeError(error)}`);
       void vscode.window.showErrorMessage(`操作失败：${shortError(error)}`);
+    }
+
+    return true;
+  }
+
+  dispose(): void {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = undefined;
     }
   }
 
@@ -460,7 +528,49 @@ export class WorkspaceViewProvider
   }
 
   private async post(message: unknown): Promise<void> {
-    await this.view?.webview.postMessage(message);
+    await this.webview?.postMessage(message);
+  }
+}
+
+/**
+ * Standalone Explorer WebviewView provider for `kaggleConnector.workspace`.
+ */
+export class WorkspaceViewProvider
+  implements vscode.WebviewViewProvider, vscode.Disposable
+{
+  static readonly viewType = WORKSPACE_VIEW_IDS.explorer;
+
+  readonly controller: WorkspaceViewController;
+
+  constructor(private readonly options: WorkspaceControllerOptions) {
+    this.controller = new WorkspaceViewController(options);
+  }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.controller.attach(view.webview);
+    view.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.options.extensionUri, 'media')]
+    };
+    view.webview.onDidReceiveMessage((message: unknown) => {
+      void this.controller.handleMessage(message);
+    });
+    view.onDidChangeVisibility(() => {
+      if (view.visible) {
+        this.controller.onBecameVisible();
+      }
+    });
+    view.onDidDispose(() => {
+      this.controller.detach(view.webview);
+    });
+    view.webview.html = this.html(view.webview);
+    if (this.options.isActiveLocation()) {
+      void this.controller.refreshContents();
+    }
+  }
+
+  dispose(): void {
+    this.controller.dispose();
   }
 
   private html(webview: vscode.Webview): string {
@@ -487,7 +597,7 @@ export class WorkspaceViewProvider
   <link rel="stylesheet" href="${styleUri}">
   <title>Kaggle Workspace</title>
 </head>
-<body>
+<body data-location="explorer">
   <div id="app" class="app">
     <div class="contents-scroll">
       <div id="contentsBody" class="contents-body" role="tree" aria-multiselectable="true" aria-label="Kaggle Workspace 目录树"></div>
@@ -503,6 +613,81 @@ export class WorkspaceViewProvider
   <script src="${scriptUri}"></script>
 </body>
 </html>`;
+  }
+}
+
+export interface WorkspaceViewHostOptions
+  extends Omit<WorkspaceControllerOptions, 'location' | 'isActiveLocation'> {
+  getLocation: () => WorkspaceLocation;
+}
+
+/**
+ * Coordinates the Explorer WebviewView (`kaggleConnector.workspace`) and the
+ * embedded workspace controller inside `kaggleConnector.connection` so only
+ * the active location performs network refreshes while the inactive one is
+ * marked dirty and refreshes on demand when switched back.
+ */
+export class WorkspaceViewHost implements vscode.Disposable {
+  readonly explorer: WorkspaceViewProvider;
+  readonly embedded: WorkspaceViewController;
+
+  constructor(private readonly options: WorkspaceViewHostOptions) {
+    this.explorer = new WorkspaceViewProvider({
+      ...options,
+      location: 'explorer',
+      isActiveLocation: () => this.options.getLocation() === 'explorer'
+    });
+    this.embedded = new WorkspaceViewController({
+      ...options,
+      location: 'sidebar',
+      isActiveLocation: () => this.options.getLocation() === 'sidebar'
+    });
+  }
+
+  private active(): WorkspaceViewController {
+    return this.options.getLocation() === 'sidebar'
+      ? this.embedded
+      : this.explorer.controller;
+  }
+
+  private inactive(): WorkspaceViewController {
+    return this.options.getLocation() === 'sidebar'
+      ? this.explorer.controller
+      : this.embedded;
+  }
+
+  invalidateIconTheme(): void {
+    this.explorer.controller.invalidateIconTheme();
+    this.embedded.invalidateIconTheme();
+  }
+
+  scheduleRefresh(delayMs = 600): void {
+    this.inactive().markDirtyIfAttached();
+    this.active().scheduleRefresh(delayMs);
+  }
+
+  startInlineCreate(isDirectory: boolean): void {
+    this.active().startInlineCreate(isDirectory);
+  }
+
+  async handleMutationHint(hint?: RemoteMutationHint): Promise<void> {
+    this.inactive().markDirtyIfAttached();
+    await this.active().handleMutationHint(hint);
+  }
+
+  async refreshContents(): Promise<void> {
+    this.inactive().markDirtyIfAttached();
+    await this.active().refreshContents();
+  }
+
+  onLocationChanged(): void {
+    this.inactive().markDirtyIfAttached();
+    void this.active().refreshIfAttached();
+  }
+
+  dispose(): void {
+    this.explorer.dispose();
+    this.embedded.dispose();
   }
 }
 
@@ -540,4 +725,3 @@ function resolveActionItems(message: RemoteActionMessage): RemoteSelectionItem[]
     }
   ];
 }
-

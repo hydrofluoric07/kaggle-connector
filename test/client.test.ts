@@ -19,7 +19,26 @@ let kernelExecutions: string[] = [];
 let mockKernels: Array<{ id: string; name: string; execution_state?: string }> = [
   { id: 'k1', name: 'python3' }
 ];
-let mode: 'ok' | 'unauthorized' | 'html' | 'redirect' | 'proxy404' | 'pod404-expired' | 'slow' | 'no-kernels' = 'ok';
+let mode:
+  | 'ok'
+  | 'unauthorized'
+  | 'html'
+  | 'redirect'
+  | 'proxy404'
+  | 'pod404-expired'
+  | 'slow'
+  | 'no-kernels'
+  | 'stale-until-contents'
+  | 'always-stale'
+  | 'status-no-activity'
+  | 'status-unauthorized'
+  | 'primary-kernel-idle'
+  | 'primary-kernel-busy'
+  | 'primary-kernel-stale'
+  | 'sessions-404' = 'ok';
+let contentsTouched = false;
+let primaryKernelTouched = false;
+const PRIMARY_KERNEL_BEFORE = '2026-01-01T00:05:00.000Z';
 
 before(async () => {
   server = http.createServer((request, response) => {
@@ -79,8 +98,110 @@ before(async () => {
         response.end('{"message":"not found"}');
         return;
       }
+      if (mode === 'sessions-404' && pathname.endsWith('/api/sessions')) {
+        response.writeHead(404, { 'Content-Type': 'application/json' });
+        response.end('{"message":"not found"}');
+        return;
+      }
+      if (mode === 'status-unauthorized' && pathname.endsWith('/api/status')) {
+        response.writeHead(401, { 'Content-Type': 'application/json' });
+        response.end('{"message":"Unauthorized"}');
+        return;
+      }
 
       if (request.method === 'GET') {
+        if (pathname.endsWith('/api/sessions')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          if (
+            mode === 'primary-kernel-idle' ||
+            mode === 'primary-kernel-busy' ||
+            mode === 'primary-kernel-stale'
+          ) {
+            response.end(
+              JSON.stringify([
+                {
+                  id: 'sess-other',
+                  path: 'run_pipeline.ipynb',
+                  name: 'run_pipeline.ipynb',
+                  type: 'notebook',
+                  kernel: {
+                    id: 'other-k1',
+                    name: 'python3',
+                    execution_state: 'idle',
+                    last_activity: PRIMARY_KERNEL_BEFORE
+                  }
+                },
+                {
+                  id: 'sess-main',
+                  path: '__notebook_source__.ipynb',
+                  name: '__notebook_source__.ipynb',
+                  type: 'notebook',
+                  kernel: {
+                    id: 'primary-k1',
+                    name: 'python3',
+                    execution_state: mode === 'primary-kernel-busy' ? 'busy' : 'idle',
+                    last_activity: PRIMARY_KERNEL_BEFORE
+                  }
+                }
+              ])
+            );
+          } else {
+            response.end('[]');
+          }
+          return;
+        }
+        if (pathname.endsWith('/api/kernels/primary-k1')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          const refreshed =
+            mode === 'primary-kernel-idle' && primaryKernelTouched
+              ? new Date().toISOString()
+              : PRIMARY_KERNEL_BEFORE;
+          response.end(
+            JSON.stringify({
+              id: 'primary-k1',
+              name: 'python3',
+              execution_state: mode === 'primary-kernel-busy' ? 'busy' : 'idle',
+              last_activity: refreshed
+            })
+          );
+          return;
+        }
+        if (pathname.endsWith('/api/status')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          if (mode === 'status-no-activity') {
+            response.end(JSON.stringify({ started: '2026-01-01T00:00:00.000Z' }));
+          } else if (mode === 'always-stale') {
+            response.end(
+              JSON.stringify({
+                started: '2026-01-01T00:00:00.000Z',
+                last_activity: '2026-01-01T00:05:00.000Z'
+              })
+            );
+          } else if (mode === 'stale-until-contents') {
+            response.end(
+              JSON.stringify({
+                started: '2026-01-01T00:00:00.000Z',
+                last_activity: contentsTouched
+                  ? new Date().toISOString()
+                  : '2026-01-01T00:05:00.000Z'
+              })
+            );
+          } else {
+            response.end(
+              JSON.stringify({
+                started: '2026-01-01T00:00:00.000Z',
+                last_activity: new Date().toISOString()
+              })
+            );
+          }
+          return;
+        }
+        if (pathname.endsWith('/api/contents') && requestUrl.searchParams.get('content') === '0') {
+          contentsTouched = true;
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify({ type: 'directory', path: '', writable: true }));
+          return;
+        }
         if (pathname.endsWith('/api/kernels')) {
           response.writeHead(200, { 'Content-Type': 'application/json' });
           response.end(JSON.stringify(mockKernels));
@@ -387,6 +508,9 @@ before(async () => {
         } else if (msg.header?.msg_type === 'execute_request') {
           const code = msg.content?.code ?? '';
           kernelExecutions.push(code);
+          if (code.trim() === 'pass') {
+            primaryKernelTouched = true;
+          }
           let stdoutText: string;
           if (code.includes('_kc_set_cwd')) {
             const disabled = code.includes('enabled = False');
@@ -437,6 +561,8 @@ after(async () => {
 function reset(nextMode: typeof mode = 'ok'): JupyterClient {
   calls = [];
   kernelExecutions = [];
+  contentsTouched = false;
+  primaryKernelTouched = false;
   mockKernels = [{ id: 'k1', name: 'python3' }];
   mode = nextMode;
   return new JupyterClient(baseUrl, { timeoutMs: 5000 });
@@ -602,13 +728,115 @@ test('probeSession fails fast on a hanging server', async () => {
   assert.ok(elapsed < 1000, `probe should fail fast, took ${elapsed}ms`);
 });
 
-test('keepAlive reports alive and hits /api/kernels', async () => {
-  const client = reset();
+test('keepAlive reuses idle __notebook_source__.ipynb kernel with silent pass and verifies kernel last_activity', async () => {
+  const client = reset('primary-kernel-idle');
   const result = await client.keepAlive(1000);
   assert.equal(result.alive, true);
   assert.equal(result.likelyExpired, false);
-  assert.equal(calls[0].method, 'GET');
-  assert.equal(calls[0].path, '/api/kernels');
+  assert.equal(result.endpoint, 'kernel');
+  assert.equal(result.kernelSessionPath, '__notebook_source__.ipynb');
+  assert.equal(result.previousKernelLastActivity, PRIMARY_KERNEL_BEFORE);
+  assert.ok(result.kernelLastActivity && result.kernelLastActivity !== PRIMARY_KERNEL_BEFORE);
+  assert.equal(result.activityRefreshed, true);
+  assert.deepEqual(kernelExecutions, ['pass']);
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.path}`),
+    ['GET /api/sessions', 'GET /api/kernels/primary-k1', 'GET /api/status']
+  );
+});
+
+test('keepAlive skips execution when __notebook_source__.ipynb kernel is busy', async () => {
+  const client = reset('primary-kernel-busy');
+  const result = await client.keepAlive(1000);
+  assert.equal(result.alive, true);
+  assert.equal(result.likelyExpired, false);
+  assert.equal(result.endpoint, 'kernel-busy');
+  assert.equal(result.kernelSessionPath, '__notebook_source__.ipynb');
+  assert.equal(result.activityRefreshed, true);
+  assert.deepEqual(kernelExecutions, []);
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.path}`),
+    ['GET /api/sessions', 'GET /api/status']
+  );
+});
+
+test('keepAlive reports activityRefreshed=false when primary kernel last_activity does not advance', async () => {
+  const client = reset('primary-kernel-stale');
+  const result = await client.keepAlive(1000);
+  assert.equal(result.alive, true);
+  assert.equal(result.likelyExpired, false);
+  assert.equal(result.endpoint, 'kernel');
+  assert.equal(result.activityRefreshed, false);
+  assert.equal(result.kernelLastActivity, PRIMARY_KERNEL_BEFORE);
+  assert.deepEqual(kernelExecutions, ['pass']);
+});
+
+test('keepAlive falls back to /api/kernels and /api/status when __notebook_source__.ipynb is absent or /api/sessions 404s', async () => {
+  for (const next of ['ok', 'sessions-404'] as const) {
+    const client = reset(next);
+    const result = await client.keepAlive(1000);
+    assert.equal(result.alive, true, next);
+    assert.equal(result.likelyExpired, false, next);
+    assert.equal(result.endpoint, 'kernels', next);
+    assert.equal(result.activityRefreshed, true, next);
+    assert.ok(result.lastActivity, next);
+    assert.deepEqual(
+      calls.map((c) => `${c.method} ${c.path}`),
+      ['GET /api/sessions', 'GET /api/kernels', 'GET /api/status']
+    );
+  }
+});
+
+test('keepAlive falls back to /api/contents?content=0 when /api/status last_activity is stale', async () => {
+  const client = reset('stale-until-contents');
+  const result = await client.keepAlive(1000);
+  assert.equal(result.alive, true);
+  assert.equal(result.likelyExpired, false);
+  assert.equal(result.endpoint, 'contents');
+  assert.equal(result.activityRefreshed, true);
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.path}${c.query}`),
+    [
+      'GET /api/sessions',
+      'GET /api/kernels',
+      'GET /api/status',
+      'GET /api/contents?content=0',
+      'GET /api/status'
+    ]
+  );
+});
+
+test('keepAlive reports activityRefreshed=false when neither /api/kernels nor /api/contents refreshes last_activity', async () => {
+  const client = reset('always-stale');
+  const result = await client.keepAlive(1000);
+  assert.equal(result.alive, true);
+  assert.equal(result.likelyExpired, false);
+  assert.equal(result.endpoint, 'contents');
+  assert.equal(result.activityRefreshed, false);
+  assert.equal(result.lastActivity, '2026-01-01T00:05:00.000Z');
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.path}${c.query}`),
+    [
+      'GET /api/sessions',
+      'GET /api/kernels',
+      'GET /api/status',
+      'GET /api/contents?content=0',
+      'GET /api/status'
+    ]
+  );
+});
+
+test('keepAlive degrades gracefully when /api/status omits last_activity', async () => {
+  const client = reset('status-no-activity');
+  const result = await client.keepAlive(1000);
+  assert.equal(result.alive, true);
+  assert.equal(result.likelyExpired, false);
+  assert.equal(result.endpoint, 'kernels');
+  assert.equal(result.activityRefreshed, undefined);
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.path}`),
+    ['GET /api/sessions', 'GET /api/kernels', 'GET /api/status']
+  );
 });
 
 test('keepAlive falls back to /api/status if /api/kernels returns 404', async () => {
@@ -616,12 +844,16 @@ test('keepAlive falls back to /api/status if /api/kernels returns 404', async ()
   const result = await client.keepAlive(1000);
   assert.equal(result.alive, true);
   assert.equal(result.likelyExpired, false);
-  assert.equal(calls[0].path, '/api/kernels');
-  assert.equal(calls[1].path, '/api/status');
+  assert.equal(result.endpoint, 'status');
+  assert.equal(result.activityRefreshed, true);
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.path}`),
+    ['GET /api/sessions', 'GET /api/kernels', 'GET /api/status']
+  );
 });
 
-test('keepAlive flags expired sessions as likelyExpired', async () => {
-  for (const next of ['unauthorized', 'html', 'redirect', 'proxy404'] as const) {
+test('keepAlive flags expired sessions as likelyExpired including follow-up /api/status 401', async () => {
+  for (const next of ['unauthorized', 'html', 'redirect', 'proxy404', 'status-unauthorized'] as const) {
     const client = reset(next);
     const result = await client.keepAlive(1000);
     assert.equal(result.alive, false, next);

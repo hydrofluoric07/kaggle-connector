@@ -4,8 +4,10 @@ import {
   classifyHttpError,
   classifyNetworkError,
   describeError,
+  formatSessionProblem,
   isSessionError,
-  nonJsonError
+  nonJsonError,
+  shortError
 } from '../src/core/errors';
 
 function http(status: number, body = '', extra: Partial<{ location: string }> = {}) {
@@ -162,4 +164,32 @@ test('plain validation errors keep their message instead of blaming the network'
 test('unrecognized network codes still map to a network error', () => {
   const error = classifyNetworkError({ code: 'EWHATEVER', message: 'boom' });
   assert.equal(error.kind, 'network');
+});
+
+test('shortError joins message and hint with sentence punctuation without nested parentheses', () => {
+  const error = http(401, '{"message":"Unauthorized"}');
+  const formatted = shortError(error);
+  assert.match(formatted, /^认证失败（HTTP 401）。请重新复制/);
+  assert.doesNotMatch(formatted, /\)\s*[（(]/);
+});
+
+test('formatSessionProblem avoids duplicating session-expired prefix for proxy 404', () => {
+  const proxy = classifyHttpError({
+    status: 404,
+    statusText: 'Not Found',
+    body: '404 page not found',
+    url: 'https://host/k/123/proxy/api/status',
+    contentType: 'text/plain; charset=utf-8'
+  });
+  const text = formatSessionProblem(proxy);
+  assert.equal((text.match(/Kaggle 会话可能已失效/g) ?? []).length, 1);
+
+  const unauthorized = http(401, '{"message":"Unauthorized"}');
+  assert.match(formatSessionProblem(unauthorized), /^Kaggle 会话可能已失效：认证失败（HTTP 401）。/);
+});
+
+test('network connection hints point users to VS Code settings instead of sidebar', () => {
+  const refused = classifyNetworkError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' });
+  assert.match(shortError(refused), /VS Code 设置/);
+  assert.doesNotMatch(shortError(refused), /侧栏设置/);
 });

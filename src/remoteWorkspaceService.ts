@@ -11,6 +11,7 @@ import {
 import type { ConnectionState } from './core/connectionState';
 import {
   describeError,
+  formatSessionProblem,
   isConnectionError,
   isSessionError,
   KaggleError,
@@ -146,7 +147,7 @@ export class RemoteWorkspaceService {
     } else {
       const input = await vscode.window.showInputBox({
         title: isDirectory ? '新建远端文件夹' : '新建远端文件',
-        prompt: `在 “${targetParent || '/'}” 下创建${isDirectory ? '文件夹' : '文件'}。`,
+        prompt: `在“${targetParent || '/'}”下创建${isDirectory ? '文件夹' : '文件'}。`,
         placeHolder: isDirectory ? '文件夹名' : '文件名，例如 notes.md',
         ignoreFocusOut: true,
         validateInput: validateEntryName
@@ -245,7 +246,7 @@ export class RemoteWorkspaceService {
       const dot = !isDirectory ? base.lastIndexOf('.') : -1;
       const input = await vscode.window.showInputBox({
         title: `重命名${isDirectory ? '文件夹' : '文件'}`,
-        prompt: `输入 “${base}” 的新名称`,
+        prompt: `输入“${base}”的新名称`,
         value: base,
         valueSelection: dot > 0 ? [0, dot] : undefined,
         ignoreFocusOut: true,
@@ -278,7 +279,7 @@ export class RemoteWorkspaceService {
         this.options.onRemoteDirUpdated();
         this.options.onMutated({ fullRefresh: true });
         vscode.window.setStatusBarMessage(
-          `$(check) 已移动工作目录，并更新为 “${normalizedTarget}”`,
+          `$(check) 已移动工作目录，并更新为“${normalizedTarget}”`,
           4000
         );
         return;
@@ -366,7 +367,7 @@ export class RemoteWorkspaceService {
             ? ['保留两者（副本）', '覆盖', '跳过冲突', '取消']
             : ['覆盖', '跳过冲突', '取消'];
         const choice = await vscode.window.showWarningMessage(
-          `目标目录 “${normalizedTargetDir || '/'}” 中已存在 ${conflicts.length} 个同名项目：`,
+          `目标目录“${normalizedTargetDir || '/'}”中已存在 ${conflicts.length} 个同名项目：`,
           {
             modal: true,
             detail:
@@ -593,12 +594,12 @@ export class RemoteWorkspaceService {
         vscode.window.setStatusBarMessage(
           executions.length === 1
             ? `$(check) 已移动到 ${executions[0].target}`
-            : `$(check) 已移动 ${succeededCount} 个项目到 ${normalizedTargetDir || '根目录'}`,
+            : `$(check) 已移动 ${succeededCount} 个项目到 ${normalizedTargetDir || 'Jupyter 根目录'}`,
           3000
         );
       } else {
         vscode.window.setStatusBarMessage(
-          `$(check) 已复制 ${succeededCount} 个项目（${copiedFilesCount} 个文件）到 ${normalizedTargetDir || '根目录'}`,
+          `$(check) 已复制 ${succeededCount} 个项目（${copiedFilesCount} 个文件）到 ${normalizedTargetDir || 'Jupyter 根目录'}`,
           3000
         );
       }
@@ -619,13 +620,14 @@ export class RemoteWorkspaceService {
     try {
       const url = (await this.options.context.secrets.get(SECRET_KEY)) ?? '';
       if (!url) {
-        void vscode.window.showErrorMessage('尚未设置 Kaggle Jupyter URL。', '设置 URL').then(
-          (choice) => {
-            if (choice === '设置 URL') {
-              void vscode.commands.executeCommand('kaggleConnector.setServerUrl');
+        void vscode.window
+          .showErrorMessage('尚未设置 Kaggle Jupyter URL。', '设置 Jupyter URL')
+          .then(async (choice) => {
+            if (choice === '设置 Jupyter URL') {
+              await vscode.commands.executeCommand('kaggleConnector.setServerUrl');
+              await vscode.commands.executeCommand('kaggleConnector.connection.focus');
             }
-          }
-        );
+          });
         return;
       }
 
@@ -634,7 +636,7 @@ export class RemoteWorkspaceService {
       if (!probe.alive) {
         await this.promptFailure(
           probe.likelyExpired
-            ? `Kaggle 会话可能已失效：${shortError(probe.error)}`
+            ? formatSessionProblem(probe.error)
             : `连接失败：${shortError(probe.error)}`,
           { offerUpdateUrl: probe.likelyExpired, level: 'error' }
         );
@@ -689,7 +691,7 @@ export class RemoteWorkspaceService {
     }
     if (existing) {
       const choice = await vscode.window.showWarningMessage(
-        `本地文件夹 “${targetDirectory.fsPath}” 已存在，继续会覆盖同名文件。`,
+        `本地文件夹“${targetDirectory.fsPath}”已存在，继续会覆盖同名文件。`,
         { modal: true },
         '继续下载',
         '取消'
@@ -813,13 +815,9 @@ export class RemoteWorkspaceService {
             } catch (error) {
               throw localFileSystemError('写入本地文件失败', saveUri, error);
             }
-            vscode.window.setStatusBarMessage(
-              `$(check) 已下载 ${name}（${formatSize(bytes.length)}）`,
-              3000
-            );
             void vscode.window
               .showInformationMessage(
-                `已下载到 “${saveUri.fsPath}”。`,
+                `已下载 ${name}（${formatSize(bytes.length)}）到“${saveUri.fsPath}”。`,
                 '打开',
                 '在文件夹中显示'
               )
@@ -845,12 +843,10 @@ export class RemoteWorkspaceService {
         this.options.connectionState.markDisconnected();
         this.options.probes.invalidate();
       }
-      await this.promptFailure(
-        isSessionError(error)
-          ? `下载失败：Kaggle 会话可能已过期（${shortError(error)}）。`
-          : `下载 ${name} 失败：${shortError(error)}`,
-        { offerUpdateUrl: isSessionError(error), level: 'error' }
-      );
+      await this.promptFailure(`下载 ${name} 失败：${shortError(error)}`, {
+        offerUpdateUrl: isSessionError(error),
+        level: 'error'
+      });
     }
   }
 
@@ -1041,7 +1037,7 @@ export class RemoteWorkspaceService {
 
     void vscode.window
       .showInformationMessage(
-        `已下载 ${summary.downloaded} 个文件到 “${targetDirectory.fsPath}”。`,
+        `已下载 ${summary.downloaded} 个文件到“${targetDirectory.fsPath}”。`,
         '在文件夹中显示'
       )
       .then((choice) => {
@@ -1064,7 +1060,7 @@ export class RemoteWorkspaceService {
       : `${remotePath}\n删除后无法恢复。`;
     if (isRoot) {
       detail +=
-        '\n\n这是当前工作目录；删除后工作区会回退到 Jupyter 根目录，下次上传会自动重建。';
+        '\n\n这是当前工作目录；删除后刷新工作区或下次上传时会自动重建空目录。';
     }
 
     const choice = await vscode.window.showWarningMessage(
@@ -1083,7 +1079,7 @@ export class RemoteWorkspaceService {
     if (isRoot) {
       this.options.onMutated({ fullRefresh: true });
       vscode.window.setStatusBarMessage(
-        `已删除工作目录 “${remotePath}”；重新加载时会自动重建。`,
+        `已删除工作目录“${remotePath}”；刷新或下次上传时会自动重建。`,
         4000
       );
       return;
@@ -1314,7 +1310,7 @@ async function prepareRemoteTarget(
   } catch (error) {
     if (error instanceof KaggleError && error.kind === 'notFound') {
       const choice = await vscode.window.showWarningMessage(
-        `目标目录 “${parent}” 不存在，是否创建？`,
+        `目标目录“${parent}”不存在，是否创建？`,
         { modal: true },
         '创建并继续',
         '取消'

@@ -347,7 +347,7 @@ export function planUploads(
     if (!remotePath) {
       failures.push({
         localPath: file.uri.fsPath,
-        error: new KaggleError('unknown', '计算出的远程路径为空')
+        error: new KaggleError('unknown', '计算出的远端路径为空')
       });
       continue;
     }
@@ -359,7 +359,7 @@ export function planUploads(
         error: new KaggleError(
           'tooLarge',
           `文件大小 ${formatSize(file.size)} 超过上限 ${config.maxFileSizeMB} MB，已跳过`,
-          { hint: '调大 kaggleConnector.maxFileSizeMB，或改用 Kaggle Dataset 上传大文件。' }
+          { hint: '请调大设置中的 kaggleConnector.maxFileSizeMB，或改用 Kaggle Dataset 上传大文件。' }
         )
       });
       continue;
@@ -372,8 +372,8 @@ export function planUploads(
         remotePath,
         error: new KaggleError(
           'unknown',
-          `远程路径冲突：${remotePath} 已被 ${owner} 占用`,
-          { hint: '使用 “保留工作区相对路径” 模式，或避免在选择多个同名文件时使用 “仅文件名” 模式。' }
+          `远端路径冲突：${remotePath} 已被 ${owner} 占用`,
+          { hint: '请使用“保留工作区相对路径”模式，或避免在选择多个同名文件时使用“仅文件名”模式。' }
         )
       });
       continue;
@@ -458,7 +458,7 @@ export async function preflightUploads(
             directoryCache.set(directory, new Map());
           } else {
             log(
-              `无法检查工作目录 “${directory || '/'}”，该目录下的文件将直接上传：${shortError(error)}`
+              `无法检查远端目录“${directory || '/'}”，该目录下的文件将直接上传：${shortError(error)}`
             );
             directoryCache.set(directory, null);
           }

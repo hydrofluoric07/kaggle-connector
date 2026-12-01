@@ -249,7 +249,7 @@ export function planBatchTransfer(
 
     if (isDirectory && isRemoteInsideOrEqual(source, normalizedTarget)) {
       selfContainmentErrors.push(
-        `不能把文件夹 “${source}” ${mode === 'move' ? '移动' : '复制'}到它自己内部`
+        `不能把文件夹“${source}”${mode === 'move' ? '移动' : '复制'}到它自己内部`
       );
       continue;
     }

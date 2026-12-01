@@ -16,6 +16,7 @@ import {
   kernelspecsUrl,
   normalizeRemotePath,
   normalizeServerUrl,
+  sessionsUrl,
   statusUrl
 } from '../src/core/url';
 import { versionAtLeast } from '../src/core/version';
@@ -138,6 +139,14 @@ test('kernelsUrl appends /api/kernels and preserves the token query', () => {
   assert.equal(
     kernelChannelsUrl('https://host/proxy?token=abc', 'k/1'),
     'https://host/proxy/api/kernels/k%2F1/channels?token=abc'
+  );
+  assert.equal(
+    sessionsUrl('https://host/k/123/token/proxy'),
+    'https://host/k/123/token/proxy/api/sessions'
+  );
+  assert.equal(
+    sessionsUrl('https://host/proxy?token=abc'),
+    'https://host/proxy/api/sessions?token=abc'
   );
 });
 

@@ -30,6 +30,15 @@ body {
   flex-direction: column;
 }
 
+.app.split-active .settings-pane {
+  flex: 0 0 auto;
+}
+
+.app.split-active.workspace-collapsed .settings-pane {
+  flex: 1 1 auto;
+  height: auto !important;
+}
+
 .settings-scroll {
   position: relative;
   flex: 1 1 auto;
@@ -42,7 +51,7 @@ body {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 4px 14px 12px 12px;
+  padding: 4px 20px 12px 20px;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
@@ -52,7 +61,7 @@ body {
   margin-top: 8px;
 }
 
-label {
+.settings-pane label {
   display: block;
   margin: 14px 0 4px;
   font-weight: 600;
@@ -109,8 +118,8 @@ label {
   opacity: 1;
 }
 
-input,
-select {
+.settings-pane input,
+.settings-pane select {
   width: 100%;
   box-sizing: border-box;
   padding: 6px 8px;
@@ -122,8 +131,8 @@ select {
   font-size: var(--vscode-font-size);
 }
 
-input:focus,
-select:focus {
+.settings-pane input:focus,
+.settings-pane select:focus {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
 }
@@ -139,7 +148,57 @@ select:focus {
   min-width: 0;
 }
 
-button {
+.url-row button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.field-col {
+  min-width: 0;
+}
+
+.field-col .label-row {
+  margin-top: 0;
+}
+
+.keepalive-row select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.interval-field {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.interval-field input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.interval-field input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.interval-unit {
+  flex: 0 0 auto;
+  font-size: 12px;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.settings-pane button {
   padding: 5px 10px;
   border: none;
   border-radius: 2px;
@@ -150,64 +209,36 @@ button {
   font-size: var(--vscode-font-size);
 }
 
-button:hover:not(:disabled) {
+.settings-pane button:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground);
 }
 
-button.secondary {
+.settings-pane button.secondary {
   color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
   background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
 }
 
-button.secondary:hover:not(:disabled) {
+.settings-pane button.secondary:hover:not(:disabled) {
   background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
 }
 
-button:disabled {
+.settings-pane button:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
+.settings-pane .info-button {
+  padding: 0;
+  background: transparent;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.settings-pane .info-button:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
 .hidden {
   display: none !important;
-}
-
-.actions {
-  display: flex;
-  gap: 6px;
-  margin-top: 16px;
-  flex-wrap: wrap;
-}
-
-.status {
-  margin-top: 14px;
-  padding: 8px 10px;
-  border-left: 3px solid var(--vscode-foreground);
-  background: var(--vscode-textBlockQuote-background);
-  white-space: pre-wrap;
-  word-break: break-word;
-  display: none;
-}
-
-.status:not(:empty) {
-  display: block;
-}
-
-.status.success {
-  border-left-color: var(--vscode-testing-iconPassed, #3fb950);
-}
-
-.status.error {
-  border-left-color: var(--vscode-errorForeground);
-  color: var(--vscode-errorForeground);
-}
-
-.status.warning {
-  border-left-color: var(--vscode-editorWarning-foreground, #d29922);
-}
-
-.status.info {
-  border-left-color: var(--vscode-progressBar-background);
 }
 
 /* ---- overlay scrollbar ---- */
@@ -218,7 +249,7 @@ button:disabled {
   height: 0;
 }
 
-.custom-scrollbar {
+.settings-scroll .custom-scrollbar {
   position: absolute;
   top: 0;
   right: 0;
@@ -226,19 +257,21 @@ button:disabled {
   width: 10px;
   z-index: 5;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 200ms ease;
 }
 
-.custom-scrollbar.visible,
-.custom-scrollbar.dragging {
+.settings-scroll .custom-scrollbar.visible,
+.settings-scroll .custom-scrollbar.dragging {
   opacity: 1;
+  pointer-events: auto;
 }
 
-.custom-scrollbar.disabled {
+.settings-scroll .custom-scrollbar.disabled {
   display: none;
 }
 
-.custom-scrollbar-thumb {
+.settings-scroll .custom-scrollbar-thumb {
   position: absolute;
   top: 0;
   right: 0;
@@ -246,11 +279,11 @@ button:disabled {
   background: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4));
 }
 
-.custom-scrollbar:hover .custom-scrollbar-thumb {
+.settings-scroll .custom-scrollbar:hover .custom-scrollbar-thumb {
   background: var(--vscode-scrollbarSlider-hoverBackground, rgba(100, 100, 100, 0.7));
 }
 
-.custom-scrollbar.dragging .custom-scrollbar-thumb {
+.settings-scroll .custom-scrollbar.dragging .custom-scrollbar-thumb {
   background: var(--vscode-scrollbarSlider-activeBackground, rgba(191, 191, 191, 0.4));
 }
 
@@ -271,4 +304,165 @@ button:disabled {
   box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
   pointer-events: auto;
   word-break: break-word;
+}
+
+/* ---- embedded workspace split pane & sash ---- */
+
+.pane-sash {
+  position: relative;
+  flex: 0 0 4px;
+  height: 4px;
+  margin-top: -2px;
+  margin-bottom: -2px;
+  z-index: 8;
+  cursor: row-resize;
+  background: transparent;
+}
+
+.pane-sash::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 1px;
+  height: 2px;
+  background: transparent;
+  transition: background-color 100ms ease;
+}
+
+.pane-sash:hover::after,
+.pane-sash.dragging::after,
+.pane-sash:focus-visible::after {
+  background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder));
+}
+
+.pane-sash:focus-visible {
+  outline: none;
+}
+
+.workspace-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app.workspace-collapsed .workspace-pane {
+  flex: 0 0 auto;
+}
+
+.workspace-header {
+  flex: 0 0 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 0 2px;
+  box-sizing: border-box;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.28)));
+  background: var(--vscode-sideBarSectionHeader-background, transparent);
+  color: var(--vscode-sideBarSectionHeader-foreground, var(--vscode-foreground));
+  user-select: none;
+}
+
+.workspace-title-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px 0 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--vscode-font-family);
+}
+
+.workspace-title-btn:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.workspace-chevron {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.workspace-chevron svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  transform: rotate(90deg);
+  transition: transform 80ms ease;
+}
+
+.workspace-title-btn[aria-expanded="false"] .workspace-chevron svg {
+  transform: rotate(0deg);
+}
+
+.workspace-chevron path {
+  fill: currentColor;
+}
+
+.workspace-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workspace-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.workspace-icon-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.workspace-icon-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+  opacity: 1;
+}
+
+.workspace-icon-btn:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+  opacity: 1;
+}
+
+.workspace-icon-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+body.resizing-sash {
+  cursor: row-resize;
+  user-select: none;
 }

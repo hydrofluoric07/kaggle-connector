@@ -1,5 +1,6 @@
 (function () {
-  const vscode = acquireVsCodeApi();
+  const vscode =
+    window.__kaggleVsCodeApi || (window.__kaggleVsCodeApi = acquireVsCodeApi());
 
   const contentsBody = document.getElementById('contentsBody');
   const contentsScrollArea = document.querySelector('.contents-scroll');
@@ -2197,6 +2198,10 @@
             : '目录为空。';
         const block = messageBlock(text, 'contents-empty');
         if (rootMessage.reason === 'no-url') {
+          const isSidebarLocation =
+            document.body &&
+            document.body.dataset &&
+            document.body.dataset.location === 'sidebar';
           const actions = document.createElement('div');
           actions.className = 'empty-actions';
           actions.appendChild(
@@ -2204,11 +2209,13 @@
               vscode.postMessage({ type: 'openUrlSettings' });
             })
           );
-          actions.appendChild(
-            createActionButton('打开连接设置', true, function () {
-              vscode.postMessage({ type: 'focusConnection' });
-            })
-          );
+          if (!isSidebarLocation) {
+            actions.appendChild(
+              createActionButton('打开连接设置', true, function () {
+                vscode.postMessage({ type: 'focusConnection' });
+              })
+            );
+          }
           block.appendChild(actions);
         }
         contentsBody.appendChild(block);
@@ -2390,6 +2397,12 @@
   });
 
   renderContents();
-  vscode.postMessage({ type: 'ready' });
+  const readyType =
+    document.body &&
+    document.body.dataset &&
+    document.body.dataset.location === 'sidebar'
+      ? 'workspaceReady'
+      : 'ready';
+  vscode.postMessage({ type: readyType });
 })();
 

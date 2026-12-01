@@ -46,7 +46,7 @@ export function normalizeRemotePath(input: string): string {
   const parts = value.split('/').filter((part) => part !== '' && part !== '.');
   for (const part of parts) {
     if (part === '..') {
-      throw new Error('远程路径不能包含 ".."');
+      throw new Error('远端路径不能包含 ".."');
     }
   }
   return parts.join('/');
@@ -118,6 +118,14 @@ export function statusUrl(serverUrl: string): string {
  */
 export function kernelsUrl(serverUrl: string): string {
   return apiEndpointUrl(serverUrl, '/api/kernels');
+}
+
+/**
+ * Build `<server>/api/sessions` without losing `?token=...`.
+ * Used to locate Kaggle's primary notebook kernel (`__notebook_source__.ipynb`).
+ */
+export function sessionsUrl(serverUrl: string): string {
+  return apiEndpointUrl(serverUrl, '/api/sessions');
 }
 
 /**
