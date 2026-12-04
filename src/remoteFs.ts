@@ -152,6 +152,42 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
     await this.uploadQueue.flushAll();
   }
 
+  /**
+   * Check whether an open `kaggle-remote:` document or pending debounced upload
+   * conflicts with an external (e.g. AI) mutation of `remotePath`.
+   */
+  getEditorConflictReason(remotePath: string): string | undefined {
+    const normalized = normalizeRemotePath(remotePath);
+    if (!normalized) {
+      return undefined;
+    }
+    const uri = vscode.Uri.from({ scheme: REMOTE_SCHEME, path: `/${normalized}` });
+    const key = uri.toString();
+    if (this.uploadQueue.hasPending(key)) {
+      return `远端文件 "${normalized}" 在 VS Code 编辑器中有待上传的防抖修改，为防覆盖已阻止本次写入。`;
+    }
+    for (const doc of vscode.workspace.textDocuments) {
+      if (doc.uri.scheme !== REMOTE_SCHEME || !doc.isDirty) {
+        continue;
+      }
+      const docPath = toRemotePath(doc.uri);
+      if (docPath === normalized || docPath.startsWith(`${normalized}/`)) {
+        return `远端文件 "${docPath}" 在 VS Code 编辑器中有未保存的更改，为防覆盖已阻止本次操作。`;
+      }
+    }
+    return undefined;
+  }
+
+  /** Notify open VS Code editors that a remote path changed outside the editor. */
+  notifyExternalChange(remotePath: string, type: vscode.FileChangeType): void {
+    const normalized = normalizeRemotePath(remotePath);
+    if (!normalized) {
+      return;
+    }
+    const uri = vscode.Uri.from({ scheme: REMOTE_SCHEME, path: `/${normalized}` });
+    this.changeEmitter.fire([{ type, uri }]);
+  }
+
   dispose(): void {
     this.uploadQueue.dispose();
     this.changeEmitter.dispose();

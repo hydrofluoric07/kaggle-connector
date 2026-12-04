@@ -117,6 +117,11 @@ export class RemoteUploadQueue {
     return upload.then(() => undefined);
   }
 
+  /** True when a key has queued debounced content or an active upload in flight. */
+  hasPending(key: string): boolean {
+    return this.pending.has(key) || this.chains.has(key);
+  }
+
   /** Flush every pending file and wait for in-flight uploads (best effort). */
   async flushAll(): Promise<void> {
     const keys = [...this.pending.keys()];

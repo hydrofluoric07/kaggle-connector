@@ -113,6 +113,18 @@
         "title": "新建文件夹...",
         "category": "Kaggle Workspace",
         "icon": "$(new-folder)"
+      },
+      {
+        "command": "kaggleConnector.copyMcpConfig",
+        "title": "复制 AI MCP 配置",
+        "category": "Kaggle Connector",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "kaggleConnector.showAiBridgeStatus",
+        "title": "查看 AI 接入状态 (MCP)",
+        "category": "Kaggle Connector",
+        "icon": "$(plug)"
       }
     ],
     "menus": {
@@ -460,6 +472,46 @@
           "default": false,
           "scope": "window",
           "description": "【独立状态栏】显示当前会话已运行时长。"
+        },
+        "kaggleConnector.ai.enabled": {
+          "order": 200,
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "启用本地 AI MCP Bridge（仅监听 127.0.0.1 并使用随机令牌鉴权），供 Antigravity、Claude Code、Cursor、Codex、VS Code Copilot 等 AI 客户端操作 Kaggle 云端文件。Kaggle 会话凭据（JWT）永不落盘。"
+        },
+        "kaggleConnector.ai.permissionMode": {
+          "order": 201,
+          "type": "string",
+          "enum": [
+            "readOnly",
+            "readWrite",
+            "full"
+          ],
+          "enumDescriptions": [
+            "仅只读：允许查询状态、列目录、读取文本文件与下载到本地工作区，禁止任何远端写入或删除。",
+            "读写（默认，禁删）：允许只读、写入、局部编辑、新建目录、移动/复制（不覆盖）与上传，禁止删除远端文件。",
+            "完全权限（含删除）：允许上述全部操作及远端删除（仍禁止删除 Jupyter 根目录与 REMOTE_DIR 根目录）。"
+          ],
+          "default": "readWrite",
+          "scope": "window",
+          "description": "控制 AI 通过 MCP 可执行的 Kaggle 云端文件操作权限级别。"
+        },
+        "kaggleConnector.ai.allowOutsideRemoteDir": {
+          "order": 202,
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "是否允许 AI 通过 pathRoot=\"jupyterRoot\" 访问当前工作目录（REMOTE_DIR）以外的 /kaggle/working 路径。默认关闭以防止误操作其他目录。"
+        },
+        "kaggleConnector.ai.maxReadBytes": {
+          "order": 203,
+          "type": "number",
+          "default": 262144,
+          "minimum": 16384,
+          "maximum": 4194304,
+          "scope": "window",
+          "description": "AI 单次调用 kaggle_read_file 最多返回的 UTF-8 字节数（默认 256 KB，范围 16 KB ~ 4 MB），超出部分将按行截断并返回分页信息。"
         }
       }
     }
@@ -469,12 +521,14 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts",
+    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts test/aiPolicy.test.ts test/mcpProtocol.test.ts test/aiRemoteOps.test.ts test/aiBridgeServer.test.ts",
     "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "https-proxy-agent": "^7.0.6",
-    "minimatch": "^9.0.5"
+    "minimatch": "^9.0.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",

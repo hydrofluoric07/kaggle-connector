@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { AiBridgeUiState } from './aiBridgeHost';
 import { JupyterClient } from './client';
 import {
   clampKeepAliveIntervalMinutes,
@@ -10,6 +11,9 @@ import {
   getStatusMonitorConfig,
   getWorkspaceLocation,
   SECRET_KEY,
+  setAiAllowOutsideRemoteDir,
+  setAiEnabled,
+  setAiPermissionMode,
   setKeepAliveEnabled,
   setKeepAliveIntervalMinutes,
   setPathMode,
@@ -18,6 +22,10 @@ import {
   setStatusMonitorRefreshIntervalSeconds,
   setWorkspaceLocation
 } from './config';
+import {
+  normalizeAiPermissionMode,
+  type McpConfigFormat
+} from './core/aiPolicy';
 import type { ConnectionState } from './core/connectionState';
 import {
   describeError,
@@ -101,6 +109,18 @@ interface OpenMetricsSettingsMessage {
   type: 'openMetricsSettings';
 }
 
+interface SetAiSettingsMessage {
+  type: 'setAiSettings';
+  enabled?: boolean;
+  permissionMode?: string;
+  allowOutsideRemoteDir?: boolean;
+}
+
+interface CopyMcpConfigMessage {
+  type: 'copyMcpConfig';
+  format?: string;
+}
+
 type IncomingMessage =
   | SaveMessage
   | ReadyMessage
@@ -110,13 +130,20 @@ type IncomingMessage =
   | RefreshMetricsMessage
   | SetMetricsRefreshIntervalMessage
   | SetMetricsVisibilityMessage
-  | OpenMetricsSettingsMessage;
+  | OpenMetricsSettingsMessage
+  | SetAiSettingsMessage
+  | CopyMcpConfigMessage;
 
 export interface ConnectionViewMetricsHooks {
   getState: () => MetricsMonitorState;
   onVisibilityChange: (visible: boolean) => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
+}
+
+export interface ConnectionViewAiHooks {
+  getState: () => AiBridgeUiState;
+  onCopyMcpConfig: (format?: McpConfigFormat) => Promise<void>;
 }
 
 export class ConnectionViewProvider implements vscode.WebviewViewProvider {
@@ -137,7 +164,8 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     private readonly onWorkingDirSync?: (options?: { force?: boolean }) => void,
     private readonly embeddedWorkspace?: WorkspaceViewController,
     private readonly showOutput?: () => void,
-    private readonly metricsHooks?: ConnectionViewMetricsHooks
+    private readonly metricsHooks?: ConnectionViewMetricsHooks,
+    private readonly aiHooks?: ConnectionViewAiHooks
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -250,6 +278,16 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  async syncAiState(ai: AiBridgeUiState): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: 'aiState',
+      ai
+    });
+  }
+
   private async state(): Promise<ViewState> {
     const url = (await this.context.secrets.get(SECRET_KEY)) ?? '';
     return {
@@ -279,6 +317,28 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
         if (this.metricsHooks) {
           await this.syncMetricsState(this.metricsHooks.getState());
         }
+        if (this.aiHooks) {
+          await this.syncAiState(this.aiHooks.getState());
+        }
+        return;
+      }
+
+      if (message.type === 'setAiSettings') {
+        if (typeof message.enabled === 'boolean') {
+          await setAiEnabled(message.enabled);
+        }
+        if (message.permissionMode !== undefined) {
+          await setAiPermissionMode(normalizeAiPermissionMode(message.permissionMode));
+        }
+        if (typeof message.allowOutsideRemoteDir === 'boolean') {
+          await setAiAllowOutsideRemoteDir(message.allowOutsideRemoteDir);
+        }
+        return;
+      }
+
+      if (message.type === 'copyMcpConfig') {
+        const format = isMcpConfigFormat(message.format) ? message.format : undefined;
+        await this.aiHooks?.onCopyMcpConfig(format);
         return;
       }
 
@@ -758,6 +818,51 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
           <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="sessionDuration"><span>时长</span></label>
         </div>
       </div>
+
+      <div class="drawer-divider" role="separator"></div>
+
+      <div class="label-row">
+        <label for="aiEnabled">AI 文件接入 (MCP)</label>
+        <button class="info-button" type="button" data-help="aiMcp" aria-label="AI 文件接入说明" aria-expanded="false" title="查看说明">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+        </button>
+      </div>
+
+      <div class="field-grid ai-grid">
+        <div class="field-col">
+          <div class="ai-sublabel">接入开关</div>
+          <select id="aiEnabled" aria-label="AI 文件接入开关">
+            <option value="false">关闭</option>
+            <option value="true">开启</option>
+          </select>
+        </div>
+        <div class="field-col">
+          <div class="ai-sublabel">权限级别</div>
+          <select id="aiPermissionMode" aria-label="AI 文件操作权限级别">
+            <option value="readOnly">仅只读</option>
+            <option value="readWrite">读写（禁删）</option>
+            <option value="full">完全（含删）</option>
+          </select>
+        </div>
+      </div>
+
+      <label class="metrics-check-item ai-scope-check">
+        <input id="aiAllowOutsideRemoteDir" type="checkbox">
+        <span>允许访问工作目录（REMOTE_DIR）外的路径</span>
+      </label>
+
+      <div id="aiBridgeStatus" class="ai-bridge-status">未开启</div>
+
+      <div class="ai-copy-group">
+        <div class="ai-sublabel">MCP 客户端配置</div>
+        <select id="aiMcpFormat" aria-label="MCP 客户端格式">
+          <option value="mcpServers">通用 JSON (Antigravity / Cursor / Claude)</option>
+          <option value="vscode">VS Code (.vscode/mcp.json)</option>
+          <option value="claudeCli">Claude Code CLI 命令</option>
+          <option value="codexToml">Codex CLI (config.toml)</option>
+        </select>
+        <button id="aiCopyMcpConfig" class="drawer-action-btn" type="button">复制 MCP 配置</button>
+      </div>
     </div>
   </aside>
 
@@ -779,5 +884,14 @@ function isMetricKey(value: unknown): value is MetricKey {
     value === 'gpu' ||
     value === 'disk' ||
     value === 'sessionDuration'
+  );
+}
+
+function isMcpConfigFormat(value: unknown): value is McpConfigFormat {
+  return (
+    value === 'mcpServers' ||
+    value === 'vscode' ||
+    value === 'claudeCli' ||
+    value === 'codexToml'
   );
 }

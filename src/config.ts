@@ -1,4 +1,10 @@
 import * as vscode from 'vscode';
+import {
+  clampAiMaxReadBytes,
+  DEFAULT_AI_MAX_READ_BYTES,
+  normalizeAiPermissionMode,
+  type AiPermissionMode
+} from './core/aiPolicy';
 import { KaggleError } from './core/errors';
 import { DEFAULT_EXCLUDES } from './core/exclude';
 import {
@@ -239,4 +245,45 @@ export async function setKeepAliveEnabled(enabled: boolean): Promise<void> {
 
 export async function setKeepAliveIntervalMinutes(minutes: number): Promise<void> {
   await updateSetting('keepAliveIntervalMinutes', clampKeepAliveIntervalMinutes(minutes));
+}
+
+export function getAiEnabled(): boolean {
+  const value = configuration().get<boolean>('ai.enabled', false);
+  return typeof value === 'boolean' ? value : false;
+}
+
+export function getAiPermissionMode(): AiPermissionMode {
+  return normalizeAiPermissionMode(configuration().get<string>('ai.permissionMode', 'readWrite'));
+}
+
+export function getAiAllowOutsideRemoteDir(): boolean {
+  const value = configuration().get<boolean>('ai.allowOutsideRemoteDir', false);
+  return typeof value === 'boolean' ? value : false;
+}
+
+export function getAiMaxReadBytes(): number {
+  return clampAiMaxReadBytes(
+    configuration().get<number>('ai.maxReadBytes', DEFAULT_AI_MAX_READ_BYTES)
+  );
+}
+
+async function updateWindowSetting(key: string, value: unknown): Promise<void> {
+  const config = configuration();
+  const inspected = config.inspect(key);
+  await config.update(key, value, vscode.ConfigurationTarget.Global);
+  if (inspected?.workspaceValue !== undefined) {
+    await config.update(key, value, vscode.ConfigurationTarget.Workspace);
+  }
+}
+
+export async function setAiEnabled(enabled: boolean): Promise<void> {
+  await updateWindowSetting('ai.enabled', Boolean(enabled));
+}
+
+export async function setAiPermissionMode(mode: AiPermissionMode): Promise<void> {
+  await updateWindowSetting('ai.permissionMode', normalizeAiPermissionMode(mode));
+}
+
+export async function setAiAllowOutsideRemoteDir(allow: boolean): Promise<void> {
+  await updateWindowSetting('ai.allowOutsideRemoteDir', Boolean(allow));
 }

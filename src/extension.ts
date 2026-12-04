@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { AiBridgeHost } from './aiBridgeHost';
 import { JupyterClient, type SessionProbeResult } from './client';
 import {
   getAutoCdRemoteDir,
@@ -60,6 +61,7 @@ let statusBar: vscode.StatusBarItem;
 let metricsStatusBar: vscode.StatusBarItem;
 let remoteFileSystem: KaggleRemoteFileSystemProvider | undefined;
 let metricsMonitor: NotebookMetricsManager | undefined;
+let aiBridgeHost: AiBridgeHost | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel('Kaggle Connector');
@@ -195,6 +197,7 @@ export function activate(context: vscode.ExtensionContext): void {
       updateMetricsStatusBar(metrics.getState());
       void provider?.syncConnectionState(connected);
       void workspaceView.refreshContents();
+      void aiBridgeHost?.updateMetadata();
       if (connected) {
         void workingDirSync.sync();
       }
@@ -239,6 +242,12 @@ export function activate(context: vscode.ExtensionContext): void {
         void metrics.refreshNow();
       },
       onOpenSettings: openStatusSettings
+    },
+    {
+      getState: () => aiBridgeHost!.getUiState(),
+      onCopyMcpConfig: async (format) => {
+        await aiBridgeHost?.copyMcpConfig(format);
+      }
     }
   );
 
@@ -288,6 +297,12 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('kaggleConnector.remote.newFolder', () => {
       workspaceView.startInlineCreate(true);
+    }),
+    vscode.commands.registerCommand('kaggleConnector.copyMcpConfig', async () => {
+      await aiBridgeHost?.copyMcpConfig();
+    }),
+    vscode.commands.registerCommand('kaggleConnector.showAiBridgeStatus', async () => {
+      await aiBridgeHost?.showStatus();
     })
   );
 
@@ -316,6 +331,10 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (event.affectsConfiguration('kaggleConnector.remoteDir')) {
         void workspaceView.refreshContents();
+        void aiBridgeHost?.updateMetadata();
+      }
+      if (event.affectsConfiguration('kaggleConnector.ai')) {
+        void aiBridgeHost?.sync();
       }
       if (event.affectsConfiguration('kaggleConnector.workspaceLocation')) {
         void provider?.syncWorkspaceLocation(getWorkspaceLocation());
@@ -345,6 +364,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeActiveColorTheme(() => {
       workspaceView.invalidateIconTheme();
       void workspaceView.refreshContents();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void aiBridgeHost?.updateMetadata();
     })
   );
 
@@ -399,6 +421,35 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
   remoteFileSystem = remoteFs;
+  const aiBridge = new AiBridgeHost({
+    context,
+    clientFactory: createClient,
+    connectionState,
+    probes,
+    remoteFs,
+    onMutated: (event) => {
+      void workspaceView.handleMutationHint({
+        invalidate: event.invalidate,
+        parents: event.parents,
+        fullRefresh: event.fullRefresh
+      });
+      if (event.workingDirTouched) {
+        void workingDirSync.onRemoteDirCreated();
+      }
+    },
+    onConnectionError: (error) => {
+      connectionState.markDisconnected();
+      probes.invalidate();
+      log(`[AI] 远端操作检测到连接问题: ${shortError(error)}`);
+    },
+    onDidChangeState: (aiState) => {
+      void provider?.syncAiState(aiState);
+    },
+    log
+  });
+  aiBridgeHost = aiBridge;
+  context.subscriptions.push(aiBridge);
+  void aiBridge.sync();
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider(REMOTE_SCHEME, remoteFs, {
       isCaseSensitive: true
@@ -1203,6 +1254,9 @@ export function deactivate(): Thenable<void> | undefined {
   }
   if (metricsMonitor) {
     tasks.push(metricsMonitor.dispose().catch(() => undefined));
+  }
+  if (aiBridgeHost) {
+    tasks.push(aiBridgeHost.disposeAsync().catch(() => undefined));
   }
   if (tasks.length === 0) {
     return undefined;

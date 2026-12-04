@@ -28,6 +28,12 @@
   const settingsDrawerBackdrop = document.getElementById('settingsDrawerBackdrop');
   const drawerCloseBtn = document.getElementById('drawerClose');
   const drawerBody = document.getElementById('drawerBody');
+  const aiEnabledSelect = document.getElementById('aiEnabled');
+  const aiPermissionModeSelect = document.getElementById('aiPermissionMode');
+  const aiAllowOutsideCheckbox = document.getElementById('aiAllowOutsideRemoteDir');
+  const aiBridgeStatusEl = document.getElementById('aiBridgeStatus');
+  const aiMcpFormatSelect = document.getElementById('aiMcpFormat');
+  const aiCopyMcpConfigBtn = document.getElementById('aiCopyMcpConfig');
   const metricsCheckboxes = Array.prototype.slice.call(
     document.querySelectorAll('input[data-metrics-region][data-metrics-key]')
   );
@@ -483,6 +489,13 @@
       if (message.metrics) {
         metricsState = message.metrics;
         renderMetricsCard();
+      }
+      return;
+    }
+
+    if (message.type === 'aiState') {
+      if (message.ai) {
+        applyAiControls(message.ai);
       }
       return;
     }
@@ -1000,7 +1013,9 @@
     keepAlive:
       '按设定间隔后台保活',
     statusMonitor:
-      '设置获取状态的刷新频率。'
+      '设置获取状态的刷新频率。',
+    aiMcp:
+      '在本地回环（127.0.0.1）启动受随机令牌保护的 MCP Bridge，供 Antigravity、Claude Code、Cursor、Codex、VS Code Copilot 等 AI 客户端直接读写 Kaggle 云端文件；Kaggle JWT 凭据永不落盘。'
   };
   let helpAnchor = null;
 
@@ -1120,6 +1135,65 @@
 
   keepAliveSelect.addEventListener('change', postKeepAliveSettings);
   keepAliveIntervalInput.addEventListener('change', postKeepAliveSettings);
+
+  function applyAiControls(ai) {
+    if (!ai) {
+      return;
+    }
+    const enabled = Boolean(ai.enabled);
+    if (aiEnabledSelect) {
+      aiEnabledSelect.value = enabled ? 'true' : 'false';
+    }
+    if (aiPermissionModeSelect) {
+      const mode =
+        ai.permissionMode === 'readOnly' || ai.permissionMode === 'full'
+          ? ai.permissionMode
+          : 'readWrite';
+      aiPermissionModeSelect.value = mode;
+    }
+    if (aiAllowOutsideCheckbox) {
+      aiAllowOutsideCheckbox.checked = Boolean(ai.allowOutsideRemoteDir);
+    }
+    if (aiBridgeStatusEl) {
+      aiBridgeStatusEl.className = 'ai-bridge-status';
+      if (ai.running && ai.port) {
+        aiBridgeStatusEl.classList.add('is-running');
+        aiBridgeStatusEl.textContent = '运行中 · 127.0.0.1:' + ai.port;
+      } else if (enabled) {
+        aiBridgeStatusEl.classList.add('is-starting');
+        aiBridgeStatusEl.textContent = '正在启动本地 MCP Bridge…';
+      } else {
+        aiBridgeStatusEl.textContent = '未开启（开启后可供外部 MCP 客户端接入）';
+      }
+    }
+  }
+
+  function postAiSettings() {
+    vscode.postMessage({
+      type: 'setAiSettings',
+      enabled: aiEnabledSelect ? aiEnabledSelect.value === 'true' : undefined,
+      permissionMode: aiPermissionModeSelect ? aiPermissionModeSelect.value : undefined,
+      allowOutsideRemoteDir: aiAllowOutsideCheckbox ? aiAllowOutsideCheckbox.checked : undefined
+    });
+  }
+
+  if (aiEnabledSelect) {
+    aiEnabledSelect.addEventListener('change', postAiSettings);
+  }
+  if (aiPermissionModeSelect) {
+    aiPermissionModeSelect.addEventListener('change', postAiSettings);
+  }
+  if (aiAllowOutsideCheckbox) {
+    aiAllowOutsideCheckbox.addEventListener('change', postAiSettings);
+  }
+  if (aiCopyMcpConfigBtn) {
+    aiCopyMcpConfigBtn.addEventListener('click', function () {
+      vscode.postMessage({
+        type: 'copyMcpConfig',
+        format: aiMcpFormatSelect ? aiMcpFormatSelect.value : 'mcpServers'
+      });
+    });
+  }
 
   vscode.postMessage({ type: 'ready' });
 })();
