@@ -13,6 +13,7 @@ import {
   getRemoteDir,
   getRetryCount,
   getSkipUnchanged,
+  getStatusMonitorConfig,
   getTimeoutMs,
   getWorkspaceLocation,
   SECRET_KEY,
@@ -27,10 +28,16 @@ import {
   KaggleError,
   shortError
 } from './core/errors';
+import {
+  formatStatusBarText,
+  formatStatusBarTooltipLines,
+  type MetricsMonitorState
+} from './core/notebookMetrics';
 import { displayServerUrl, normalizeRemotePath, normalizeServerUrl } from './core/url';
 import { WORKSPACE_VIEW_IDS } from './core/workspaceLocation';
 import { KaggleJupyterServers } from './jupyter';
 import { KeepAliveManager, type KeepAliveStatusSnapshot } from './keepAlive';
+import { NotebookMetricsManager } from './metricsMonitor';
 import { ProbeCoordinator } from './probe';
 import { resolveProxy } from './proxy';
 import { KaggleRemoteFileSystemProvider, REMOTE_SCHEME } from './remoteFs';
@@ -50,12 +57,15 @@ import { WorkspaceViewHost } from './workspaceWebview';
 
 let output: vscode.OutputChannel;
 let statusBar: vscode.StatusBarItem;
+let metricsStatusBar: vscode.StatusBarItem;
 let remoteFileSystem: KaggleRemoteFileSystemProvider | undefined;
+let metricsMonitor: NotebookMetricsManager | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel('Kaggle Connector');
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  context.subscriptions.push(output, statusBar);
+  metricsStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+  context.subscriptions.push(output, statusBar, metricsStatusBar);
 
   const connectionState = new ConnectionState();
   const probes = new ProbeCoordinator({
@@ -94,9 +104,35 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(workingDirSync);
 
   let workspaceView: WorkspaceViewHost;
+  let provider: ConnectionViewProvider | undefined;
 
+  const metrics = new NotebookMetricsManager({
+    clientFactory: createClient,
+    loadUrl: async () => (await context.secrets.get(SECRET_KEY)) ?? '',
+    getConfig: getStatusMonitorConfig,
+    getProbeTimeoutMs,
+    state: connectionState,
+    log,
+    onDidChange: (metricsState) => {
+      updateMetricsStatusBar(metricsState);
+      void provider?.syncMetricsState(metricsState);
+    }
+  });
+  metrics.setWindowFocused(vscode.window.state.focused);
+  metricsMonitor = metrics;
+  context.subscriptions.push({
+    dispose: () => {
+      void metrics.dispose();
+    }
+  });
+
+  let lastAppliedUrl = '';
   const applyUrlToJupyter = (url: string, explicit: boolean): void => {
     jupyterServers.setUrl(url);
+    if (url !== lastAppliedUrl) {
+      lastAppliedUrl = url;
+      metrics.resetForUrlChange();
+    }
     if (!url) {
       workingDirSync.reset();
       return;
@@ -118,7 +154,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     onRemoteDirUpdated: () => {
       updateStatusBar();
-      void provider.refresh();
+      void provider?.refresh();
       void workingDirSync.sync({ force: true });
     },
     onWorkingDirCreated: () => {
@@ -155,7 +191,9 @@ export function activate(context: vscode.ExtensionContext): void {
         .then(undefined, () => undefined);
       updateStatusBar();
       keepAlive.sync();
-      void provider.syncConnectionState(connected);
+      metrics.sync();
+      updateMetricsStatusBar(metrics.getState());
+      void provider?.syncConnectionState(connected);
       void workspaceView.refreshContents();
       if (connected) {
         void workingDirSync.sync();
@@ -168,7 +206,14 @@ export function activate(context: vscode.ExtensionContext): void {
     .executeCommand('setContext', 'kaggleConnector.connected', false)
     .then(undefined, () => undefined);
 
-  const provider = new ConnectionViewProvider(
+  const openStatusSettings = (): void => {
+    void vscode.commands.executeCommand(
+      'workbench.action.openSettings',
+      'kaggleConnector.statusMonitor'
+    );
+  };
+
+  provider = new ConnectionViewProvider(
     context,
     context.extensionUri,
     createClient,
@@ -184,7 +229,17 @@ export function activate(context: vscode.ExtensionContext): void {
       void workingDirSync.sync({ force: options?.force });
     },
     workspaceView.embedded,
-    () => output.show()
+    () => output.show(),
+    {
+      getState: () => metrics.getState(),
+      onVisibilityChange: (visible) => {
+        metrics.setSidebarVisible(visible);
+      },
+      onRefresh: () => {
+        void metrics.refreshNow();
+      },
+      onOpenSettings: openStatusSettings
+    }
   );
 
   context.subscriptions.push(
@@ -201,7 +256,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('kaggleConnector.setServerUrl', setServerUrl),
     vscode.commands.registerCommand('kaggleConnector.setRemoteDir', setRemoteDirCommand),
     vscode.commands.registerCommand('kaggleConnector.saveAndConnect', async () => {
-      const handled = await provider.triggerSaveAndConnect();
+      const handled = await provider?.triggerSaveAndConnect();
       if (!handled) {
         await testConnection();
       }
@@ -209,6 +264,21 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('kaggleConnector.testConnection', testConnection),
     vscode.commands.registerCommand('kaggleConnector.clearServerUrl', clearServerUrl),
     vscode.commands.registerCommand('kaggleConnector.syncKernelWorkingDir', syncKernelWorkingDir),
+    vscode.commands.registerCommand('kaggleConnector.refreshNotebookStatus', async () => {
+      if (!connectionState.connected) {
+        void vscode.window.showInformationMessage('尚未连接到 Kaggle 会话，请先连接后再刷新运行状态。');
+        return;
+      }
+      await metrics.refreshNow();
+    }),
+    vscode.commands.registerCommand('kaggleConnector.openStatusSettings', openStatusSettings),
+    vscode.commands.registerCommand('kaggleConnector.toggleSettingsPanel', async () => {
+      const toggled = await provider?.toggleSettingsDrawer();
+      if (!toggled) {
+        await vscode.commands.executeCommand('kaggleConnector.connection.focus');
+        await provider?.toggleSettingsDrawer(true);
+      }
+    }),
     vscode.commands.registerCommand('kaggleConnector.remote.refresh', () => {
       probes.invalidate();
       void workspaceView.refreshContents();
@@ -234,16 +304,21 @@ export function activate(context: vscode.ExtensionContext): void {
       ) {
         keepAlive.sync();
         updateStatusBar();
-        void provider.syncKeepAliveSettings(
+        void provider?.syncKeepAliveSettings(
           getKeepAliveEnabled(),
           getKeepAliveIntervalMinutes()
         );
+      }
+      if (event.affectsConfiguration('kaggleConnector.statusMonitor')) {
+        void provider?.syncMetricsConfig(getStatusMonitorConfig());
+        metrics.sync();
+        updateMetricsStatusBar(metrics.getState());
       }
       if (event.affectsConfiguration('kaggleConnector.remoteDir')) {
         void workspaceView.refreshContents();
       }
       if (event.affectsConfiguration('kaggleConnector.workspaceLocation')) {
-        void provider.syncWorkspaceLocation(getWorkspaceLocation());
+        void provider?.syncWorkspaceLocation(getWorkspaceLocation());
         workspaceView.onLocationChanged();
       }
       if (
@@ -258,6 +333,7 @@ export function activate(context: vscode.ExtensionContext): void {
         event.affectsConfiguration('kaggleConnector.sessionProbeTimeoutMs')
       ) {
         // Connectivity inputs changed: cached liveness may no longer hold.
+        metrics.resetForUrlChange();
         probes.invalidate();
         void initializeConnectionState();
       }
@@ -273,8 +349,10 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   updateStatusBar();
+  updateMetricsStatusBar(metrics.getState());
   void initializeConnectionState().then(() => {
     keepAlive.sync();
+    metrics.sync();
   });
 
   // Register the Kaggle session as a kernel source only when notebooks are in
@@ -371,6 +449,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.window.onDidChangeWindowState((state) => {
+      metrics.setWindowFocused(state.focused);
       if (!state.focused) {
         // No reliable "window will close" hook; losing focus is the best
         // available signal for a quick exit.
@@ -380,6 +459,21 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     })
   );
+
+  function updateMetricsStatusBar(state: MetricsMonitorState): void {
+    const config = getStatusMonitorConfig();
+    const text = formatStatusBarText(state, config.statusBar);
+    if (!text) {
+      metricsStatusBar.hide();
+      return;
+    }
+    metricsStatusBar.text = text;
+    metricsStatusBar.tooltip = new vscode.MarkdownString(
+      formatStatusBarTooltipLines(state, config).join('\n')
+    );
+    metricsStatusBar.command = 'kaggleConnector.refreshNotebookStatus';
+    metricsStatusBar.show();
+  }
 
   function updateStatusBar(): void {
     const remoteDir = getRemoteDir();
@@ -402,6 +496,7 @@ export function activate(context: vscode.ExtensionContext): void {
    */
   async function initializeConnectionState(): Promise<void> {
     const url = (await context.secrets.get(SECRET_KEY)) ?? '';
+    lastAppliedUrl = url;
     connectionState.syncUrl(url);
     if (!url) {
       return;
@@ -436,7 +531,7 @@ export function activate(context: vscode.ExtensionContext): void {
     applyUrlToJupyter(normalized, true);
     log(`已更新 Jupyter URL: ${displayServerUrl(normalized)}`);
     updateStatusBar();
-    await provider.refresh();
+    await provider?.refresh();
     void workspaceView.refreshContents();
     void probes.probe(normalized);
     vscode.window.setStatusBarMessage('$(check) Kaggle Jupyter URL 已保存', 3000);
@@ -468,7 +563,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     updateStatusBar();
-    await provider.refresh();
+    await provider?.refresh();
     void workspaceView.refreshContents();
     vscode.window.setStatusBarMessage(`$(check) 工作目录已设为 ${getRemoteDir()}`, 3000);
   }
@@ -494,7 +589,7 @@ export function activate(context: vscode.ExtensionContext): void {
     probes.invalidate();
     applyUrlToJupyter('', true);
     updateStatusBar();
-    await provider.refresh();
+    await provider?.refresh();
     void workspaceView.refreshContents();
     vscode.window.setStatusBarMessage('$(check) 已清除 Jupyter URL', 3000);
   }
@@ -1100,6 +1195,17 @@ function logError(error: unknown): void {
 }
 
 export function deactivate(): Thenable<void> | undefined {
-  // Best effort: push any debounced content before the extension host exits.
-  return remoteFileSystem?.flushAll().catch(() => undefined);
+  // Best effort: push any debounced content and shut down any owned metrics
+  // helper kernel before the extension host exits.
+  const tasks: Array<Promise<unknown>> = [];
+  if (remoteFileSystem) {
+    tasks.push(remoteFileSystem.flushAll().catch(() => undefined));
+  }
+  if (metricsMonitor) {
+    tasks.push(metricsMonitor.dispose().catch(() => undefined));
+  }
+  if (tasks.length === 0) {
+    return undefined;
+  }
+  return Promise.all(tasks).then(() => undefined);
 }

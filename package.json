@@ -2,7 +2,7 @@
   "name": "kaggle-connector",
   "displayName": "Kaggle Connector",
   "description": "在 VS Code 中连接运行中的 Kaggle Jupyter 会话：支持批量上传本地文件/文件夹、浏览与管理远端工作区（在线编辑、下载、新建、重命名、复制与移动）、直接选用 Kaggle 远程内核，以及会话自动保活与内核工作目录同步。",
-  "version": "0.6.24",
+  "version": "0.6.29",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -79,6 +79,24 @@
         "category": "Kaggle Connector"
       },
       {
+        "command": "kaggleConnector.refreshNotebookStatus",
+        "title": "刷新 Notebook 运行状态",
+        "category": "Kaggle Connector",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "kaggleConnector.openStatusSettings",
+        "title": "配置 Notebook 状态显示项",
+        "category": "Kaggle Connector",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "kaggleConnector.toggleSettingsPanel",
+        "title": "设置",
+        "category": "Kaggle Connector",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "kaggleConnector.remote.refresh",
         "title": "刷新",
         "category": "Kaggle Workspace",
@@ -139,6 +157,11 @@
           "command": "kaggleConnector.saveAndConnect",
           "when": "view == kaggleConnector.connection",
           "group": "navigation@3"
+        },
+        {
+          "command": "kaggleConnector.toggleSettingsPanel",
+          "when": "view == kaggleConnector.connection",
+          "group": "navigation@4"
         },
         {
           "command": "kaggleConnector.remote.newFile",
@@ -344,6 +367,99 @@
           "default": "explorer",
           "scope": "window",
           "description": "选择 Kaggle Workspace 目录树的显示位置。"
+        },
+        "kaggleConnector.statusMonitor.refreshIntervalSeconds": {
+          "order": 100,
+          "type": "number",
+          "enum": [
+            0,
+            5,
+            10,
+            15,
+            30,
+            60
+          ],
+          "enumDescriptions": [
+            "手动刷新（不自动轮询）",
+            "每 5 秒刷新一次",
+            "每 10 秒刷新一次（推荐）",
+            "每 15 秒刷新一次",
+            "每 30 秒刷新一次",
+            "每 60 秒刷新一次"
+          ],
+          "default": 10,
+          "scope": "window",
+          "description": "侧栏状态卡片与独立状态栏共用的刷新频率（秒）。窗口失焦时自动暂停轮询，选 0 为仅手动刷新。"
+        },
+        "kaggleConnector.statusMonitor.sidebar.showCpu": {
+          "order": 110,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【侧栏状态卡片】显示 CPU 占用率（cgroup v2 差分口径）。"
+        },
+        "kaggleConnector.statusMonitor.sidebar.showRam": {
+          "order": 111,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【侧栏状态卡片】显示 RAM 内存使用量（cgroup v2 Working Set / Limit）。"
+        },
+        "kaggleConnector.statusMonitor.sidebar.showGpu": {
+          "order": 112,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【侧栏状态卡片】显示 GPU 算力与显存（通过 nvidia-smi，支持多卡，零显存占用）。"
+        },
+        "kaggleConnector.statusMonitor.sidebar.showDisk": {
+          "order": 113,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【侧栏状态卡片】显示 /kaggle/working 磁盘工作区使用量。"
+        },
+        "kaggleConnector.statusMonitor.sidebar.showSessionDuration": {
+          "order": 114,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【侧栏状态卡片】显示当前会话已运行时长（来自 /api/status）。"
+        },
+        "kaggleConnector.statusMonitor.statusBar.showCpu": {
+          "order": 120,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【独立状态栏】显示 CPU 占用率。"
+        },
+        "kaggleConnector.statusMonitor.statusBar.showRam": {
+          "order": 121,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【独立状态栏】显示 RAM 内存使用量。"
+        },
+        "kaggleConnector.statusMonitor.statusBar.showGpu": {
+          "order": 122,
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "【独立状态栏】显示 GPU 算力与显存（纯 CPU 会话下自动省略以节省状态栏宽度）。"
+        },
+        "kaggleConnector.statusMonitor.statusBar.showDisk": {
+          "order": 123,
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "【独立状态栏】显示 /kaggle/working 磁盘使用量。"
+        },
+        "kaggleConnector.statusMonitor.statusBar.showSessionDuration": {
+          "order": 124,
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "【独立状态栏】显示当前会话已运行时长。"
         }
       }
     }
@@ -353,7 +469,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts",
+    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts",
     "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository"
   },
   "dependencies": {

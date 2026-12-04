@@ -1,6 +1,14 @@
 import * as vscode from 'vscode';
 import { KaggleError } from './core/errors';
 import { DEFAULT_EXCLUDES } from './core/exclude';
+import {
+  DEFAULT_REFRESH_INTERVAL_SECONDS,
+  DEFAULT_SIDEBAR_SELECTION,
+  DEFAULT_STATUS_BAR_SELECTION,
+  normalizeRefreshIntervalSeconds,
+  type MetricKey,
+  type StatusMonitorConfig
+} from './core/notebookMetrics';
 import type { PathMode } from './core/paths';
 import type { ConflictPolicy } from './core/uploadPolicy';
 import { normalizeRemotePath } from './core/url';
@@ -121,6 +129,77 @@ export function getAutoCdRemoteDir(): boolean {
 
 export function getWorkspaceLocation(): WorkspaceLocation {
   return normalizeWorkspaceLocation(configuration().get<string>('workspaceLocation', 'explorer'));
+}
+
+export function getStatusMonitorConfig(): StatusMonitorConfig {
+  const cfg = configuration();
+  const readBool = (key: string, fallback: boolean): boolean => {
+    const value = cfg.get<boolean>(key, fallback);
+    return typeof value === 'boolean' ? value : fallback;
+  };
+  return {
+    refreshIntervalSeconds: normalizeRefreshIntervalSeconds(
+      cfg.get<number>('statusMonitor.refreshIntervalSeconds', DEFAULT_REFRESH_INTERVAL_SECONDS)
+    ),
+    sidebar: {
+      cpu: readBool('statusMonitor.sidebar.showCpu', DEFAULT_SIDEBAR_SELECTION.cpu),
+      ram: readBool('statusMonitor.sidebar.showRam', DEFAULT_SIDEBAR_SELECTION.ram),
+      gpu: readBool('statusMonitor.sidebar.showGpu', DEFAULT_SIDEBAR_SELECTION.gpu),
+      disk: readBool('statusMonitor.sidebar.showDisk', DEFAULT_SIDEBAR_SELECTION.disk),
+      sessionDuration: readBool(
+        'statusMonitor.sidebar.showSessionDuration',
+        DEFAULT_SIDEBAR_SELECTION.sessionDuration
+      )
+    },
+    statusBar: {
+      cpu: readBool('statusMonitor.statusBar.showCpu', DEFAULT_STATUS_BAR_SELECTION.cpu),
+      ram: readBool('statusMonitor.statusBar.showRam', DEFAULT_STATUS_BAR_SELECTION.ram),
+      gpu: readBool('statusMonitor.statusBar.showGpu', DEFAULT_STATUS_BAR_SELECTION.gpu),
+      disk: readBool('statusMonitor.statusBar.showDisk', DEFAULT_STATUS_BAR_SELECTION.disk),
+      sessionDuration: readBool(
+        'statusMonitor.statusBar.showSessionDuration',
+        DEFAULT_STATUS_BAR_SELECTION.sessionDuration
+      )
+    }
+  };
+}
+
+export async function setStatusMonitorRefreshIntervalSeconds(seconds: number): Promise<void> {
+  const normalized = normalizeRefreshIntervalSeconds(seconds);
+  const config = configuration();
+  const key = 'statusMonitor.refreshIntervalSeconds';
+  const inspected = config.inspect<number>(key);
+  await config.update(key, normalized, vscode.ConfigurationTarget.Global);
+  if (inspected?.workspaceValue !== undefined) {
+    await config.update(key, normalized, vscode.ConfigurationTarget.Workspace);
+  }
+}
+
+const METRIC_SETTING_SUFFIX: Record<MetricKey, string> = {
+  cpu: 'showCpu',
+  ram: 'showRam',
+  gpu: 'showGpu',
+  disk: 'showDisk',
+  sessionDuration: 'showSessionDuration'
+};
+
+export async function setStatusMonitorMetricVisible(
+  region: 'sidebar' | 'statusBar',
+  metric: MetricKey,
+  visible: boolean
+): Promise<void> {
+  const suffix = METRIC_SETTING_SUFFIX[metric];
+  if (!suffix) {
+    return;
+  }
+  const key = `statusMonitor.${region}.${suffix}`;
+  const config = configuration();
+  const inspected = config.inspect<boolean>(key);
+  const value = Boolean(visible);
+  await config.update(key, value, vscode.ConfigurationTarget.Global);
+  if (inspected?.workspaceValue !== undefined) {
+    await config.update(key, value, vscode.ConfigurationTarget.Workspace);
+  }
 }
 
 async function updateSetting(key: string, value: unknown): Promise<void> {

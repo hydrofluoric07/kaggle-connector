@@ -33,7 +33,18 @@ import {
   statusUrl
 } from './core/url';
 import { httpRequest } from './http';
-import { executePythonInKernel } from './ws';
+import {
+  KernelChannelSession,
+  executePythonInKernel,
+  type KernelExecuteResult
+} from './ws';
+
+export interface ServerStatusInfo {
+  started?: string;
+  lastActivity?: string;
+  kernels?: number;
+  connections?: number;
+}
 
 export interface JupyterClientOptions {
   proxy?: string;
@@ -435,13 +446,37 @@ export class JupyterClient {
     };
   }
 
-  private async fetchServerStatus(deadlineMs: number): Promise<{ lastActivity?: string }> {
-    const payload = await this.requestUrl('GET', statusUrl(this.baseUrl), undefined, undefined, {
+  async getServerStatus(deadlineMs: number, signal?: AbortSignal): Promise<ServerStatusInfo> {
+    return this.fetchServerStatus(deadlineMs, signal);
+  }
+
+  private async fetchServerStatus(
+    deadlineMs: number,
+    signal?: AbortSignal
+  ): Promise<ServerStatusInfo> {
+    const payload = await this.requestUrl('GET', statusUrl(this.baseUrl), undefined, signal, {
       deadlineMs,
       skipSessionConfirmation: true
     });
     this.lastSessionConfirmedAt = Date.now();
-    return { lastActivity: extractStatusLastActivity(payload) };
+    const record =
+      payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : undefined;
+    const startedRaw = typeof record?.started === 'string' ? record.started.trim() : '';
+    const started = startedRaw && Number.isFinite(Date.parse(startedRaw)) ? startedRaw : undefined;
+    const kernels =
+      typeof record?.kernels === 'number' && Number.isFinite(record.kernels)
+        ? Math.max(0, Math.floor(record.kernels))
+        : undefined;
+    const connections =
+      typeof record?.connections === 'number' && Number.isFinite(record.connections)
+        ? Math.max(0, Math.floor(record.connections))
+        : undefined;
+    return {
+      started,
+      lastActivity: extractStatusLastActivity(payload),
+      kernels,
+      connections
+    };
   }
 
   private async checkKeepAliveStatus(
@@ -624,6 +659,79 @@ export class JupyterClient {
       });
     }
     return result;
+  }
+
+  /**
+   * Spawn a standalone Python kernel (e.g. lightweight metrics monitor helper).
+   * Callers own its lifecycle and should dispose it via `deleteKernel`.
+   */
+  async createPythonKernel(signal?: AbortSignal): Promise<string> {
+    const specName = await this.pickPythonKernelSpec(signal);
+    const payload = specName ? JSON.stringify({ name: specName }) : JSON.stringify({});
+    const created = (await this.requestUrl(
+      'POST',
+      kernelsUrl(this.baseUrl),
+      payload,
+      signal
+    )) as { id?: unknown } | undefined;
+    const id = typeof created?.id === 'string' ? created.id : '';
+    if (!id) {
+      throw new KaggleError('unknown', '未能创建用于状态采集的 Jupyter 内核');
+    }
+    return id;
+  }
+
+  /**
+   * Best-effort shutdown of a specific Jupyter kernel by id.
+   */
+  async deleteKernel(kernelId: string): Promise<void> {
+    if (!kernelId) {
+      return;
+    }
+    try {
+      await this.requestUrl('DELETE', kernelUrl(this.baseUrl, kernelId), undefined, undefined, {
+        deadlineMs: Math.min(this.timeoutMs, 10000),
+        skipSessionConfirmation: true
+      });
+    } catch {
+      // Ignore kernel shutdown errors during cleanup.
+    }
+  }
+
+  /**
+   * Open a reusable WebSocket channel session to an existing kernel.
+   */
+  openKernelChannel(
+    kernelId: string,
+    options: { timeoutMs?: number; signal?: AbortSignal; waitForReady?: boolean } = {}
+  ): Promise<KernelChannelSession> {
+    return KernelChannelSession.open({
+      channelsUrl: kernelChannelsUrl(this.baseUrl, kernelId),
+      token: this.token,
+      proxy: this.proxy,
+      timeoutMs: options.timeoutMs ?? this.timeoutMs,
+      signal: options.signal,
+      waitForReady: options.waitForReady
+    });
+  }
+
+  /**
+   * Run a one-shot silent Python snippet on a specific kernel over WebSocket.
+   */
+  executeInKernel(
+    kernelId: string,
+    code: string,
+    options: { timeoutMs?: number; signal?: AbortSignal; waitForReady?: boolean } = {}
+  ): Promise<KernelExecuteResult> {
+    return executePythonInKernel({
+      channelsUrl: kernelChannelsUrl(this.baseUrl, kernelId),
+      token: this.token,
+      proxy: this.proxy,
+      timeoutMs: options.timeoutMs ?? this.timeoutMs,
+      signal: options.signal,
+      code,
+      waitForReady: options.waitForReady
+    });
   }
 
   /**

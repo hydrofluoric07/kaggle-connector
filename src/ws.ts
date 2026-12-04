@@ -58,6 +58,10 @@ class MinimalWebSocket {
     }
   }
 
+  isOpen(): boolean {
+    return !this.closed;
+  }
+
   onMessage(listener: (text: string) => void): () => void {
     this.messageListeners.add(listener);
     return () => this.messageListeners.delete(listener);
@@ -354,6 +358,7 @@ function openWebSocket(url: string, options: WebSocketConnectOptions): Promise<M
       }
       settled = true;
       cleanup();
+      socket.setKeepAlive?.(true, 15_000);
       resolve(new MinimalWebSocket(socket, head));
     });
 
@@ -417,6 +422,174 @@ function buildJupyterMessage(
   };
 }
 
+export interface KernelChannelOpenOptions extends WebSocketConnectOptions {
+  channelsUrl: string;
+  waitForReady?: boolean;
+}
+
+export interface KernelChannelExecuteOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Persistent Jupyter kernel WebSocket channel that reuses a single upgraded
+ * connection across multiple silent executions (avoiding repeated TLS + WS
+ * handshakes during periodic status polling). Calls are serialized internally.
+ */
+export class KernelChannelSession {
+  private readonly session = randomUUID();
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private constructor(
+    private readonly ws: MinimalWebSocket,
+    private readonly defaultTimeoutMs: number
+  ) {}
+
+  static async open(options: KernelChannelOpenOptions): Promise<KernelChannelSession> {
+    const timeoutMs = options.timeoutMs ?? 30000;
+    const ws = await openWebSocket(options.channelsUrl, {
+      token: options.token,
+      proxy: options.proxy,
+      timeoutMs,
+      signal: options.signal
+    });
+    const channel = new KernelChannelSession(ws, timeoutMs);
+    if (options.waitForReady) {
+      try {
+        await waitForKernelReady(ws, channel.session, timeoutMs, options.signal);
+      } catch (error) {
+        ws.close();
+        throw error;
+      }
+    }
+    return channel;
+  }
+
+  get isOpen(): boolean {
+    return this.ws.isOpen();
+  }
+
+  execute(
+    code: string,
+    options: KernelChannelExecuteOptions = {}
+  ): Promise<KernelExecuteResult> {
+    const run = async (): Promise<KernelExecuteResult> => {
+      if (!this.ws.isOpen()) {
+        throw new KaggleError('network', 'WebSocket 连接已关闭');
+      }
+      const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
+      return executeOnWebSocket(this.ws, this.session, code, timeoutMs, options.signal);
+    };
+
+    const next = this.queue.then(run, run);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  close(): void {
+    this.ws.close();
+  }
+}
+
+async function waitForKernelReady(
+  ws: MinimalWebSocket,
+  session: string,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<void> {
+  await waitForKernelMessage(
+    ws,
+    () => {
+      const msg = buildJupyterMessage(session, 'kernel_info_request', {});
+      ws.sendText(msg.payload);
+      return msg.msgId;
+    },
+    (parsed, resolve) => {
+      if (parsed.msg_type === 'kernel_info_reply') {
+        resolve(undefined);
+      }
+    },
+    timeoutMs,
+    signal
+  );
+}
+
+async function executeOnWebSocket(
+  ws: MinimalWebSocket,
+  session: string,
+  code: string,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<KernelExecuteResult> {
+  let stdout = '';
+  let stderr = '';
+  let errorName: string | undefined;
+  let errorValue: string | undefined;
+  let replyReceived = false;
+  let iopubIdle = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  await waitForKernelMessage(
+    ws,
+    () => {
+      const msg = buildJupyterMessage(session, 'execute_request', {
+        code,
+        silent: true,
+        store_history: false,
+        user_expressions: {},
+        allow_stdin: false,
+        stop_on_error: true
+      });
+      ws.sendText(msg.payload);
+      return msg.msgId;
+    },
+    (parsed, resolve) => {
+      const content = (parsed.content ?? {}) as Record<string, unknown>;
+      if (parsed.msg_type === 'stream') {
+        const text = typeof content.text === 'string' ? content.text : '';
+        if (content.name === 'stderr') {
+          stderr += text;
+        } else {
+          stdout += text;
+        }
+      } else if (parsed.msg_type === 'error') {
+        errorName = typeof content.ename === 'string' ? content.ename : 'Error';
+        errorValue = typeof content.evalue === 'string' ? content.evalue : '';
+      } else if (
+        parsed.msg_type === 'status' &&
+        content.execution_state === 'idle'
+      ) {
+        iopubIdle = true;
+        if (replyReceived) {
+          if (settleTimer) {
+            clearTimeout(settleTimer);
+            settleTimer = undefined;
+          }
+          resolve(undefined);
+        }
+      } else if (parsed.msg_type === 'execute_reply') {
+        replyReceived = true;
+        if (iopubIdle || errorName) {
+          resolve(undefined);
+        } else {
+          settleTimer = setTimeout(() => resolve(undefined), 40);
+        }
+      }
+    },
+    timeoutMs,
+    signal,
+    () => {
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = undefined;
+      }
+    }
+  );
+
+  return { stdout, stderr, errorName, errorValue };
+}
+
 /**
  * Execute a short Python snippet over Jupyter's kernel WebSocket channel and
  * collect its stdout/stderr/error output.
@@ -436,89 +609,9 @@ export async function executePythonInKernel(
 
   try {
     if (options.waitForReady) {
-      await waitForKernelMessage(
-        ws,
-        () => {
-          const msg = buildJupyterMessage(session, 'kernel_info_request', {});
-          ws.sendText(msg.payload);
-          return msg.msgId;
-        },
-        (parsed, resolve) => {
-          if (parsed.msg_type === 'kernel_info_reply') {
-            resolve(undefined);
-          }
-        },
-        timeoutMs,
-        options.signal
-      );
+      await waitForKernelReady(ws, session, timeoutMs, options.signal);
     }
-
-    let stdout = '';
-    let stderr = '';
-    let errorName: string | undefined;
-    let errorValue: string | undefined;
-    let replyReceived = false;
-    let iopubIdle = false;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-
-    await waitForKernelMessage(
-      ws,
-      () => {
-        const msg = buildJupyterMessage(session, 'execute_request', {
-          code: options.code,
-          silent: true,
-          store_history: false,
-          user_expressions: {},
-          allow_stdin: false,
-          stop_on_error: true
-        });
-        ws.sendText(msg.payload);
-        return msg.msgId;
-      },
-      (parsed, resolve) => {
-        const content = (parsed.content ?? {}) as Record<string, unknown>;
-        if (parsed.msg_type === 'stream') {
-          const text = typeof content.text === 'string' ? content.text : '';
-          if (content.name === 'stderr') {
-            stderr += text;
-          } else {
-            stdout += text;
-          }
-        } else if (parsed.msg_type === 'error') {
-          errorName = typeof content.ename === 'string' ? content.ename : 'Error';
-          errorValue = typeof content.evalue === 'string' ? content.evalue : '';
-        } else if (
-          parsed.msg_type === 'status' &&
-          content.execution_state === 'idle'
-        ) {
-          iopubIdle = true;
-          if (replyReceived) {
-            if (settleTimer) {
-              clearTimeout(settleTimer);
-              settleTimer = undefined;
-            }
-            resolve(undefined);
-          }
-        } else if (parsed.msg_type === 'execute_reply') {
-          replyReceived = true;
-          if (iopubIdle || errorName) {
-            resolve(undefined);
-          } else {
-            settleTimer = setTimeout(() => resolve(undefined), 40);
-          }
-        }
-      },
-      timeoutMs,
-      options.signal,
-      () => {
-        if (settleTimer) {
-          clearTimeout(settleTimer);
-          settleTimer = undefined;
-        }
-      }
-    );
-
-    return { stdout, stderr, errorName, errorValue };
+    return await executeOnWebSocket(ws, session, options.code, timeoutMs, options.signal);
   } finally {
     ws.close();
   }

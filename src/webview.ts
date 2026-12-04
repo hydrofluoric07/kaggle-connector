@@ -7,12 +7,15 @@ import {
   getPathMode,
   getProbeTimeoutMs,
   getRemoteDir,
+  getStatusMonitorConfig,
   getWorkspaceLocation,
   SECRET_KEY,
   setKeepAliveEnabled,
   setKeepAliveIntervalMinutes,
   setPathMode,
   setRemoteDir,
+  setStatusMonitorMetricVisible,
+  setStatusMonitorRefreshIntervalSeconds,
   setWorkspaceLocation
 } from './config';
 import type { ConnectionState } from './core/connectionState';
@@ -22,6 +25,11 @@ import {
   KaggleError,
   shortError
 } from './core/errors';
+import type {
+  MetricKey,
+  MetricsMonitorState,
+  StatusMonitorConfig
+} from './core/notebookMetrics';
 import type { PathMode } from './core/paths';
 import { normalizeRemotePath, normalizeServerUrl } from './core/url';
 import {
@@ -73,12 +81,43 @@ interface SetKeepAliveMessage {
   keepAliveIntervalMinutes?: number;
 }
 
+interface RefreshMetricsMessage {
+  type: 'refreshMetrics';
+}
+
+interface SetMetricsRefreshIntervalMessage {
+  type: 'setMetricsRefreshInterval';
+  refreshIntervalSeconds?: number;
+}
+
+interface SetMetricsVisibilityMessage {
+  type: 'setMetricsVisibility';
+  region?: string;
+  metric?: string;
+  visible?: boolean;
+}
+
+interface OpenMetricsSettingsMessage {
+  type: 'openMetricsSettings';
+}
+
 type IncomingMessage =
   | SaveMessage
   | ReadyMessage
   | AutosaveMessage
   | SetWorkspaceLocationMessage
-  | SetKeepAliveMessage;
+  | SetKeepAliveMessage
+  | RefreshMetricsMessage
+  | SetMetricsRefreshIntervalMessage
+  | SetMetricsVisibilityMessage
+  | OpenMetricsSettingsMessage;
+
+export interface ConnectionViewMetricsHooks {
+  getState: () => MetricsMonitorState;
+  onVisibilityChange: (visible: boolean) => void;
+  onRefresh: () => void;
+  onOpenSettings: () => void;
+}
 
 export class ConnectionViewProvider implements vscode.WebviewViewProvider {
   static readonly viewType = 'kaggleConnector.connection';
@@ -97,7 +136,8 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     private readonly probes: ProbeCoordinator,
     private readonly onWorkingDirSync?: (options?: { force?: boolean }) => void,
     private readonly embeddedWorkspace?: WorkspaceViewController,
-    private readonly showOutput?: () => void
+    private readonly showOutput?: () => void,
+    private readonly metricsHooks?: ConnectionViewMetricsHooks
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -113,6 +153,7 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
       void this.dispatchMessage(message);
     });
     view.onDidChangeVisibility(() => {
+      this.metricsHooks?.onVisibilityChange(view.visible);
       if (view.visible) {
         this.embeddedWorkspace?.onBecameVisible();
       }
@@ -121,9 +162,11 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
       if (this.view === view) {
         this.view = undefined;
       }
+      this.metricsHooks?.onVisibilityChange(false);
       this.embeddedWorkspace?.detach(view.webview);
     });
     view.webview.html = this.html(view.webview);
+    this.metricsHooks?.onVisibilityChange(view.visible);
     void this.refresh();
   }
 
@@ -142,6 +185,14 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
       return false;
     }
     await this.post({ type: 'triggerSave' });
+    return true;
+  }
+
+  async toggleSettingsDrawer(forceOpen?: boolean): Promise<boolean> {
+    if (!this.view) {
+      return false;
+    }
+    await this.post({ type: 'toggleSettingsDrawer', open: forceOpen });
     return true;
   }
 
@@ -179,6 +230,26 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  async syncMetricsState(metrics: MetricsMonitorState): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: 'metricsState',
+      metrics
+    });
+  }
+
+  async syncMetricsConfig(config: StatusMonitorConfig): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: 'metricsConfig',
+      config
+    });
+  }
+
   private async state(): Promise<ViewState> {
     const url = (await this.context.secrets.get(SECRET_KEY)) ?? '';
     return {
@@ -204,6 +275,39 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     try {
       if (message.type === 'ready') {
         await this.refresh();
+        await this.syncMetricsConfig(getStatusMonitorConfig());
+        if (this.metricsHooks) {
+          await this.syncMetricsState(this.metricsHooks.getState());
+        }
+        return;
+      }
+
+      if (message.type === 'refreshMetrics') {
+        this.metricsHooks?.onRefresh();
+        return;
+      }
+
+      if (message.type === 'setMetricsRefreshInterval') {
+        if (typeof message.refreshIntervalSeconds === 'number') {
+          await setStatusMonitorRefreshIntervalSeconds(message.refreshIntervalSeconds);
+        }
+        return;
+      }
+
+      if (message.type === 'setMetricsVisibility') {
+        const region =
+          message.region === 'sidebar' || message.region === 'statusBar'
+            ? message.region
+            : undefined;
+        const metric = isMetricKey(message.metric) ? message.metric : undefined;
+        if (region && metric && typeof message.visible === 'boolean') {
+          await setStatusMonitorMetricVisible(region, metric, message.visible);
+        }
+        return;
+      }
+
+      if (message.type === 'openMetricsSettings') {
+        this.metricsHooks?.onOpenSettings();
         return;
       }
 
@@ -491,6 +595,21 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     <section id="settingsPane" class="settings-pane" aria-label="连接设置">
       <div class="settings-scroll">
         <div id="settingsBody" class="settings-body">
+          <section id="metricsCard" class="metrics-card" aria-label="Notebook 运行状态">
+            <div class="metrics-header">
+              <div class="metrics-header-left">
+                <span id="metricsDot" class="metrics-dot" aria-hidden="true"></span>
+                <span class="metrics-title">运行状态</span>
+              </div>
+              <div class="metrics-actions">
+                <button id="metricsRefresh" class="metrics-icon-btn" type="button" title="立即刷新运行状态" aria-label="立即刷新运行状态">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M4.681 3H2V2h3.5l.5.5V6H5V4a5 5 0 1 0 4.53-.761l.302-.954A6 6 0 1 1 4.681 3z"/></svg>
+                </button>
+              </div>
+            </div>
+            <div id="metricsBody" class="metrics-body"></div>
+          </section>
+
           <div class="label-row">
             <label for="url">Jupyter URL</label>
             <button class="info-button" type="button" data-help="url" aria-label="Jupyter URL 说明" aria-expanded="false" title="查看说明">
@@ -511,51 +630,6 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
           </div>
           <input id="remoteDir" type="text" autocomplete="off" spellcheck="false"
             placeholder="例如 news_recommender">
-
-          <div class="field-grid">
-            <div class="field-col">
-              <div class="label-row">
-                <label for="pathMode">路径策略</label>
-                <button class="info-button" type="button" data-help="pathMode" aria-label="路径策略说明" aria-expanded="false" title="查看说明">
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-                </button>
-              </div>
-              <select id="pathMode">
-                <option value="workspaceRelative">保留相对路径</option>
-                <option value="basename">仅文件名</option>
-              </select>
-            </div>
-
-            <div class="field-col">
-              <div class="label-row">
-                <label for="workspaceLocation">工作区位置</label>
-                <button class="info-button" type="button" data-help="workspaceLocation" aria-label="工作区显示位置说明" aria-expanded="false" title="查看说明">
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-                </button>
-              </div>
-              <select id="workspaceLocation">
-                <option value="explorer">资源管理器</option>
-                <option value="sidebar">插件页</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="label-row">
-            <label for="keepAlive">自动保活</label>
-            <button class="info-button" type="button" data-help="keepAlive" aria-label="自动保活说明" aria-expanded="false" title="查看说明">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-            </button>
-          </div>
-          <div class="row keepalive-row">
-            <select id="keepAlive" aria-label="自动保活开关">
-              <option value="true">开启</option>
-              <option value="false">关闭</option>
-            </select>
-            <div class="interval-field">
-              <input id="keepAliveInterval" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="保活间隔（分钟）">
-              <span class="interval-unit">分钟</span>
-            </div>
-          </div>
         </div>
         <div id="settingsScrollbar" class="custom-scrollbar" aria-hidden="true">
           <div id="settingsScrollbarThumb" class="custom-scrollbar-thumb"></div>
@@ -594,6 +668,99 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     </section>
   </div>
 
+  <div id="settingsDrawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
+  <aside id="settingsDrawer" class="settings-drawer" role="dialog" aria-modal="true" aria-label="插件设置" aria-hidden="true">
+    <div class="drawer-header">
+      <span class="drawer-title">设置</span>
+      <button id="drawerClose" class="drawer-close-btn" type="button" title="关闭设置" aria-label="关闭设置">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 8.707l3.646 3.647.708-.707L8.707 8l3.647-3.646-.707-.708L8 7.293 4.354 3.646l-.707.708L7.293 8l-3.646 3.646.707.708L8 8.707z"/></svg>
+      </button>
+    </div>
+    <div id="drawerBody" class="drawer-body">
+      <div class="field-grid">
+        <div class="field-col">
+          <div class="label-row">
+            <label for="pathMode">路径策略</label>
+            <button class="info-button" type="button" data-help="pathMode" aria-label="路径策略说明" aria-expanded="false" title="查看说明">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+            </button>
+          </div>
+          <select id="pathMode">
+            <option value="workspaceRelative">保留相对路径</option>
+            <option value="basename">仅文件名</option>
+          </select>
+        </div>
+
+        <div class="field-col">
+          <div class="label-row">
+            <label for="workspaceLocation">工作区位置</label>
+            <button class="info-button" type="button" data-help="workspaceLocation" aria-label="工作区显示位置说明" aria-expanded="false" title="查看说明">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+            </button>
+          </div>
+          <select id="workspaceLocation">
+            <option value="explorer">资源管理器</option>
+            <option value="sidebar">插件页</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="label-row">
+        <label for="keepAlive">自动保活</label>
+        <button class="info-button" type="button" data-help="keepAlive" aria-label="自动保活说明" aria-expanded="false" title="查看说明">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+        </button>
+      </div>
+      <div class="row keepalive-row">
+        <select id="keepAlive" aria-label="自动保活开关">
+          <option value="true">开启</option>
+          <option value="false">关闭</option>
+        </select>
+        <div class="interval-field">
+          <input id="keepAliveInterval" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="保活间隔（分钟）">
+          <span class="interval-unit">分钟</span>
+        </div>
+      </div>
+
+      <div class="label-row">
+        <label for="metricsInterval">状态监控</label>
+        <button class="info-button" type="button" data-help="statusMonitor" aria-label="状态监控说明" aria-expanded="false" title="查看说明">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+        </button>
+      </div>
+      <select id="metricsInterval" aria-label="状态刷新频率">
+        <option value="0">手动刷新（不自动轮询）</option>
+        <option value="5">每 5 秒刷新</option>
+        <option value="10">每 10 秒刷新</option>
+        <option value="15">每 15 秒刷新</option>
+        <option value="30">每 30 秒刷新</option>
+        <option value="60">每 60 秒刷新</option>
+      </select>
+
+      <div class="metrics-setting-group">
+        <div class="metrics-setting-sublabel">侧栏显示</div>
+        <div class="metrics-check-group" role="group" aria-label="侧栏运行状态显示项">
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="cpu"><span>CPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="ram"><span>RAM</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="gpu"><span>GPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="disk"><span>磁盘</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="sessionDuration"><span>时长</span></label>
+        </div>
+      </div>
+
+      <div class="metrics-setting-group">
+        <div class="metrics-setting-sublabel">状态栏显示</div>
+        <div class="metrics-check-group" role="group" aria-label="右下角状态栏显示项">
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="cpu"><span>CPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="ram"><span>RAM</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="gpu"><span>GPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="disk"><span>磁盘</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="sessionDuration"><span>时长</span></label>
+        </div>
+      </div>
+    </div>
+  </aside>
+
   <div id="helpPopover" class="help-popover hidden" role="tooltip"></div>
   <div id="contextMenu" class="context-menu hidden" role="menu" aria-label="远端文件操作" tabindex="-1"></div>
   <div id="renameError" class="rename-error hidden" role="alert"></div>
@@ -603,4 +770,14 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
 </body>
 </html>`;
   }
+}
+
+function isMetricKey(value: unknown): value is MetricKey {
+  return (
+    value === 'cpu' ||
+    value === 'ram' ||
+    value === 'gpu' ||
+    value === 'disk' ||
+    value === 'sessionDuration'
+  );
 }

@@ -2344,6 +2344,9 @@ var MinimalWebSocket = class {
   closed = false;
   messageListeners = /* @__PURE__ */ new Set();
   closeListeners = /* @__PURE__ */ new Set();
+  isOpen() {
+    return !this.closed;
+  }
   onMessage(listener) {
     this.messageListeners.add(listener);
     return () => this.messageListeners.delete(listener);
@@ -2599,6 +2602,7 @@ function openWebSocket(url, options) {
       }
       settled = true;
       cleanup();
+      socket.setKeepAlive?.(true, 15e3);
       resolve2(new MinimalWebSocket(socket, head));
     });
     request5.on("response", (response) => {
@@ -2650,6 +2654,131 @@ function buildJupyterMessage(session, msgType, content) {
     })
   };
 }
+var KernelChannelSession = class _KernelChannelSession {
+  constructor(ws, defaultTimeoutMs) {
+    this.ws = ws;
+    this.defaultTimeoutMs = defaultTimeoutMs;
+  }
+  session = (0, import_node_crypto2.randomUUID)();
+  queue = Promise.resolve();
+  static async open(options) {
+    const timeoutMs = options.timeoutMs ?? 3e4;
+    const ws = await openWebSocket(options.channelsUrl, {
+      token: options.token,
+      proxy: options.proxy,
+      timeoutMs,
+      signal: options.signal
+    });
+    const channel = new _KernelChannelSession(ws, timeoutMs);
+    if (options.waitForReady) {
+      try {
+        await waitForKernelReady(ws, channel.session, timeoutMs, options.signal);
+      } catch (error) {
+        ws.close();
+        throw error;
+      }
+    }
+    return channel;
+  }
+  get isOpen() {
+    return this.ws.isOpen();
+  }
+  execute(code, options = {}) {
+    const run = async () => {
+      if (!this.ws.isOpen()) {
+        throw new KaggleError("network", "WebSocket \u8FDE\u63A5\u5DF2\u5173\u95ED");
+      }
+      const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
+      return executeOnWebSocket(this.ws, this.session, code, timeoutMs, options.signal);
+    };
+    const next = this.queue.then(run, run);
+    this.queue = next.catch(() => void 0);
+    return next;
+  }
+  close() {
+    this.ws.close();
+  }
+};
+async function waitForKernelReady(ws, session, timeoutMs, signal) {
+  await waitForKernelMessage(
+    ws,
+    () => {
+      const msg = buildJupyterMessage(session, "kernel_info_request", {});
+      ws.sendText(msg.payload);
+      return msg.msgId;
+    },
+    (parsed, resolve2) => {
+      if (parsed.msg_type === "kernel_info_reply") {
+        resolve2(void 0);
+      }
+    },
+    timeoutMs,
+    signal
+  );
+}
+async function executeOnWebSocket(ws, session, code, timeoutMs, signal) {
+  let stdout = "";
+  let stderr = "";
+  let errorName;
+  let errorValue;
+  let replyReceived = false;
+  let iopubIdle = false;
+  let settleTimer;
+  await waitForKernelMessage(
+    ws,
+    () => {
+      const msg = buildJupyterMessage(session, "execute_request", {
+        code,
+        silent: true,
+        store_history: false,
+        user_expressions: {},
+        allow_stdin: false,
+        stop_on_error: true
+      });
+      ws.sendText(msg.payload);
+      return msg.msgId;
+    },
+    (parsed, resolve2) => {
+      const content = parsed.content ?? {};
+      if (parsed.msg_type === "stream") {
+        const text = typeof content.text === "string" ? content.text : "";
+        if (content.name === "stderr") {
+          stderr += text;
+        } else {
+          stdout += text;
+        }
+      } else if (parsed.msg_type === "error") {
+        errorName = typeof content.ename === "string" ? content.ename : "Error";
+        errorValue = typeof content.evalue === "string" ? content.evalue : "";
+      } else if (parsed.msg_type === "status" && content.execution_state === "idle") {
+        iopubIdle = true;
+        if (replyReceived) {
+          if (settleTimer) {
+            clearTimeout(settleTimer);
+            settleTimer = void 0;
+          }
+          resolve2(void 0);
+        }
+      } else if (parsed.msg_type === "execute_reply") {
+        replyReceived = true;
+        if (iopubIdle || errorName) {
+          resolve2(void 0);
+        } else {
+          settleTimer = setTimeout(() => resolve2(void 0), 40);
+        }
+      }
+    },
+    timeoutMs,
+    signal,
+    () => {
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = void 0;
+      }
+    }
+  );
+  return { stdout, stderr, errorName, errorValue };
+}
 async function executePythonInKernel(options) {
   const timeoutMs = options.timeoutMs ?? 3e4;
   const ws = await openWebSocket(options.channelsUrl, {
@@ -2661,83 +2790,9 @@ async function executePythonInKernel(options) {
   const session = (0, import_node_crypto2.randomUUID)();
   try {
     if (options.waitForReady) {
-      await waitForKernelMessage(
-        ws,
-        () => {
-          const msg = buildJupyterMessage(session, "kernel_info_request", {});
-          ws.sendText(msg.payload);
-          return msg.msgId;
-        },
-        (parsed, resolve2) => {
-          if (parsed.msg_type === "kernel_info_reply") {
-            resolve2(void 0);
-          }
-        },
-        timeoutMs,
-        options.signal
-      );
+      await waitForKernelReady(ws, session, timeoutMs, options.signal);
     }
-    let stdout = "";
-    let stderr = "";
-    let errorName;
-    let errorValue;
-    let replyReceived = false;
-    let iopubIdle = false;
-    let settleTimer;
-    await waitForKernelMessage(
-      ws,
-      () => {
-        const msg = buildJupyterMessage(session, "execute_request", {
-          code: options.code,
-          silent: true,
-          store_history: false,
-          user_expressions: {},
-          allow_stdin: false,
-          stop_on_error: true
-        });
-        ws.sendText(msg.payload);
-        return msg.msgId;
-      },
-      (parsed, resolve2) => {
-        const content = parsed.content ?? {};
-        if (parsed.msg_type === "stream") {
-          const text = typeof content.text === "string" ? content.text : "";
-          if (content.name === "stderr") {
-            stderr += text;
-          } else {
-            stdout += text;
-          }
-        } else if (parsed.msg_type === "error") {
-          errorName = typeof content.ename === "string" ? content.ename : "Error";
-          errorValue = typeof content.evalue === "string" ? content.evalue : "";
-        } else if (parsed.msg_type === "status" && content.execution_state === "idle") {
-          iopubIdle = true;
-          if (replyReceived) {
-            if (settleTimer) {
-              clearTimeout(settleTimer);
-              settleTimer = void 0;
-            }
-            resolve2(void 0);
-          }
-        } else if (parsed.msg_type === "execute_reply") {
-          replyReceived = true;
-          if (iopubIdle || errorName) {
-            resolve2(void 0);
-          } else {
-            settleTimer = setTimeout(() => resolve2(void 0), 40);
-          }
-        }
-      },
-      timeoutMs,
-      options.signal,
-      () => {
-        if (settleTimer) {
-          clearTimeout(settleTimer);
-          settleTimer = void 0;
-        }
-      }
-    );
-    return { stdout, stderr, errorName, errorValue };
+    return await executeOnWebSocket(ws, session, options.code, timeoutMs, options.signal);
   } finally {
     ws.close();
   }
@@ -3078,13 +3133,26 @@ var JupyterClient = class {
       lastActivity: extractStatusLastActivity(record)
     };
   }
-  async fetchServerStatus(deadlineMs) {
-    const payload = await this.requestUrl("GET", statusUrl(this.baseUrl), void 0, void 0, {
+  async getServerStatus(deadlineMs, signal) {
+    return this.fetchServerStatus(deadlineMs, signal);
+  }
+  async fetchServerStatus(deadlineMs, signal) {
+    const payload = await this.requestUrl("GET", statusUrl(this.baseUrl), void 0, signal, {
       deadlineMs,
       skipSessionConfirmation: true
     });
     this.lastSessionConfirmedAt = Date.now();
-    return { lastActivity: extractStatusLastActivity(payload) };
+    const record = payload && typeof payload === "object" ? payload : void 0;
+    const startedRaw = typeof record?.started === "string" ? record.started.trim() : "";
+    const started = startedRaw && Number.isFinite(Date.parse(startedRaw)) ? startedRaw : void 0;
+    const kernels = typeof record?.kernels === "number" && Number.isFinite(record.kernels) ? Math.max(0, Math.floor(record.kernels)) : void 0;
+    const connections = typeof record?.connections === "number" && Number.isFinite(record.connections) ? Math.max(0, Math.floor(record.connections)) : void 0;
+    return {
+      started,
+      lastActivity: extractStatusLastActivity(payload),
+      kernels,
+      connections
+    };
   }
   async checkKeepAliveStatus(deadlineMs, previousLastActivity, endpoint) {
     try {
@@ -3238,6 +3306,67 @@ var JupyterClient = class {
       });
     }
     return result;
+  }
+  /**
+   * Spawn a standalone Python kernel (e.g. lightweight metrics monitor helper).
+   * Callers own its lifecycle and should dispose it via `deleteKernel`.
+   */
+  async createPythonKernel(signal) {
+    const specName = await this.pickPythonKernelSpec(signal);
+    const payload = specName ? JSON.stringify({ name: specName }) : JSON.stringify({});
+    const created = await this.requestUrl(
+      "POST",
+      kernelsUrl(this.baseUrl),
+      payload,
+      signal
+    );
+    const id = typeof created?.id === "string" ? created.id : "";
+    if (!id) {
+      throw new KaggleError("unknown", "\u672A\u80FD\u521B\u5EFA\u7528\u4E8E\u72B6\u6001\u91C7\u96C6\u7684 Jupyter \u5185\u6838");
+    }
+    return id;
+  }
+  /**
+   * Best-effort shutdown of a specific Jupyter kernel by id.
+   */
+  async deleteKernel(kernelId) {
+    if (!kernelId) {
+      return;
+    }
+    try {
+      await this.requestUrl("DELETE", kernelUrl(this.baseUrl, kernelId), void 0, void 0, {
+        deadlineMs: Math.min(this.timeoutMs, 1e4),
+        skipSessionConfirmation: true
+      });
+    } catch {
+    }
+  }
+  /**
+   * Open a reusable WebSocket channel session to an existing kernel.
+   */
+  openKernelChannel(kernelId, options = {}) {
+    return KernelChannelSession.open({
+      channelsUrl: kernelChannelsUrl(this.baseUrl, kernelId),
+      token: this.token,
+      proxy: this.proxy,
+      timeoutMs: options.timeoutMs ?? this.timeoutMs,
+      signal: options.signal,
+      waitForReady: options.waitForReady
+    });
+  }
+  /**
+   * Run a one-shot silent Python snippet on a specific kernel over WebSocket.
+   */
+  executeInKernel(kernelId, code, options = {}) {
+    return executePythonInKernel({
+      channelsUrl: kernelChannelsUrl(this.baseUrl, kernelId),
+      token: this.token,
+      proxy: this.proxy,
+      timeoutMs: options.timeoutMs ?? this.timeoutMs,
+      signal: options.signal,
+      code,
+      waitForReady: options.waitForReady
+    });
   }
   /**
    * Persist the IPython startup script so newly launched Python kernels start
@@ -5536,6 +5665,621 @@ function matches(value, pattern) {
   });
 }
 
+// src/core/notebookMetrics.ts
+var KERNEL_METRICS_MARKER = "__KC_METRICS__:";
+var DEFAULT_REFRESH_INTERVAL_SECONDS = 10;
+var DEFAULT_SIDEBAR_SELECTION = {
+  cpu: true,
+  ram: true,
+  gpu: true,
+  disk: true,
+  sessionDuration: true
+};
+var DEFAULT_STATUS_BAR_SELECTION = {
+  cpu: true,
+  ram: true,
+  gpu: true,
+  disk: false,
+  sessionDuration: false
+};
+var MIN_CPU_DELTA_NS = 5e7;
+var MAX_CPU_DELTA_NS = 12e10;
+var GIB = 1024 ** 3;
+var MIB = 1024 ** 2;
+function normalizeRefreshIntervalSeconds(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_REFRESH_INTERVAL_SECONDS;
+  }
+  const rounded = Math.floor(value);
+  if (rounded <= 0) {
+    return 0;
+  }
+  return Math.min(300, Math.max(3, rounded));
+}
+function hasAnyMetricSelected(selection) {
+  return selection.cpu || selection.ram || selection.gpu || selection.disk || selection.sessionDuration;
+}
+function needsKernelSampling(sidebar, statusBar2) {
+  return sidebar.cpu || sidebar.ram || sidebar.gpu || sidebar.disk || statusBar2.cpu || statusBar2.ram || statusBar2.gpu || statusBar2.disk;
+}
+function combineMetricNeeds(sidebar, statusBar2) {
+  return {
+    includeCpu: sidebar.cpu || statusBar2.cpu,
+    includeRam: sidebar.ram || statusBar2.ram,
+    includeDisk: sidebar.disk || statusBar2.disk,
+    includeGpu: sidebar.gpu || statusBar2.gpu
+  };
+}
+function buildKernelMetricsCode(options) {
+  const pyBool = (flag) => flag ? "True" : "False";
+  const marker = JSON.stringify(KERNEL_METRICS_MARKER);
+  return [
+    "def _kc_metrics():",
+    "    import json, os, shutil, subprocess, time",
+    `    want_cpu = ${pyBool(options.includeCpu)}`,
+    `    want_ram = ${pyBool(options.includeRam)}`,
+    `    want_disk = ${pyBool(options.includeDisk)}`,
+    `    want_gpu = ${pyBool(options.includeGpu)}`,
+    `    sample_window = ${pyBool(options.includeCpu && options.includeCpuSampleWindow)}`,
+    "    def _read_text(path):",
+    "        try:",
+    '            with open(path, "r", encoding="utf-8") as f:',
+    "                return f.read().strip()",
+    "        except Exception:",
+    "            return None",
+    "    def _parse_kv(text):",
+    "        out = {}",
+    "        if not text:",
+    "            return out",
+    "        for line in text.splitlines():",
+    "            parts = line.split()",
+    "            if len(parts) >= 2:",
+    "                try:",
+    "                    out[parts[0]] = int(parts[1])",
+    "                except Exception:",
+    "                    pass",
+    "        return out",
+    "    def _read_meminfo():",
+    '        text = _read_text("/proc/meminfo")',
+    "        info = {}",
+    "        if not text:",
+    "            return info",
+    "        for line in text.splitlines():",
+    "            parts = line.split()",
+    "            if len(parts) >= 2:",
+    '                key = parts[0].rstrip(":")',
+    "                try:",
+    "                    info[key] = int(parts[1]) * 1024",
+    "                except Exception:",
+    "                    pass",
+    "        return info",
+    "    def _read_cpu_raw():",
+    "        ncpu = float(os.cpu_count() or 1)",
+    '        stat2 = _read_text("/sys/fs/cgroup/cpu.stat")',
+    "        if stat2 is not None:",
+    "            kv = _parse_kv(stat2)",
+    '            if "usage_usec" in kv:',
+    "                limit = ncpu",
+    '                cmax = _read_text("/sys/fs/cgroup/cpu.max")',
+    "                if cmax:",
+    "                    parts = cmax.split()",
+    '                    if len(parts) >= 2 and parts[0] != "max":',
+    "                        try:",
+    "                            q = float(parts[0])",
+    "                            p = float(parts[1])",
+    "                            if q > 0 and p > 0:",
+    "                                limit = q / p",
+    "                        except Exception:",
+    "                            pass",
+    '                return {"usageUsec": kv["usage_usec"], "monotonicNs": time.monotonic_ns(), "limitCores": limit, "source": "cgroup2"}',
+    '        acct1 = _read_text("/sys/fs/cgroup/cpuacct/cpuacct.usage")',
+    "        if acct1 is not None:",
+    "            try:",
+    "                usage_usec = int(acct1) // 1000",
+    "                limit = ncpu",
+    '                q_txt = _read_text("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")',
+    '                p_txt = _read_text("/sys/fs/cgroup/cpu/cpu.cfs_period_us")',
+    "                if q_txt and p_txt:",
+    "                    q = float(q_txt)",
+    "                    p = float(p_txt)",
+    "                    if q > 0 and p > 0:",
+    "                        limit = q / p",
+    '                return {"usageUsec": usage_usec, "monotonicNs": time.monotonic_ns(), "limitCores": limit, "source": "cgroup1"}',
+    "            except Exception:",
+    "                pass",
+    '        pstat = _read_text("/proc/stat")',
+    "        if pstat:",
+    "            first = pstat.splitlines()[0].split()",
+    '            if len(first) >= 5 and first[0] == "cpu":',
+    "                try:",
+    "                    vals = [int(x) for x in first[1:]]",
+    "                    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)",
+    "                    busy = sum(vals) - idle",
+    '                    hz = float(os.sysconf("SC_CLK_TCK") or 100)',
+    '                    return {"usageUsec": int(busy * 1_000_000 / hz), "monotonicNs": time.monotonic_ns(), "limitCores": ncpu, "source": "proc"}',
+    "                except Exception:",
+    "                    pass",
+    "        return None",
+    "    def _read_ram():",
+    "        mi = _read_meminfo()",
+    '        host_total = mi.get("MemTotal", 0)',
+    '        cur2 = _read_text("/sys/fs/cgroup/memory.current")',
+    "        if cur2 is not None:",
+    "            try:",
+    "                current = int(cur2)",
+    '                max2 = _read_text("/sys/fs/cgroup/memory.max")',
+    "                limit = host_total",
+    '                if max2 and max2 != "max":',
+    "                    parsed_max = int(max2)",
+    "                    if 0 < parsed_max < (1 << 50):",
+    "                        limit = parsed_max",
+    '                stat2 = _parse_kv(_read_text("/sys/fs/cgroup/memory.stat"))',
+    '                inactive_file = stat2.get("inactive_file", 0)',
+    "                working = max(0, current - inactive_file)",
+    '                res = {"workingSetBytes": working, "limitBytes": limit, "currentBytes": current, "source": "cgroup2"}',
+    '                if "anon" in stat2:',
+    '                    res["anonBytes"] = stat2["anon"]',
+    '                if "file" in stat2:',
+    '                    res["fileBytes"] = stat2["file"]',
+    '                if "inactive_file" in stat2:',
+    '                    res["inactiveFileBytes"] = inactive_file',
+    "                return res",
+    "            except Exception:",
+    "                pass",
+    '        cur1 = _read_text("/sys/fs/cgroup/memory/memory.usage_in_bytes")',
+    "        if cur1 is not None:",
+    "            try:",
+    "                current = int(cur1)",
+    '                max1 = _read_text("/sys/fs/cgroup/memory/memory.limit_in_bytes")',
+    "                limit = host_total",
+    "                if max1:",
+    "                    parsed_max = int(max1)",
+    "                    if 0 < parsed_max < (1 << 50):",
+    "                        limit = parsed_max",
+    '                stat1 = _parse_kv(_read_text("/sys/fs/cgroup/memory/memory.stat"))',
+    '                inactive_file = stat1.get("total_inactive_file", stat1.get("inactive_file", 0))',
+    "                working = max(0, current - inactive_file)",
+    '                res = {"workingSetBytes": working, "limitBytes": limit, "currentBytes": current, "source": "cgroup1"}',
+    '                if "total_rss" in stat1 or "rss" in stat1:',
+    '                    res["anonBytes"] = stat1.get("total_rss", stat1.get("rss", 0))',
+    '                if "total_cache" in stat1 or "cache" in stat1:',
+    '                    res["fileBytes"] = stat1.get("total_cache", stat1.get("cache", 0))',
+    '                res["inactiveFileBytes"] = inactive_file',
+    "                return res",
+    "            except Exception:",
+    "                pass",
+    "        if host_total > 0:",
+    '            avail = mi.get("MemAvailable", mi.get("MemFree", 0) + mi.get("Buffers", 0) + mi.get("Cached", 0))',
+    "            used = max(0, host_total - avail)",
+    '            return {"workingSetBytes": used, "limitBytes": host_total, "currentBytes": used, "source": "proc"}',
+    "        return None",
+    "    def _read_disk():",
+    '        target = "/kaggle/working" if os.path.isdir("/kaggle/working") else os.getcwd()',
+    "        try:",
+    "            du = shutil.disk_usage(target)",
+    '            return {"path": target, "usedBytes": int(du.used), "totalBytes": int(du.total)}',
+    "        except Exception:",
+    "            return None",
+    "    def _to_float(val):",
+    "        try:",
+    "            return float(val)",
+    "        except Exception:",
+    "            return None",
+    "    def _read_gpus():",
+    "        gpus = []",
+    "        try:",
+    "            proc = subprocess.run(",
+    '                ["nvidia-smi", "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],',
+    "                capture_output=True, text=True, timeout=2",
+    "            )",
+    "            if proc.returncode == 0 and proc.stdout:",
+    "                for line in proc.stdout.splitlines():",
+    "                    line = line.strip()",
+    "                    if not line:",
+    "                        continue",
+    '                    cols = [c.strip() for c in line.split(",")]',
+    "                    if len(cols) < 6:",
+    "                        continue",
+    "                    idx = int(cols[0]) if cols[0].isdigit() else len(gpus)",
+    "                    gpus.append({",
+    '                        "index": idx,',
+    '                        "name": cols[1],',
+    '                        "utilPercent": _to_float(cols[2]),',
+    '                        "memUsedMiB": _to_float(cols[3]),',
+    '                        "memTotalMiB": _to_float(cols[4]),',
+    '                        "tempC": _to_float(cols[5])',
+    "                    })",
+    "        except Exception:",
+    "            pass",
+    '        tpu = bool(os.environ.get("TPU_NAME") or os.environ.get("COLAB_TPU_ADDR") or os.environ.get("PJRT_DEVICE") == "TPU")',
+    "        return gpus, tpu",
+    '    payload = {"ok": True}',
+    "    if want_cpu:",
+    "        first_cpu = _read_cpu_raw()",
+    "        if sample_window and first_cpu is not None:",
+    "            time.sleep(0.15)",
+    "            second_cpu = _read_cpu_raw()",
+    "            if second_cpu is not None:",
+    '                payload["rawCpu"] = second_cpu',
+    '                du = second_cpu["usageUsec"] - first_cpu["usageUsec"]',
+    '                dn = second_cpu["monotonicNs"] - first_cpu["monotonicNs"]',
+    "                if du >= 0 and dn > 0:",
+    '                    payload["cpuWindowDelta"] = {"deltaUsec": du, "deltaNs": dn}',
+    "            else:",
+    '                payload["rawCpu"] = first_cpu',
+    "        elif first_cpu is not None:",
+    '            payload["rawCpu"] = first_cpu',
+    "    if want_ram:",
+    "        ram = _read_ram()",
+    "        if ram is not None:",
+    '            payload["ram"] = ram',
+    "    if want_disk:",
+    "        disk = _read_disk()",
+    "        if disk is not None:",
+    '            payload["disk"] = disk',
+    "    if want_gpu:",
+    "        gpus, tpu = _read_gpus()",
+    '        payload["gpus"] = gpus',
+    '        payload["tpuDetected"] = tpu',
+    `    print(${marker} + json.dumps(payload, separators=(",", ":")))`,
+    "try:",
+    "    _kc_metrics()",
+    "finally:",
+    '    globals().pop("_kc_metrics", None)'
+  ].join("\n");
+}
+function parseKernelMetricsResult(result, previousCpuSample) {
+  const lines = result.stdout.split(/\r?\n/).reverse();
+  const markerLine = lines.find((line) => line.startsWith(KERNEL_METRICS_MARKER));
+  if (!markerLine) {
+    if (result.errorName) {
+      throw new KaggleError("badRequest", `\u72B6\u6001\u91C7\u96C6\u6267\u884C\u5931\u8D25\uFF1A${result.errorName}`, {
+        detail: result.errorValue
+      });
+    }
+    throw new KaggleError("unknown", "\u5185\u6838\u672A\u8FD4\u56DE\u8FD0\u884C\u72B6\u6001\u6570\u636E", {
+      detail: (result.stderr || result.stdout).slice(0, 200)
+    });
+  }
+  let raw;
+  try {
+    raw = JSON.parse(markerLine.slice(KERNEL_METRICS_MARKER.length));
+  } catch {
+    throw new KaggleError("unknown", "\u5185\u6838\u72B6\u6001\u8FD4\u56DE\u5185\u5BB9\u65E0\u6548", {
+      detail: markerLine.slice(0, 200)
+    });
+  }
+  if (raw.ok !== true) {
+    const detail = typeof raw.error === "string" ? raw.error : "\u91C7\u96C6\u5931\u8D25";
+    throw new KaggleError("unknown", `\u72B6\u6001\u91C7\u96C6\u5931\u8D25\uFF1A${detail}`, { detail });
+  }
+  const rawCpu = parseCpuRawSample(raw.rawCpu);
+  const windowDelta = parseCpuWindowDelta(raw.cpuWindowDelta);
+  const cpu = computeCpuMetric(rawCpu, previousCpuSample, windowDelta);
+  const ram = parseRamMetric(raw.ram);
+  const disk = parseDiskMetric(raw.disk);
+  const gpus = parseGpuMetrics(raw.gpus);
+  const tpuDetected = raw.tpuDetected === true;
+  return {
+    cpu,
+    rawCpu,
+    ram,
+    disk,
+    gpus,
+    tpuDetected
+  };
+}
+function toFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function toMetricsSourceKind(value) {
+  if (value === "cgroup2" || value === "cgroup1" || value === "proc") {
+    return value;
+  }
+  return "proc";
+}
+function parseCpuRawSample(value) {
+  if (!value || typeof value !== "object") {
+    return void 0;
+  }
+  const rec = value;
+  const usageUsec = toFiniteNumber(rec.usageUsec);
+  const monotonicNs = toFiniteNumber(rec.monotonicNs);
+  const limitCores = toFiniteNumber(rec.limitCores);
+  if (usageUsec === void 0 || monotonicNs === void 0 || limitCores === void 0 || limitCores <= 0) {
+    return void 0;
+  }
+  return {
+    usageUsec,
+    monotonicNs,
+    limitCores,
+    source: toMetricsSourceKind(rec.source)
+  };
+}
+function parseCpuWindowDelta(value) {
+  if (!value || typeof value !== "object") {
+    return void 0;
+  }
+  const rec = value;
+  const deltaUsec = toFiniteNumber(rec.deltaUsec);
+  const deltaNs = toFiniteNumber(rec.deltaNs);
+  if (deltaUsec === void 0 || deltaNs === void 0 || deltaUsec < 0 || deltaNs <= 0) {
+    return void 0;
+  }
+  return { deltaUsec, deltaNs };
+}
+function computeCpuMetric(current, previous, windowDelta) {
+  if (!current) {
+    return void 0;
+  }
+  let deltaUsec;
+  let deltaNs;
+  if (previous && previous.source === current.source) {
+    const dNs = current.monotonicNs - previous.monotonicNs;
+    const dUsec = current.usageUsec - previous.usageUsec;
+    if (dNs >= MIN_CPU_DELTA_NS && dNs <= MAX_CPU_DELTA_NS && dUsec >= 0) {
+      deltaUsec = dUsec;
+      deltaNs = dNs;
+    }
+  }
+  if ((deltaUsec === void 0 || deltaNs === void 0) && windowDelta) {
+    deltaUsec = windowDelta.deltaUsec;
+    deltaNs = windowDelta.deltaNs;
+  }
+  if (deltaUsec === void 0 || deltaNs === void 0 || deltaNs <= 0) {
+    return {
+      limitCores: current.limitCores,
+      source: current.source
+    };
+  }
+  const coresUsed = deltaUsec / 1e6 / (deltaNs / 1e9);
+  const rawPercent = coresUsed / current.limitCores * 100;
+  const percent = Math.min(100, Math.max(0, rawPercent));
+  return {
+    percent,
+    coresUsed: Math.max(0, coresUsed),
+    limitCores: current.limitCores,
+    source: current.source
+  };
+}
+function parseRamMetric(value) {
+  if (!value || typeof value !== "object") {
+    return void 0;
+  }
+  const rec = value;
+  const workingSetBytes = toFiniteNumber(rec.workingSetBytes);
+  const limitBytes = toFiniteNumber(rec.limitBytes);
+  if (workingSetBytes === void 0 || limitBytes === void 0 || limitBytes <= 0) {
+    return void 0;
+  }
+  return {
+    workingSetBytes: Math.max(0, workingSetBytes),
+    limitBytes,
+    currentBytes: toFiniteNumber(rec.currentBytes),
+    anonBytes: toFiniteNumber(rec.anonBytes),
+    fileBytes: toFiniteNumber(rec.fileBytes),
+    inactiveFileBytes: toFiniteNumber(rec.inactiveFileBytes),
+    source: toMetricsSourceKind(rec.source)
+  };
+}
+function parseDiskMetric(value) {
+  if (!value || typeof value !== "object") {
+    return void 0;
+  }
+  const rec = value;
+  const usedBytes = toFiniteNumber(rec.usedBytes);
+  const totalBytes = toFiniteNumber(rec.totalBytes);
+  if (usedBytes === void 0 || totalBytes === void 0 || totalBytes <= 0) {
+    return void 0;
+  }
+  return {
+    path: typeof rec.path === "string" && rec.path ? rec.path : "/kaggle/working",
+    usedBytes: Math.max(0, usedBytes),
+    totalBytes
+  };
+}
+function parseGpuMetrics(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const result = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const rec = item;
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (!name) {
+      continue;
+    }
+    const index = toFiniteNumber(rec.index) ?? result.length;
+    result.push({
+      index: Math.max(0, Math.floor(index)),
+      name,
+      utilPercent: toFiniteNumber(rec.utilPercent),
+      memUsedMiB: toFiniteNumber(rec.memUsedMiB),
+      memTotalMiB: toFiniteNumber(rec.memTotalMiB),
+      tempC: toFiniteNumber(rec.tempC)
+    });
+  }
+  return result;
+}
+function formatBytesGiB(bytes, compact = false) {
+  const safe = Math.max(0, bytes);
+  const gib = safe / GIB;
+  if (gib >= 100) {
+    return `${Math.round(gib)}${compact ? "G" : " GiB"}`;
+  }
+  if (gib >= 10) {
+    const rounded = Number(gib.toFixed(1));
+    return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}${compact ? "G" : " GiB"}`;
+  }
+  if (gib >= 0.1 || compact) {
+    return `${gib.toFixed(1)}${compact ? "G" : " GiB"}`;
+  }
+  const mib = safe / MIB;
+  if (mib >= 1) {
+    return `${mib.toFixed(1)} MiB`;
+  }
+  return `${Math.round(safe / 1024)} KiB`;
+}
+function formatGiBNumber(bytes) {
+  const gib = Math.max(0, bytes) / GIB;
+  if (gib >= 100) {
+    return `${Math.round(gib)}`;
+  }
+  const fixed = gib.toFixed(1);
+  return fixed.endsWith(".0") && gib >= 10 ? fixed.slice(0, -2) : fixed;
+}
+function formatDuration(ms) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1e3));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor(totalSeconds % 3600 / 60);
+  if (hours > 0) {
+    return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m`;
+  }
+  return "<1m";
+}
+function formatPercent(value) {
+  if (!Number.isFinite(value)) {
+    return "\u2014";
+  }
+  if (value >= 10) {
+    return `${Math.round(value)}%`;
+  }
+  return `${value.toFixed(1)}%`;
+}
+function formatRefreshIntervalLabel(seconds) {
+  const normalized = normalizeRefreshIntervalSeconds(seconds);
+  if (normalized === 0) {
+    return "\u624B\u52A8\u5237\u65B0";
+  }
+  return `\u6BCF ${normalized} \u79D2`;
+}
+function formatClockTime(epochMs) {
+  const date = new Date(epochMs);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+function formatStatusBarText(state, selection) {
+  if (!state.connected || !hasAnyMetricSelected(selection)) {
+    return void 0;
+  }
+  const snapshot = state.snapshot;
+  if (!snapshot) {
+    if (state.status === "error") {
+      return "$(warning) \u72B6\u6001\u83B7\u53D6\u5931\u8D25";
+    }
+    return "$(sync~spin) \u91C7\u96C6\u72B6\u6001\u2026";
+  }
+  const parts = [];
+  if (selection.cpu) {
+    if (snapshot.cpu?.percent !== void 0) {
+      parts.push(`CPU ${formatPercent(snapshot.cpu.percent)}`);
+    } else if (snapshot.cpu) {
+      parts.push("CPU \u2014");
+    }
+  }
+  if (selection.ram && snapshot.ram) {
+    parts.push(
+      `RAM ${formatGiBNumber(snapshot.ram.workingSetBytes)}/${formatGiBNumber(snapshot.ram.limitBytes)}G`
+    );
+  }
+  if (selection.gpu) {
+    if (snapshot.gpus.length > 0) {
+      const multi = snapshot.gpus.length > 1;
+      for (const gpu of snapshot.gpus) {
+        const label = multi ? `GPU${gpu.index}` : "GPU";
+        const util = gpu.utilPercent !== void 0 ? `${Math.round(gpu.utilPercent)}%` : "\u2014";
+        const mem = gpu.memUsedMiB !== void 0 && gpu.memTotalMiB !== void 0 && gpu.memTotalMiB > 0 ? ` ${formatGiBNumber(gpu.memUsedMiB * MIB)}/${formatGiBNumber(gpu.memTotalMiB * MIB)}G` : "";
+        parts.push(`${label} ${util}${mem}`);
+      }
+    } else if (snapshot.tpuDetected) {
+      parts.push("TPU");
+    }
+  }
+  if (selection.disk && snapshot.disk) {
+    parts.push(
+      `\u78C1\u76D8 ${formatGiBNumber(snapshot.disk.usedBytes)}/${formatGiBNumber(snapshot.disk.totalBytes)}G`
+    );
+  }
+  if (selection.sessionDuration && snapshot.sessionDurationMs !== void 0) {
+    parts.push(formatDuration(snapshot.sessionDurationMs));
+  }
+  if (parts.length === 0) {
+    return void 0;
+  }
+  return `$(pulse) ${parts.join(" \xB7 ")}`;
+}
+function formatStatusBarTooltipLines(state, config) {
+  const lines = ["**Kaggle Notebook \u8FD0\u884C\u72B6\u6001**"];
+  const snapshot = state.snapshot;
+  if (!snapshot) {
+    if (state.lastError) {
+      lines.push(`\u4E0A\u6B21\u91C7\u96C6\u5931\u8D25\uFF1A${state.lastError}`);
+    } else {
+      lines.push("\u6B63\u5728\u91C7\u96C6\u5BB9\u5668\u8D44\u6E90\u6307\u6807\u2026");
+    }
+    lines.push("", `\u5237\u65B0\u9891\u7387\uFF1A${formatRefreshIntervalLabel(config.refreshIntervalSeconds)} \xB7 \u70B9\u51FB\u7ACB\u5373\u5237\u65B0`);
+    return lines;
+  }
+  if (snapshot.cpu) {
+    const pct = snapshot.cpu.percent !== void 0 ? formatPercent(snapshot.cpu.percent) : "\u2014";
+    const cores = snapshot.cpu.coresUsed !== void 0 ? `\uFF08${snapshot.cpu.coresUsed.toFixed(2)} / ${formatCoreCount(snapshot.cpu.limitCores)} vCPU\uFF09` : `\uFF08\u914D\u989D ${formatCoreCount(snapshot.cpu.limitCores)} vCPU\uFF09`;
+    lines.push(`- **CPU**\uFF1A${pct} ${cores}`);
+  }
+  if (snapshot.ram) {
+    const pct = Math.min(100, snapshot.ram.workingSetBytes / snapshot.ram.limitBytes * 100);
+    const extras = [];
+    if (snapshot.ram.anonBytes !== void 0) {
+      extras.push(`\u533F\u540D ${formatBytesGiB(snapshot.ram.anonBytes)}`);
+    }
+    if (snapshot.ram.fileBytes !== void 0) {
+      extras.push(`\u9875\u7F13\u5B58 ${formatBytesGiB(snapshot.ram.fileBytes)}`);
+    }
+    const extraText = extras.length > 0 ? `\uFF08${extras.join("\uFF0C")}\uFF09` : "";
+    lines.push(
+      `- **RAM**\uFF1A${formatBytesGiB(snapshot.ram.workingSetBytes)} / ${formatBytesGiB(snapshot.ram.limitBytes)} (${Math.round(pct)}%)${extraText}`
+    );
+  }
+  if (snapshot.gpus.length > 0) {
+    for (const gpu of snapshot.gpus) {
+      const util = gpu.utilPercent !== void 0 ? `${Math.round(gpu.utilPercent)}%` : "\u2014";
+      const vram = gpu.memUsedMiB !== void 0 && gpu.memTotalMiB !== void 0 && gpu.memTotalMiB > 0 ? `${formatBytesGiB(gpu.memUsedMiB * MIB)} / ${formatBytesGiB(gpu.memTotalMiB * MIB)}` : "\u2014";
+      const temp = gpu.tempC !== void 0 ? ` \xB7 ${Math.round(gpu.tempC)}\xB0C` : "";
+      lines.push(`- **GPU ${gpu.index}**\uFF08${gpu.name}\uFF09\uFF1A\u7B97\u529B ${util} \xB7 \u663E\u5B58 ${vram}${temp}`);
+    }
+  } else if (snapshot.tpuDetected) {
+    lines.push("- **\u52A0\u901F\u5668**\uFF1ATPU \u5DF2\u542F\u7528");
+  }
+  if (snapshot.disk) {
+    const pct = Math.min(100, snapshot.disk.usedBytes / snapshot.disk.totalBytes * 100);
+    lines.push(
+      `- **\u78C1\u76D8**\uFF08\`${snapshot.disk.path}\`\uFF09\uFF1A${formatBytesGiB(snapshot.disk.usedBytes)} / ${formatBytesGiB(snapshot.disk.totalBytes)} (${Math.round(pct)}%)`
+    );
+  }
+  if (snapshot.sessionDurationMs !== void 0) {
+    const kernelText = snapshot.kernelsCount !== void 0 ? ` \xB7 \u6D3B\u8DC3\u5185\u6838 ${snapshot.kernelsCount}` : "";
+    lines.push(`- **\u4F1A\u8BDD\u65F6\u957F**\uFF1A${formatDuration(snapshot.sessionDurationMs)}${kernelText}`);
+  }
+  if (state.lastError) {
+    lines.push("", `\u26A0 \u6700\u8FD1\u5237\u65B0\u5F02\u5E38\uFF1A${state.lastError}`);
+  }
+  lines.push(
+    "",
+    `\u66F4\u65B0\u4E8E ${formatClockTime(snapshot.collectedAt)} \xB7 ${formatRefreshIntervalLabel(config.refreshIntervalSeconds)} \xB7 \u70B9\u51FB\u7ACB\u5373\u5237\u65B0`
+  );
+  return lines;
+}
+function formatCoreCount(cores) {
+  return Number.isInteger(cores) ? String(cores) : cores.toFixed(1);
+}
+
 // src/core/workspaceLocation.ts
 var WORKSPACE_VIEW_IDS = {
   explorer: "kaggleConnector.workspace",
@@ -5640,6 +6384,69 @@ function getAutoCdRemoteDir() {
 }
 function getWorkspaceLocation() {
   return normalizeWorkspaceLocation(configuration().get("workspaceLocation", "explorer"));
+}
+function getStatusMonitorConfig() {
+  const cfg = configuration();
+  const readBool = (key, fallback) => {
+    const value = cfg.get(key, fallback);
+    return typeof value === "boolean" ? value : fallback;
+  };
+  return {
+    refreshIntervalSeconds: normalizeRefreshIntervalSeconds(
+      cfg.get("statusMonitor.refreshIntervalSeconds", DEFAULT_REFRESH_INTERVAL_SECONDS)
+    ),
+    sidebar: {
+      cpu: readBool("statusMonitor.sidebar.showCpu", DEFAULT_SIDEBAR_SELECTION.cpu),
+      ram: readBool("statusMonitor.sidebar.showRam", DEFAULT_SIDEBAR_SELECTION.ram),
+      gpu: readBool("statusMonitor.sidebar.showGpu", DEFAULT_SIDEBAR_SELECTION.gpu),
+      disk: readBool("statusMonitor.sidebar.showDisk", DEFAULT_SIDEBAR_SELECTION.disk),
+      sessionDuration: readBool(
+        "statusMonitor.sidebar.showSessionDuration",
+        DEFAULT_SIDEBAR_SELECTION.sessionDuration
+      )
+    },
+    statusBar: {
+      cpu: readBool("statusMonitor.statusBar.showCpu", DEFAULT_STATUS_BAR_SELECTION.cpu),
+      ram: readBool("statusMonitor.statusBar.showRam", DEFAULT_STATUS_BAR_SELECTION.ram),
+      gpu: readBool("statusMonitor.statusBar.showGpu", DEFAULT_STATUS_BAR_SELECTION.gpu),
+      disk: readBool("statusMonitor.statusBar.showDisk", DEFAULT_STATUS_BAR_SELECTION.disk),
+      sessionDuration: readBool(
+        "statusMonitor.statusBar.showSessionDuration",
+        DEFAULT_STATUS_BAR_SELECTION.sessionDuration
+      )
+    }
+  };
+}
+async function setStatusMonitorRefreshIntervalSeconds(seconds) {
+  const normalized = normalizeRefreshIntervalSeconds(seconds);
+  const config = configuration();
+  const key = "statusMonitor.refreshIntervalSeconds";
+  const inspected = config.inspect(key);
+  await config.update(key, normalized, vscode.ConfigurationTarget.Global);
+  if (inspected?.workspaceValue !== void 0) {
+    await config.update(key, normalized, vscode.ConfigurationTarget.Workspace);
+  }
+}
+var METRIC_SETTING_SUFFIX = {
+  cpu: "showCpu",
+  ram: "showRam",
+  gpu: "showGpu",
+  disk: "showDisk",
+  sessionDuration: "showSessionDuration"
+};
+async function setStatusMonitorMetricVisible(region, metric, visible) {
+  const suffix = METRIC_SETTING_SUFFIX[metric];
+  if (!suffix) {
+    return;
+  }
+  const key = `statusMonitor.${region}.${suffix}`;
+  const config = configuration();
+  const inspected = config.inspect(key);
+  const value = Boolean(visible);
+  await config.update(key, value, vscode.ConfigurationTarget.Global);
+  if (inspected?.workspaceValue !== void 0) {
+    await config.update(key, value, vscode.ConfigurationTarget.Workspace);
+  }
 }
 async function updateSetting(key, value) {
   const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
@@ -6098,7 +6905,7 @@ var KeepAliveManager = class {
         if (result.kernelLastActivity) {
           this.lastKernelActivity = result.kernelLastActivity;
         }
-        const timeStr = formatClockTime(this.lastPingAt);
+        const timeStr = formatClockTime2(this.lastPingAt);
         const sessionLabel = result.kernelSessionPath || "__notebook_source__.ipynb";
         if (result.endpoint === "kernel-busy") {
           this.outcome = "refreshed";
@@ -6241,7 +7048,7 @@ var KeepAliveManager = class {
     return (this.options.now ?? Date.now)();
   }
 };
-function formatClockTime(epochMs) {
+function formatClockTime2(epochMs) {
   return new Date(epochMs).toTimeString().slice(0, 8);
 }
 function formatEndpoint(endpoint) {
@@ -6258,6 +7065,562 @@ function formatEndpoint(endpoint) {
     return "/api/status";
   }
   return "/api/kernels";
+}
+
+// src/metricsMonitor.ts
+var DEFAULT_IDLE_KERNEL_PROBE_TIMEOUT_MS = 4e3;
+var DEFAULT_HELPER_EXEC_TIMEOUT_MS = 12e3;
+var DEFAULT_HELPER_PAUSE_GRACE_MS = 45e3;
+var DEFAULT_MANUAL_HELPER_GRACE_MS = 3e4;
+var CPU_SAMPLE_STALE_MS = 9e4;
+var NotebookMetricsManager = class {
+  constructor(options) {
+    this.options = options;
+  }
+  sidebarVisible = false;
+  windowFocused = true;
+  disposed = false;
+  generation = 0;
+  currentUrl = "";
+  client;
+  helperKernelId;
+  helperChannel;
+  helperIdleTimer;
+  pollTimer;
+  scheduledIntervalMs;
+  inFlight;
+  activeAbort;
+  lastCpuSample;
+  lastCpuSampleAt = 0;
+  snapshot;
+  status = "disconnected";
+  refreshing = false;
+  lastError;
+  getState() {
+    return {
+      connected: this.options.state.connected,
+      status: this.options.state.connected ? this.status : "disconnected",
+      refreshing: this.refreshing,
+      snapshot: this.snapshot,
+      lastError: this.lastError
+    };
+  }
+  setSidebarVisible(visible) {
+    const next = Boolean(visible);
+    if (this.sidebarVisible === next) {
+      return;
+    }
+    this.sidebarVisible = next;
+    this.sync();
+  }
+  setWindowFocused(focused) {
+    const next = Boolean(focused);
+    if (this.windowFocused === next) {
+      return;
+    }
+    this.windowFocused = next;
+    this.sync();
+  }
+  /**
+   * Reset cached state & immediately tear down any owned helper kernel
+   * (called when the saved Jupyter URL changes or is cleared).
+   */
+  resetForUrlChange() {
+    this.generation += 1;
+    this.clearPollTimer();
+    this.clearHelperIdleTimer();
+    this.abortInFlight();
+    const teardown = this.teardownHelper();
+    this.currentUrl = "";
+    this.client = void 0;
+    this.snapshot = void 0;
+    this.lastCpuSample = void 0;
+    this.lastCpuSampleAt = 0;
+    this.lastError = void 0;
+    this.refreshing = false;
+    this.status = this.options.state.connected ? "idle" : "disconnected";
+    this.notifyChange();
+  }
+  /**
+   * Reconcile polling timers, helper kernel cleanup, and initial/missing-field
+   * refreshes with current connection, visibility, focus, and display settings.
+   */
+  sync() {
+    if (this.disposed) {
+      return;
+    }
+    const connected = this.options.state.connected;
+    if (!connected) {
+      this.generation += 1;
+      this.clearPollTimer();
+      this.clearHelperIdleTimer();
+      this.abortInFlight();
+      void this.teardownHelper();
+      this.snapshot = void 0;
+      this.lastCpuSample = void 0;
+      this.lastCpuSampleAt = 0;
+      this.lastError = void 0;
+      this.refreshing = false;
+      this.status = "disconnected";
+      this.notifyChange();
+      return;
+    }
+    const config = this.options.getConfig();
+    const hasSidebar = hasAnyMetricSelected(config.sidebar);
+    const hasStatusBar = hasAnyMetricSelected(config.statusBar);
+    const hasAnyVisibleSurface = this.sidebarVisible && hasSidebar || hasStatusBar;
+    if (!hasSidebar && !hasStatusBar) {
+      this.clearPollTimer();
+      this.clearHelperIdleTimer();
+      void this.teardownHelper();
+      this.status = this.snapshot ? "ready" : "idle";
+      this.notifyChange();
+      return;
+    }
+    if (!needsKernelSampling(config.sidebar, config.statusBar) && this.helperKernelId) {
+      this.clearHelperIdleTimer();
+      void this.teardownHelper();
+    }
+    if (this.status === "disconnected") {
+      this.status = this.snapshot ? "ready" : "idle";
+    }
+    const intervalSeconds = normalizeRefreshIntervalSeconds(config.refreshIntervalSeconds);
+    const autoPoll = intervalSeconds > 0 && this.windowFocused && hasAnyVisibleSurface;
+    const needsImmediateFetch = hasAnyVisibleSurface && this.windowFocused && (!this.snapshot || isSnapshotMissingSelectedMetrics(this.snapshot, config));
+    if (autoPoll) {
+      this.clearHelperIdleTimer();
+      if (needsImmediateFetch && !this.inFlight) {
+        void this.refreshNow();
+      } else {
+        const intervalMs = intervalSeconds * 1e3;
+        if (!this.pollTimer || this.scheduledIntervalMs !== intervalMs) {
+          this.scheduleNextPoll(intervalMs);
+        }
+        this.notifyChange();
+      }
+      return;
+    }
+    this.clearPollTimer();
+    if (needsImmediateFetch && !this.inFlight) {
+      void this.refreshNow();
+    } else {
+      if (this.helperKernelId && !this.helperIdleTimer) {
+        const graceMs = intervalSeconds === 0 ? this.options.manualHelperGraceMs ?? DEFAULT_MANUAL_HELPER_GRACE_MS : this.options.helperPauseGraceMs ?? DEFAULT_HELPER_PAUSE_GRACE_MS;
+        this.scheduleHelperIdleCleanup(graceMs);
+      }
+      this.notifyChange();
+    }
+  }
+  /**
+   * Immediately collect a fresh metrics snapshot. Coalesces concurrent calls.
+   */
+  async refreshNow() {
+    if (this.disposed || !this.options.state.connected) {
+      return false;
+    }
+    if (this.inFlight) {
+      return this.inFlight;
+    }
+    const config = this.options.getConfig();
+    if (!hasAnyMetricSelected(config.sidebar) && !hasAnyMetricSelected(config.statusBar)) {
+      return false;
+    }
+    const ticket = this.generation;
+    const controller = new AbortController();
+    this.activeAbort = controller;
+    this.clearPollTimer();
+    this.clearHelperIdleTimer();
+    const task = this.runOnce(ticket, controller.signal, config).finally(() => {
+      if (this.inFlight === task) {
+        this.inFlight = void 0;
+      }
+      if (this.activeAbort === controller) {
+        this.activeAbort = void 0;
+      }
+      if (!this.disposed && ticket === this.generation) {
+        this.refreshing = false;
+        this.rescheduleAfterRefresh();
+        this.notifyChange();
+      }
+    });
+    this.inFlight = task;
+    return task;
+  }
+  async dispose() {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.generation += 1;
+    this.clearPollTimer();
+    this.clearHelperIdleTimer();
+    this.abortInFlight();
+    await this.teardownHelper();
+  }
+  async runOnce(ticket, signal, config) {
+    this.refreshing = true;
+    if (!this.snapshot) {
+      this.status = "loading";
+    }
+    this.notifyChange();
+    try {
+      const url = (await this.options.loadUrl())?.trim();
+      if (!url || !this.options.state.connected || this.disposed || ticket !== this.generation) {
+        return false;
+      }
+      if (url !== this.currentUrl) {
+        await this.teardownHelper();
+        if (this.disposed || ticket !== this.generation) {
+          return false;
+        }
+        this.currentUrl = url;
+        this.client = this.options.clientFactory(url);
+        this.lastCpuSample = void 0;
+        this.lastCpuSampleAt = 0;
+        this.snapshot = void 0;
+      }
+      const client = this.client ?? (this.client = this.options.clientFactory(url));
+      const probeDeadlineMs = Math.max(2e3, this.options.getProbeTimeoutMs());
+      const kernelRequired = needsKernelSampling(config.sidebar, config.statusBar);
+      if (!kernelRequired) {
+        if (this.helperKernelId) {
+          await this.teardownHelper();
+        }
+        const statusInfo2 = await client.getServerStatus(probeDeadlineMs, signal);
+        if (this.disposed || ticket !== this.generation) {
+          return false;
+        }
+        const collectedAt2 = this.now();
+        this.snapshot = buildSnapshot({
+          collectedAt: collectedAt2,
+          clockOffsetMs: client.getClockOffsetMs(),
+          statusInfo: statusInfo2,
+          source: "status-only"
+        });
+        this.status = "ready";
+        this.lastError = void 0;
+        return true;
+      }
+      const [statusOutcome, kernelOutcome] = await Promise.allSettled([
+        client.getServerStatus(probeDeadlineMs, signal),
+        this.collectKernelMetrics(client, config, signal, ticket)
+      ]);
+      if (this.disposed || ticket !== this.generation) {
+        return false;
+      }
+      if (statusOutcome.status === "rejected" && isSessionError(statusOutcome.reason)) {
+        throw statusOutcome.reason;
+      }
+      if (kernelOutcome.status === "rejected" && isSessionError(kernelOutcome.reason)) {
+        throw kernelOutcome.reason;
+      }
+      if (kernelOutcome.status === "rejected") {
+        throw kernelOutcome.reason;
+      }
+      const statusInfo = statusOutcome.status === "fulfilled" ? statusOutcome.value : {
+        started: this.snapshot?.startedAt,
+        kernels: this.snapshot?.kernelsCount
+      };
+      const { parsed, source } = kernelOutcome.value;
+      const collectedAt = this.now();
+      if (parsed.rawCpu) {
+        this.lastCpuSample = parsed.rawCpu;
+        this.lastCpuSampleAt = collectedAt;
+      }
+      this.snapshot = buildSnapshot({
+        collectedAt,
+        clockOffsetMs: client.getClockOffsetMs(),
+        statusInfo,
+        parsed,
+        source
+      });
+      this.status = "ready";
+      this.lastError = void 0;
+      return true;
+    } catch (error) {
+      if (this.disposed || ticket !== this.generation) {
+        return false;
+      }
+      if (error instanceof KaggleError && error.kind === "cancelled") {
+        return false;
+      }
+      const message = shortError(error);
+      this.lastError = message;
+      this.status = this.snapshot ? "ready" : "error";
+      this.options.log(`[\u72B6\u6001\u76D1\u63A7] \u91C7\u96C6 Notebook \u72B6\u6001\u5931\u8D25: ${message}`);
+      if (isSessionError(error)) {
+        await this.teardownHelper();
+        this.snapshot = void 0;
+        this.lastCpuSample = void 0;
+        this.lastCpuSampleAt = 0;
+        this.status = "disconnected";
+        this.options.state.markDisconnected();
+      }
+      return false;
+    }
+  }
+  async collectKernelMetrics(client, config, signal, ticket) {
+    const needs = combineMetricNeeds(config.sidebar, config.statusBar);
+    const now = this.now();
+    const hasFreshCpuSample = this.lastCpuSample !== void 0 && now - this.lastCpuSampleAt <= CPU_SAMPLE_STALE_MS;
+    const code = buildKernelMetricsCode({
+      ...needs,
+      includeCpuSampleWindow: needs.includeCpu && !hasFreshCpuSample
+    });
+    const previousCpu = hasFreshCpuSample ? this.lastCpuSample : void 0;
+    const helperTimeoutMs = this.options.helperExecTimeoutMs ?? DEFAULT_HELPER_EXEC_TIMEOUT_MS;
+    if (this.helperKernelId && this.helperChannel?.isOpen) {
+      try {
+        const result = await this.helperChannel.execute(code, {
+          timeoutMs: helperTimeoutMs,
+          signal
+        });
+        return {
+          parsed: parseKernelMetricsResult(result, previousCpu),
+          source: "helper-kernel"
+        };
+      } catch (error) {
+        if (isSessionError(error) || error instanceof KaggleError && error.kind === "cancelled") {
+          throw error;
+        }
+        await this.teardownHelper();
+        if (this.disposed || ticket !== this.generation) {
+          throw new KaggleError("cancelled", "\u64CD\u4F5C\u5DF2\u53D6\u6D88");
+        }
+      }
+    }
+    const intervalSeconds = normalizeRefreshIntervalSeconds(config.refreshIntervalSeconds);
+    if (intervalSeconds === 0) {
+      const idleResult = await this.tryIdleKernelProbe(client, code, previousCpu, signal);
+      if (idleResult) {
+        return { parsed: idleResult, source: "idle-kernel" };
+      }
+    }
+    try {
+      const channel = await this.ensureHelperChannel(client, signal, ticket);
+      const result = await channel.execute(code, {
+        timeoutMs: helperTimeoutMs,
+        signal
+      });
+      return {
+        parsed: parseKernelMetricsResult(result, previousCpu),
+        source: "helper-kernel"
+      };
+    } catch (error) {
+      if (isSessionError(error) || error instanceof KaggleError && error.kind === "cancelled") {
+        throw error;
+      }
+      await this.teardownHelper();
+      if (intervalSeconds > 0 && !this.disposed && ticket === this.generation) {
+        const idleResult = await this.tryIdleKernelProbe(client, code, previousCpu, signal);
+        if (idleResult) {
+          return { parsed: idleResult, source: "idle-kernel" };
+        }
+      }
+      throw error;
+    }
+  }
+  async tryIdleKernelProbe(client, code, previousCpu, signal) {
+    let kernels;
+    try {
+      kernels = await client.listKernels(signal);
+    } catch (error) {
+      if (isSessionError(error) || error instanceof KaggleError && error.kind === "cancelled") {
+        throw error;
+      }
+      return void 0;
+    }
+    const idleKernel = kernels.find(
+      (item) => item.executionState === "idle" && item.id !== this.helperKernelId && (!item.name || /python/i.test(item.name))
+    ) ?? kernels.find(
+      (item) => item.executionState === "idle" && item.id !== this.helperKernelId
+    );
+    if (!idleKernel) {
+      return void 0;
+    }
+    const timeoutMs = this.options.idleKernelProbeTimeoutMs ?? DEFAULT_IDLE_KERNEL_PROBE_TIMEOUT_MS;
+    try {
+      const execResult = await client.executeInKernel(idleKernel.id, code, {
+        timeoutMs,
+        signal,
+        waitForReady: false
+      });
+      return parseKernelMetricsResult(execResult, previousCpu);
+    } catch (error) {
+      if (isSessionError(error) || error instanceof KaggleError && error.kind === "cancelled") {
+        throw error;
+      }
+      return void 0;
+    }
+  }
+  async ensureHelperChannel(client, signal, ticket) {
+    if (this.helperKernelId && this.helperChannel?.isOpen) {
+      return this.helperChannel;
+    }
+    const helperTimeoutMs = this.options.helperExecTimeoutMs ?? DEFAULT_HELPER_EXEC_TIMEOUT_MS;
+    let kernelId = this.helperKernelId;
+    let createdNew = false;
+    if (!kernelId) {
+      kernelId = await client.createPythonKernel(signal);
+      if (this.disposed || ticket !== this.generation) {
+        await client.deleteKernel(kernelId);
+        throw new KaggleError("cancelled", "\u64CD\u4F5C\u5DF2\u53D6\u6D88");
+      }
+      this.helperKernelId = kernelId;
+      createdNew = true;
+    }
+    try {
+      const channel = await client.openKernelChannel(kernelId, {
+        timeoutMs: helperTimeoutMs,
+        signal,
+        waitForReady: createdNew
+      });
+      if (this.disposed || ticket !== this.generation) {
+        channel.close();
+        await this.teardownHelper();
+        throw new KaggleError("cancelled", "\u64CD\u4F5C\u5DF2\u53D6\u6D88");
+      }
+      this.helperChannel = channel;
+      return channel;
+    } catch (error) {
+      if (createdNew) {
+        await this.teardownHelper();
+      } else {
+        this.helperChannel?.close();
+        this.helperChannel = void 0;
+      }
+      throw error;
+    }
+  }
+  rescheduleAfterRefresh() {
+    if (this.disposed || !this.options.state.connected) {
+      this.clearPollTimer();
+      return;
+    }
+    const config = this.options.getConfig();
+    const hasSidebar = hasAnyMetricSelected(config.sidebar);
+    const hasStatusBar = hasAnyMetricSelected(config.statusBar);
+    const hasAnyVisibleSurface = this.sidebarVisible && hasSidebar || hasStatusBar;
+    const intervalSeconds = normalizeRefreshIntervalSeconds(config.refreshIntervalSeconds);
+    if (intervalSeconds > 0 && this.windowFocused && hasAnyVisibleSurface) {
+      this.clearHelperIdleTimer();
+      this.scheduleNextPoll(intervalSeconds * 1e3);
+      return;
+    }
+    this.clearPollTimer();
+    if (this.helperKernelId) {
+      const graceMs = intervalSeconds === 0 ? this.options.manualHelperGraceMs ?? DEFAULT_MANUAL_HELPER_GRACE_MS : this.options.helperPauseGraceMs ?? DEFAULT_HELPER_PAUSE_GRACE_MS;
+      this.scheduleHelperIdleCleanup(graceMs);
+    }
+  }
+  scheduleNextPoll(intervalMs) {
+    this.clearPollTimer();
+    if (this.disposed || !this.options.state.connected) {
+      return;
+    }
+    this.scheduledIntervalMs = intervalMs;
+    const setter = this.options.setTimer ?? setTimeout;
+    this.pollTimer = setter(() => {
+      this.pollTimer = void 0;
+      this.scheduledIntervalMs = void 0;
+      void this.refreshNow();
+    }, intervalMs);
+  }
+  clearPollTimer() {
+    if (this.pollTimer) {
+      const clearer = this.options.clearTimer ?? clearTimeout;
+      clearer(this.pollTimer);
+      this.pollTimer = void 0;
+    }
+    this.scheduledIntervalMs = void 0;
+  }
+  scheduleHelperIdleCleanup(delayMs) {
+    this.clearHelperIdleTimer();
+    if (!this.helperKernelId) {
+      return;
+    }
+    const setter = this.options.setTimer ?? setTimeout;
+    this.helperIdleTimer = setter(() => {
+      this.helperIdleTimer = void 0;
+      void this.teardownHelper();
+    }, delayMs);
+  }
+  clearHelperIdleTimer() {
+    if (this.helperIdleTimer) {
+      const clearer = this.options.clearTimer ?? clearTimeout;
+      clearer(this.helperIdleTimer);
+      this.helperIdleTimer = void 0;
+    }
+  }
+  abortInFlight() {
+    if (this.activeAbort) {
+      this.activeAbort.abort();
+      this.activeAbort = void 0;
+    }
+  }
+  async teardownHelper() {
+    this.clearHelperIdleTimer();
+    const channel = this.helperChannel;
+    const kernelId = this.helperKernelId;
+    const client = this.client;
+    this.helperChannel = void 0;
+    this.helperKernelId = void 0;
+    if (channel) {
+      try {
+        channel.close();
+      } catch {
+      }
+    }
+    if (kernelId && client) {
+      await client.deleteKernel(kernelId);
+    }
+  }
+  notifyChange() {
+    this.options.onDidChange?.(this.getState());
+  }
+  now() {
+    return (this.options.now ?? Date.now)();
+  }
+};
+function buildSnapshot(input) {
+  const startedAt = input.statusInfo.started;
+  let sessionDurationMs;
+  if (startedAt) {
+    const startedMs = Date.parse(startedAt);
+    if (Number.isFinite(startedMs)) {
+      const serverNowMs = input.collectedAt + input.clockOffsetMs;
+      sessionDurationMs = Math.max(0, serverNowMs - startedMs);
+    }
+  }
+  return {
+    collectedAt: input.collectedAt,
+    startedAt,
+    sessionDurationMs,
+    kernelsCount: input.statusInfo.kernels,
+    cpu: input.parsed?.cpu,
+    ram: input.parsed?.ram,
+    disk: input.parsed?.disk,
+    gpus: input.parsed?.gpus ?? [],
+    tpuDetected: input.parsed?.tpuDetected,
+    source: input.source,
+    rawCpu: input.parsed?.rawCpu
+  };
+}
+function isSnapshotMissingSelectedMetrics(snapshot, config) {
+  const needs = combineMetricNeeds(config.sidebar, config.statusBar);
+  if (needs.includeCpu && !snapshot.cpu) {
+    return true;
+  }
+  if (needs.includeRam && !snapshot.ram) {
+    return true;
+  }
+  if (needs.includeDisk && !snapshot.disk) {
+    return true;
+  }
+  if (needs.includeGpu && snapshot.source === "status-only") {
+    return true;
+  }
+  return false;
 }
 
 // src/probe.ts
@@ -9060,7 +10423,7 @@ function languageIdForRemotePath(remotePath) {
 // src/webview.ts
 var vscode7 = __toESM(require("vscode"));
 var ConnectionViewProvider = class {
-  constructor(context, extensionUri, clientFactory, onChanged, onUrlChange, log2, connectionState, probes, onWorkingDirSync, embeddedWorkspace, showOutput) {
+  constructor(context, extensionUri, clientFactory, onChanged, onUrlChange, log2, connectionState, probes, onWorkingDirSync, embeddedWorkspace, showOutput, metricsHooks) {
     this.context = context;
     this.extensionUri = extensionUri;
     this.clientFactory = clientFactory;
@@ -9072,6 +10435,7 @@ var ConnectionViewProvider = class {
     this.onWorkingDirSync = onWorkingDirSync;
     this.embeddedWorkspace = embeddedWorkspace;
     this.showOutput = showOutput;
+    this.metricsHooks = metricsHooks;
   }
   static viewType = "kaggleConnector.connection";
   view;
@@ -9086,6 +10450,7 @@ var ConnectionViewProvider = class {
       void this.dispatchMessage(message);
     });
     view.onDidChangeVisibility(() => {
+      this.metricsHooks?.onVisibilityChange(view.visible);
       if (view.visible) {
         this.embeddedWorkspace?.onBecameVisible();
       }
@@ -9094,9 +10459,11 @@ var ConnectionViewProvider = class {
       if (this.view === view) {
         this.view = void 0;
       }
+      this.metricsHooks?.onVisibilityChange(false);
       this.embeddedWorkspace?.detach(view.webview);
     });
     view.webview.html = this.html(view.webview);
+    this.metricsHooks?.onVisibilityChange(view.visible);
     void this.refresh();
   }
   async refresh() {
@@ -9113,6 +10480,13 @@ var ConnectionViewProvider = class {
       return false;
     }
     await this.post({ type: "triggerSave" });
+    return true;
+  }
+  async toggleSettingsDrawer(forceOpen) {
+    if (!this.view) {
+      return false;
+    }
+    await this.post({ type: "toggleSettingsDrawer", open: forceOpen });
     return true;
   }
   async syncWorkspaceLocation(workspaceLocation) {
@@ -9143,6 +10517,24 @@ var ConnectionViewProvider = class {
       keepAliveIntervalMinutes
     });
   }
+  async syncMetricsState(metrics) {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: "metricsState",
+      metrics
+    });
+  }
+  async syncMetricsConfig(config) {
+    if (!this.view) {
+      return;
+    }
+    await this.post({
+      type: "metricsConfig",
+      config
+    });
+  }
   async state() {
     const url = await this.context.secrets.get(SECRET_KEY) ?? "";
     return {
@@ -9166,6 +10558,32 @@ var ConnectionViewProvider = class {
     try {
       if (message.type === "ready") {
         await this.refresh();
+        await this.syncMetricsConfig(getStatusMonitorConfig());
+        if (this.metricsHooks) {
+          await this.syncMetricsState(this.metricsHooks.getState());
+        }
+        return;
+      }
+      if (message.type === "refreshMetrics") {
+        this.metricsHooks?.onRefresh();
+        return;
+      }
+      if (message.type === "setMetricsRefreshInterval") {
+        if (typeof message.refreshIntervalSeconds === "number") {
+          await setStatusMonitorRefreshIntervalSeconds(message.refreshIntervalSeconds);
+        }
+        return;
+      }
+      if (message.type === "setMetricsVisibility") {
+        const region = message.region === "sidebar" || message.region === "statusBar" ? message.region : void 0;
+        const metric = isMetricKey(message.metric) ? message.metric : void 0;
+        if (region && metric && typeof message.visible === "boolean") {
+          await setStatusMonitorMetricVisible(region, metric, message.visible);
+        }
+        return;
+      }
+      if (message.type === "openMetricsSettings") {
+        this.metricsHooks?.onOpenSettings();
         return;
       }
       if (message.type === "setWorkspaceLocation") {
@@ -9418,6 +10836,21 @@ var ConnectionViewProvider = class {
     <section id="settingsPane" class="settings-pane" aria-label="\u8FDE\u63A5\u8BBE\u7F6E">
       <div class="settings-scroll">
         <div id="settingsBody" class="settings-body">
+          <section id="metricsCard" class="metrics-card" aria-label="Notebook \u8FD0\u884C\u72B6\u6001">
+            <div class="metrics-header">
+              <div class="metrics-header-left">
+                <span id="metricsDot" class="metrics-dot" aria-hidden="true"></span>
+                <span class="metrics-title">\u8FD0\u884C\u72B6\u6001</span>
+              </div>
+              <div class="metrics-actions">
+                <button id="metricsRefresh" class="metrics-icon-btn" type="button" title="\u7ACB\u5373\u5237\u65B0\u8FD0\u884C\u72B6\u6001" aria-label="\u7ACB\u5373\u5237\u65B0\u8FD0\u884C\u72B6\u6001">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M4.681 3H2V2h3.5l.5.5V6H5V4a5 5 0 1 0 4.53-.761l.302-.954A6 6 0 1 1 4.681 3z"/></svg>
+                </button>
+              </div>
+            </div>
+            <div id="metricsBody" class="metrics-body"></div>
+          </section>
+
           <div class="label-row">
             <label for="url">Jupyter URL</label>
             <button class="info-button" type="button" data-help="url" aria-label="Jupyter URL \u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
@@ -9427,7 +10860,7 @@ var ConnectionViewProvider = class {
           <div class="row url-row">
             <input id="url" type="text" autocomplete="off" spellcheck="false"
               placeholder="https://kkb-production.jupyter-proxy.kaggle.net/k/.../proxy">
-            <button id="save" class="secondary" type="button">\u8FDE\u63A5\u5E76\u4FDD\u5B58</button>
+            <button id="save" class="secondary" type="button">\u8FDE\u63A5</button>
           </div>
 
           <div class="label-row">
@@ -9438,51 +10871,6 @@ var ConnectionViewProvider = class {
           </div>
           <input id="remoteDir" type="text" autocomplete="off" spellcheck="false"
             placeholder="\u4F8B\u5982 news_recommender">
-
-          <div class="field-grid">
-            <div class="field-col">
-              <div class="label-row">
-                <label for="pathMode">\u8DEF\u5F84\u7B56\u7565</label>
-                <button class="info-button" type="button" data-help="pathMode" aria-label="\u8DEF\u5F84\u7B56\u7565\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-                </button>
-              </div>
-              <select id="pathMode">
-                <option value="workspaceRelative">\u4FDD\u7559\u76F8\u5BF9\u8DEF\u5F84</option>
-                <option value="basename">\u4EC5\u6587\u4EF6\u540D</option>
-              </select>
-            </div>
-
-            <div class="field-col">
-              <div class="label-row">
-                <label for="workspaceLocation">\u5DE5\u4F5C\u533A\u4F4D\u7F6E</label>
-                <button class="info-button" type="button" data-help="workspaceLocation" aria-label="\u5DE5\u4F5C\u533A\u663E\u793A\u4F4D\u7F6E\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-                </button>
-              </div>
-              <select id="workspaceLocation">
-                <option value="explorer">\u8D44\u6E90\u7BA1\u7406\u5668</option>
-                <option value="sidebar">\u63D2\u4EF6\u9875</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="label-row">
-            <label for="keepAlive">\u81EA\u52A8\u4FDD\u6D3B</label>
-            <button class="info-button" type="button" data-help="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-            </button>
-          </div>
-          <div class="row keepalive-row">
-            <select id="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u5F00\u5173">
-              <option value="true">\u5F00\u542F</option>
-              <option value="false">\u5173\u95ED</option>
-            </select>
-            <div class="interval-field">
-              <input id="keepAliveInterval" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="\u4FDD\u6D3B\u95F4\u9694\uFF08\u5206\u949F\uFF09">
-              <span class="interval-unit">\u5206\u949F</span>
-            </div>
-          </div>
         </div>
         <div id="settingsScrollbar" class="custom-scrollbar" aria-hidden="true">
           <div id="settingsScrollbarThumb" class="custom-scrollbar-thumb"></div>
@@ -9521,6 +10909,99 @@ var ConnectionViewProvider = class {
     </section>
   </div>
 
+  <div id="settingsDrawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
+  <aside id="settingsDrawer" class="settings-drawer" role="dialog" aria-modal="true" aria-label="\u63D2\u4EF6\u8BBE\u7F6E" aria-hidden="true">
+    <div class="drawer-header">
+      <span class="drawer-title">\u8BBE\u7F6E</span>
+      <button id="drawerClose" class="drawer-close-btn" type="button" title="\u5173\u95ED\u8BBE\u7F6E" aria-label="\u5173\u95ED\u8BBE\u7F6E">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 8.707l3.646 3.647.708-.707L8.707 8l3.647-3.646-.707-.708L8 7.293 4.354 3.646l-.707.708L7.293 8l-3.646 3.646.707.708L8 8.707z"/></svg>
+      </button>
+    </div>
+    <div id="drawerBody" class="drawer-body">
+      <div class="field-grid">
+        <div class="field-col">
+          <div class="label-row">
+            <label for="pathMode">\u8DEF\u5F84\u7B56\u7565</label>
+            <button class="info-button" type="button" data-help="pathMode" aria-label="\u8DEF\u5F84\u7B56\u7565\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+            </button>
+          </div>
+          <select id="pathMode">
+            <option value="workspaceRelative">\u4FDD\u7559\u76F8\u5BF9\u8DEF\u5F84</option>
+            <option value="basename">\u4EC5\u6587\u4EF6\u540D</option>
+          </select>
+        </div>
+
+        <div class="field-col">
+          <div class="label-row">
+            <label for="workspaceLocation">\u5DE5\u4F5C\u533A\u4F4D\u7F6E</label>
+            <button class="info-button" type="button" data-help="workspaceLocation" aria-label="\u5DE5\u4F5C\u533A\u663E\u793A\u4F4D\u7F6E\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+            </button>
+          </div>
+          <select id="workspaceLocation">
+            <option value="explorer">\u8D44\u6E90\u7BA1\u7406\u5668</option>
+            <option value="sidebar">\u63D2\u4EF6\u9875</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="label-row">
+        <label for="keepAlive">\u81EA\u52A8\u4FDD\u6D3B</label>
+        <button class="info-button" type="button" data-help="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+        </button>
+      </div>
+      <div class="row keepalive-row">
+        <select id="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u5F00\u5173">
+          <option value="true">\u5F00\u542F</option>
+          <option value="false">\u5173\u95ED</option>
+        </select>
+        <div class="interval-field">
+          <input id="keepAliveInterval" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="\u4FDD\u6D3B\u95F4\u9694\uFF08\u5206\u949F\uFF09">
+          <span class="interval-unit">\u5206\u949F</span>
+        </div>
+      </div>
+
+      <div class="label-row">
+        <label for="metricsInterval">\u72B6\u6001\u76D1\u63A7</label>
+        <button class="info-button" type="button" data-help="statusMonitor" aria-label="\u72B6\u6001\u76D1\u63A7\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+        </button>
+      </div>
+      <select id="metricsInterval" aria-label="\u72B6\u6001\u5237\u65B0\u9891\u7387">
+        <option value="0">\u624B\u52A8\u5237\u65B0\uFF08\u4E0D\u81EA\u52A8\u8F6E\u8BE2\uFF09</option>
+        <option value="5">\u6BCF 5 \u79D2\u5237\u65B0</option>
+        <option value="10">\u6BCF 10 \u79D2\u5237\u65B0</option>
+        <option value="15">\u6BCF 15 \u79D2\u5237\u65B0</option>
+        <option value="30">\u6BCF 30 \u79D2\u5237\u65B0</option>
+        <option value="60">\u6BCF 60 \u79D2\u5237\u65B0</option>
+      </select>
+
+      <div class="metrics-setting-group">
+        <div class="metrics-setting-sublabel">\u4FA7\u680F\u663E\u793A</div>
+        <div class="metrics-check-group" role="group" aria-label="\u4FA7\u680F\u8FD0\u884C\u72B6\u6001\u663E\u793A\u9879">
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="cpu"><span>CPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="ram"><span>RAM</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="gpu"><span>GPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="disk"><span>\u78C1\u76D8</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="sessionDuration"><span>\u65F6\u957F</span></label>
+        </div>
+      </div>
+
+      <div class="metrics-setting-group">
+        <div class="metrics-setting-sublabel">\u72B6\u6001\u680F\u663E\u793A</div>
+        <div class="metrics-check-group" role="group" aria-label="\u53F3\u4E0B\u89D2\u72B6\u6001\u680F\u663E\u793A\u9879">
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="cpu"><span>CPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="ram"><span>RAM</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="gpu"><span>GPU</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="disk"><span>\u78C1\u76D8</span></label>
+          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="sessionDuration"><span>\u65F6\u957F</span></label>
+        </div>
+      </div>
+    </div>
+  </aside>
+
   <div id="helpPopover" class="help-popover hidden" role="tooltip"></div>
   <div id="contextMenu" class="context-menu hidden" role="menu" aria-label="\u8FDC\u7AEF\u6587\u4EF6\u64CD\u4F5C" tabindex="-1"></div>
   <div id="renameError" class="rename-error hidden" role="alert"></div>
@@ -9531,6 +11012,9 @@ var ConnectionViewProvider = class {
 </html>`;
   }
 };
+function isMetricKey(value) {
+  return value === "cpu" || value === "ram" || value === "gpu" || value === "disk" || value === "sessionDuration";
+}
 
 // src/workingDirSync.ts
 var WorkingDirSyncManager = class {
@@ -10664,11 +12148,14 @@ function resolveActionItems(message) {
 // src/extension.ts
 var output;
 var statusBar;
+var metricsStatusBar;
 var remoteFileSystem;
+var metricsMonitor;
 function activate(context) {
   output = vscode10.window.createOutputChannel("Kaggle Connector");
   statusBar = vscode10.window.createStatusBarItem(vscode10.StatusBarAlignment.Right, 100);
-  context.subscriptions.push(output, statusBar);
+  metricsStatusBar = vscode10.window.createStatusBarItem(vscode10.StatusBarAlignment.Right, 99);
+  context.subscriptions.push(output, statusBar, metricsStatusBar);
   const connectionState = new ConnectionState();
   const probes = new ProbeCoordinator({
     clientFactory: createClient,
@@ -10703,8 +12190,33 @@ function activate(context) {
   });
   context.subscriptions.push(workingDirSync);
   let workspaceView;
+  let provider;
+  const metrics = new NotebookMetricsManager({
+    clientFactory: createClient,
+    loadUrl: async () => await context.secrets.get(SECRET_KEY) ?? "",
+    getConfig: getStatusMonitorConfig,
+    getProbeTimeoutMs,
+    state: connectionState,
+    log,
+    onDidChange: (metricsState) => {
+      updateMetricsStatusBar(metricsState);
+      void provider?.syncMetricsState(metricsState);
+    }
+  });
+  metrics.setWindowFocused(vscode10.window.state.focused);
+  metricsMonitor = metrics;
+  context.subscriptions.push({
+    dispose: () => {
+      void metrics.dispose();
+    }
+  });
+  let lastAppliedUrl = "";
   const applyUrlToJupyter = (url, explicit) => {
     jupyterServers.setUrl(url);
+    if (url !== lastAppliedUrl) {
+      lastAppliedUrl = url;
+      metrics.resetForUrlChange();
+    }
     if (!url) {
       workingDirSync.reset();
       return;
@@ -10725,7 +12237,7 @@ function activate(context) {
     },
     onRemoteDirUpdated: () => {
       updateStatusBar();
-      void provider.refresh();
+      void provider?.refresh();
       void workingDirSync.sync({ force: true });
     },
     onWorkingDirCreated: () => {
@@ -10758,7 +12270,9 @@ function activate(context) {
       void vscode10.commands.executeCommand("setContext", "kaggleConnector.connected", connected).then(void 0, () => void 0);
       updateStatusBar();
       keepAlive.sync();
-      void provider.syncConnectionState(connected);
+      metrics.sync();
+      updateMetricsStatusBar(metrics.getState());
+      void provider?.syncConnectionState(connected);
       void workspaceView.refreshContents();
       if (connected) {
         void workingDirSync.sync();
@@ -10766,7 +12280,13 @@ function activate(context) {
     })
   );
   void vscode10.commands.executeCommand("setContext", "kaggleConnector.connected", false).then(void 0, () => void 0);
-  const provider = new ConnectionViewProvider(
+  const openStatusSettings = () => {
+    void vscode10.commands.executeCommand(
+      "workbench.action.openSettings",
+      "kaggleConnector.statusMonitor"
+    );
+  };
+  provider = new ConnectionViewProvider(
     context,
     context.extensionUri,
     createClient,
@@ -10782,7 +12302,17 @@ function activate(context) {
       void workingDirSync.sync({ force: options?.force });
     },
     workspaceView.embedded,
-    () => output.show()
+    () => output.show(),
+    {
+      getState: () => metrics.getState(),
+      onVisibilityChange: (visible) => {
+        metrics.setSidebarVisible(visible);
+      },
+      onRefresh: () => {
+        void metrics.refreshNow();
+      },
+      onOpenSettings: openStatusSettings
+    }
   );
   context.subscriptions.push(
     vscode10.window.registerWebviewViewProvider(ConnectionViewProvider.viewType, provider, {
@@ -10797,7 +12327,7 @@ function activate(context) {
     vscode10.commands.registerCommand("kaggleConnector.setServerUrl", setServerUrl),
     vscode10.commands.registerCommand("kaggleConnector.setRemoteDir", setRemoteDirCommand),
     vscode10.commands.registerCommand("kaggleConnector.saveAndConnect", async () => {
-      const handled = await provider.triggerSaveAndConnect();
+      const handled = await provider?.triggerSaveAndConnect();
       if (!handled) {
         await testConnection();
       }
@@ -10805,6 +12335,21 @@ function activate(context) {
     vscode10.commands.registerCommand("kaggleConnector.testConnection", testConnection),
     vscode10.commands.registerCommand("kaggleConnector.clearServerUrl", clearServerUrl),
     vscode10.commands.registerCommand("kaggleConnector.syncKernelWorkingDir", syncKernelWorkingDir),
+    vscode10.commands.registerCommand("kaggleConnector.refreshNotebookStatus", async () => {
+      if (!connectionState.connected) {
+        void vscode10.window.showInformationMessage("\u5C1A\u672A\u8FDE\u63A5\u5230 Kaggle \u4F1A\u8BDD\uFF0C\u8BF7\u5148\u8FDE\u63A5\u540E\u518D\u5237\u65B0\u8FD0\u884C\u72B6\u6001\u3002");
+        return;
+      }
+      await metrics.refreshNow();
+    }),
+    vscode10.commands.registerCommand("kaggleConnector.openStatusSettings", openStatusSettings),
+    vscode10.commands.registerCommand("kaggleConnector.toggleSettingsPanel", async () => {
+      const toggled = await provider?.toggleSettingsDrawer();
+      if (!toggled) {
+        await vscode10.commands.executeCommand("kaggleConnector.connection.focus");
+        await provider?.toggleSettingsDrawer(true);
+      }
+    }),
     vscode10.commands.registerCommand("kaggleConnector.remote.refresh", () => {
       probes.invalidate();
       void workspaceView.refreshContents();
@@ -10824,22 +12369,28 @@ function activate(context) {
       if (event.affectsConfiguration("kaggleConnector.keepAlive") || event.affectsConfiguration("kaggleConnector.keepAliveIntervalMinutes")) {
         keepAlive.sync();
         updateStatusBar();
-        void provider.syncKeepAliveSettings(
+        void provider?.syncKeepAliveSettings(
           getKeepAliveEnabled(),
           getKeepAliveIntervalMinutes()
         );
+      }
+      if (event.affectsConfiguration("kaggleConnector.statusMonitor")) {
+        void provider?.syncMetricsConfig(getStatusMonitorConfig());
+        metrics.sync();
+        updateMetricsStatusBar(metrics.getState());
       }
       if (event.affectsConfiguration("kaggleConnector.remoteDir")) {
         void workspaceView.refreshContents();
       }
       if (event.affectsConfiguration("kaggleConnector.workspaceLocation")) {
-        void provider.syncWorkspaceLocation(getWorkspaceLocation());
+        void provider?.syncWorkspaceLocation(getWorkspaceLocation());
         workspaceView.onLocationChanged();
       }
       if (event.affectsConfiguration("kaggleConnector.remoteDir") || event.affectsConfiguration("kaggleConnector.autoCdRemoteDir")) {
         void workingDirSync.sync({ force: true });
       }
       if (event.affectsConfiguration("kaggleConnector.proxy") || event.affectsConfiguration("kaggleConnector.requestTimeoutMs") || event.affectsConfiguration("kaggleConnector.sessionProbeTimeoutMs")) {
+        metrics.resetForUrlChange();
         probes.invalidate();
         void initializeConnectionState();
       }
@@ -10854,8 +12405,10 @@ function activate(context) {
     })
   );
   updateStatusBar();
+  updateMetricsStatusBar(metrics.getState());
   void initializeConnectionState().then(() => {
     keepAlive.sync();
+    metrics.sync();
   });
   const ensureKernelSource = () => {
     void jupyterServers.ensureRegistered().catch((error) => {
@@ -10937,6 +12490,7 @@ function activate(context) {
       }
     }),
     vscode10.window.onDidChangeWindowState((state) => {
+      metrics.setWindowFocused(state.focused);
       if (!state.focused) {
         void remoteFs.flushAll().catch((error) => {
           log(`\u7A97\u53E3\u5931\u7126\u65F6\u4E0A\u4F20\u5931\u8D25: ${shortError(error)}`);
@@ -10944,6 +12498,20 @@ function activate(context) {
       }
     })
   );
+  function updateMetricsStatusBar(state) {
+    const config = getStatusMonitorConfig();
+    const text = formatStatusBarText(state, config.statusBar);
+    if (!text) {
+      metricsStatusBar.hide();
+      return;
+    }
+    metricsStatusBar.text = text;
+    metricsStatusBar.tooltip = new vscode10.MarkdownString(
+      formatStatusBarTooltipLines(state, config).join("\n")
+    );
+    metricsStatusBar.command = "kaggleConnector.refreshNotebookStatus";
+    metricsStatusBar.show();
+  }
   function updateStatusBar() {
     const remoteDir = getRemoteDir();
     const connected = connectionState.connected;
@@ -10960,6 +12528,7 @@ ${keepAliveText}
   }
   async function initializeConnectionState() {
     const url = await context.secrets.get(SECRET_KEY) ?? "";
+    lastAppliedUrl = url;
     connectionState.syncUrl(url);
     if (!url) {
       return;
@@ -10992,7 +12561,7 @@ ${keepAliveText}
     applyUrlToJupyter(normalized, true);
     log(`\u5DF2\u66F4\u65B0 Jupyter URL: ${displayServerUrl(normalized)}`);
     updateStatusBar();
-    await provider.refresh();
+    await provider?.refresh();
     void workspaceView.refreshContents();
     void probes.probe(normalized);
     vscode10.window.setStatusBarMessage("$(check) Kaggle Jupyter URL \u5DF2\u4FDD\u5B58", 3e3);
@@ -11021,7 +12590,7 @@ ${keepAliveText}
       return;
     }
     updateStatusBar();
-    await provider.refresh();
+    await provider?.refresh();
     void workspaceView.refreshContents();
     vscode10.window.setStatusBarMessage(`$(check) \u5DE5\u4F5C\u76EE\u5F55\u5DF2\u8BBE\u4E3A ${getRemoteDir()}`, 3e3);
   }
@@ -11044,7 +12613,7 @@ ${keepAliveText}
     probes.invalidate();
     applyUrlToJupyter("", true);
     updateStatusBar();
-    await provider.refresh();
+    await provider?.refresh();
     void workspaceView.refreshContents();
     vscode10.window.setStatusBarMessage("$(check) \u5DF2\u6E05\u9664 Jupyter URL", 3e3);
   }
@@ -11547,7 +13116,7 @@ function formatKeepAliveTooltip(status) {
   const minutes = Math.max(1, Math.round(status.intervalMs / 6e4));
   if (!status.connected) {
     if (status.outcome === "expired" && status.lastAttemptAt) {
-      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastAttemptAt)} \u68C0\u6D4B\u5230\u4F1A\u8BDD\u5DF2\u5931\u6548`;
+      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u4E0A\u6B21\u68C0\u67E5 ${formatClockTime3(status.lastAttemptAt)} \u68C0\u6D4B\u5230\u4F1A\u8BDD\u5DF2\u5931\u6548`;
     }
     return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF0C\u8FDE\u63A5\u540E\u81EA\u52A8\u542F\u52A8\uFF09`;
   }
@@ -11556,28 +13125,28 @@ function formatKeepAliveTooltip(status) {
   }
   if (status.outcome === "refreshed" && status.lastPingAt) {
     if (status.endpoint === "kernel-busy") {
-      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastPingAt)}\uFF08\u4E3B\u5185\u6838\u8FD0\u884C\u4E2D\uFF0C\u8DF3\u8FC7\u5FC3\u8DF3\uFF09`;
+      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime3(status.lastPingAt)}\uFF08\u4E3B\u5185\u6838\u8FD0\u884C\u4E2D\uFF0C\u8DF3\u8FC7\u5FC3\u8DF3\uFF09`;
     }
     if (status.endpoint === "kernel") {
-      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime2(status.lastPingAt)}\uFF08\u5DF2\u5237\u65B0\u4E3B\u5185\u6838\u6D3B\u8DC3\u65F6\u95F4\uFF09`;
+      return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime3(status.lastPingAt)}\uFF08\u5DF2\u5237\u65B0\u4E3B\u5185\u6838\u6D3B\u8DC3\u65F6\u95F4\uFF09`;
     }
-    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime2(status.lastPingAt)}\uFF08\u5DF2\u786E\u8BA4\u6D3B\u8DC3\u65F6\u95F4\u5237\u65B0\uFF09`;
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime3(status.lastPingAt)}\uFF08\u5DF2\u786E\u8BA4\u6D3B\u8DC3\u65F6\u95F4\u5237\u65B0\uFF09`;
   }
   if (status.outcome === "alive-unconfirmed" && status.lastPingAt) {
-    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime2(status.lastPingAt)}\uFF08\u8FDE\u63A5\u5B58\u6D3B\uFF09`;
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u6210\u529F ${formatClockTime3(status.lastPingAt)}\uFF08\u8FDE\u63A5\u5B58\u6D3B\uFF09`;
   }
   if (status.outcome === "activity-stale" && status.lastPingAt) {
-    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastPingAt)}\uFF08\u8FDE\u63A5\u5B58\u6D3B\uFF0C\u4F46\u670D\u52A1\u7AEF\u6D3B\u8DC3\u65F6\u95F4\u672A\u5237\u65B0\uFF09`;
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime3(status.lastPingAt)}\uFF08\u8FDE\u63A5\u5B58\u6D3B\uFF0C\u4F46\u670D\u52A1\u7AEF\u6D3B\u8DC3\u65F6\u95F4\u672A\u5237\u65B0\uFF09`;
   }
   if (status.outcome === "network-error" && status.lastAttemptAt) {
-    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime2(status.lastAttemptAt)} \u9047\u7F51\u7EDC\u5F02\u5E38\uFF0C\u5C06\u81EA\u52A8\u91CD\u8BD5`;
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0A\u6B21\u68C0\u67E5 ${formatClockTime3(status.lastAttemptAt)} \u9047\u7F51\u7EDC\u5F02\u5E38\uFF0C\u5C06\u81EA\u52A8\u91CD\u8BD5`;
   }
   if (status.nextPingAt) {
-    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0B\u6B21\u4FDD\u6D3B\u7EA6 ${formatClockTime2(status.nextPingAt)}`;
+    return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09\xB7 \u4E0B\u6B21\u4FDD\u6D3B\u7EA6 ${formatClockTime3(status.nextPingAt)}`;
   }
   return `\u81EA\u52A8\u4FDD\u6D3B\uFF1A\u5DF2\u5F00\u542F\uFF08\u6BCF ${minutes} \u5206\u949F\uFF09`;
 }
-function formatClockTime2(epochMs) {
+function formatClockTime3(epochMs) {
   return new Date(epochMs).toTimeString().slice(0, 8);
 }
 function log(message) {
@@ -11590,7 +13159,17 @@ function logError(error) {
   }
 }
 function deactivate() {
-  return remoteFileSystem?.flushAll().catch(() => void 0);
+  const tasks = [];
+  if (remoteFileSystem) {
+    tasks.push(remoteFileSystem.flushAll().catch(() => void 0));
+  }
+  if (metricsMonitor) {
+    tasks.push(metricsMonitor.dispose().catch(() => void 0));
+  }
+  if (tasks.length === 0) {
+    return void 0;
+  }
+  return Promise.all(tasks).then(() => void 0);
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

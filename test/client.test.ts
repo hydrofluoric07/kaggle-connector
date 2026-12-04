@@ -16,6 +16,7 @@ let server: http.Server;
 let baseUrl: string;
 let calls: RecordedCall[] = [];
 let kernelExecutions: string[] = [];
+let wsUpgradeCount = 0;
 let mockKernels: Array<{ id: string; name: string; execution_state?: string }> = [
   { id: 'k1', name: 'python3' }
 ];
@@ -441,6 +442,7 @@ before(async () => {
   });
 
   server.on('upgrade', (request, socket) => {
+    wsUpgradeCount += 1;
     const key = String(request.headers['sec-websocket-key'] ?? '');
     const accept = createHash('sha1')
       .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
@@ -561,6 +563,7 @@ after(async () => {
 function reset(nextMode: typeof mode = 'ok'): JupyterClient {
   calls = [];
   kernelExecutions = [];
+  wsUpgradeCount = 0;
   contentsTouched = false;
   primaryKernelTouched = false;
   mockKernels = [{ id: 'k1', name: 'python3' }];
@@ -1072,5 +1075,34 @@ test('configureKernelWorkingDir spins up and disposes temporary helper kernel wh
   assert.equal(
     calls.some((c) => c.method === 'POST' && c.path === '/api/kernels'),
     false
+  );
+});
+
+test('getServerStatus extracts started and kernels, and openKernelChannel reuses one WS across executions', async () => {
+  const client = reset();
+  const status = await client.getServerStatus(5000);
+  assert.equal(typeof status.started, 'string');
+  assert.ok(Number.isFinite(Date.parse(status.started ?? '')));
+
+  const kernelId = await client.createPythonKernel();
+  assert.equal(kernelId, 'helper-k1');
+
+  const channel = await client.openKernelChannel(kernelId, { waitForReady: true });
+  assert.equal(channel.isOpen, true);
+
+  const r1 = await channel.execute('print("one")');
+  const r2 = await channel.execute('print("two")');
+  assert.ok(r1.stdout.length > 0);
+  assert.ok(r2.stdout.length > 0);
+  assert.equal(wsUpgradeCount, 1);
+  assert.equal(kernelExecutions.length, 2);
+
+  channel.close();
+  assert.equal(channel.isOpen, false);
+
+  await client.deleteKernel(kernelId);
+  assert.equal(
+    calls.some((c) => c.method === 'DELETE' && c.path === '/api/kernels/helper-k1'),
+    true
   );
 });

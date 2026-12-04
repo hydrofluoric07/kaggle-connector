@@ -19,8 +19,22 @@
   const keepAliveSelect = document.getElementById('keepAlive');
   const keepAliveIntervalInput = document.getElementById('keepAliveInterval');
   const saveButton = document.getElementById('save');
+  const metricsCard = document.getElementById('metricsCard');
+  const metricsDot = document.getElementById('metricsDot');
+  const metricsIntervalSelect = document.getElementById('metricsInterval');
+  const metricsRefreshBtn = document.getElementById('metricsRefresh');
+  const metricsBody = document.getElementById('metricsBody');
+  const settingsDrawer = document.getElementById('settingsDrawer');
+  const settingsDrawerBackdrop = document.getElementById('settingsDrawerBackdrop');
+  const drawerCloseBtn = document.getElementById('drawerClose');
+  const drawerBody = document.getElementById('drawerBody');
+  const metricsCheckboxes = Array.prototype.slice.call(
+    document.querySelectorAll('input[data-metrics-region][data-metrics-key]')
+  );
   const buttons = Array.prototype.slice.call(
-    document.querySelectorAll('.settings-pane button:not(.info-button)')
+    document.querySelectorAll(
+      '.settings-pane button:not(.info-button):not(.metrics-icon-btn):not(.drawer-close-btn)'
+    )
   );
   const settingsScrollArea = document.querySelector('.settings-scroll');
   const settingsScrollEl = document.getElementById('settingsBody');
@@ -456,8 +470,34 @@
       return;
     }
 
+    if (message.type === 'metricsConfig') {
+      if (message.config) {
+        metricsConfig = message.config;
+        applyMetricsConfigControls(metricsConfig);
+        renderMetricsCard();
+      }
+      return;
+    }
+
+    if (message.type === 'metricsState') {
+      if (message.metrics) {
+        metricsState = message.metrics;
+        renderMetricsCard();
+      }
+      return;
+    }
+
     if (message.type === 'triggerSave') {
       send('save');
+      return;
+    }
+
+    if (message.type === 'toggleSettingsDrawer') {
+      if (typeof message.open === 'boolean') {
+        setSettingsDrawerOpen(message.open);
+      } else {
+        setSettingsDrawerOpen(!settingsDrawerOpen);
+      }
       return;
     }
 
@@ -465,6 +505,484 @@
       setBusy(message.busy);
     }
   });
+
+  /* ---- Right slide-out settings drawer ---- */
+
+  let settingsDrawerOpen = false;
+  function setSettingsDrawerOpen(open) {
+    const next = Boolean(open);
+    if (settingsDrawerOpen === next) {
+      return;
+    }
+    settingsDrawerOpen = next;
+    closeHelp();
+    if (settingsDrawer) {
+      settingsDrawer.classList.toggle('is-open', next);
+      settingsDrawer.setAttribute('aria-hidden', next ? 'false' : 'true');
+    }
+    if (settingsDrawerBackdrop) {
+      settingsDrawerBackdrop.classList.toggle('is-open', next);
+      settingsDrawerBackdrop.setAttribute('aria-hidden', next ? 'false' : 'true');
+    }
+    if (next && drawerCloseBtn) {
+      drawerCloseBtn.focus();
+    }
+  }
+
+  if (drawerCloseBtn) {
+    drawerCloseBtn.addEventListener('click', function () {
+      setSettingsDrawerOpen(false);
+    });
+  }
+
+  if (settingsDrawerBackdrop) {
+    settingsDrawerBackdrop.addEventListener('click', function () {
+      setSettingsDrawerOpen(false);
+    });
+  }
+
+  if (drawerBody) {
+    drawerBody.addEventListener('scroll', closeHelp, { passive: true });
+  }
+
+  /* ---- Notebook status metrics card ---- */
+
+  const GIB = 1024 * 1024 * 1024;
+  const MIB = 1024 * 1024;
+  const EMPTY_METRIC_VALUE = '-';
+  let metricsConfig = {
+    refreshIntervalSeconds: 10,
+    sidebar: { cpu: true, ram: true, gpu: true, disk: true, sessionDuration: true },
+    statusBar: { cpu: true, ram: true, gpu: true, disk: false, sessionDuration: false }
+  };
+  let metricsState = {
+    connected: false,
+    status: 'disconnected',
+    refreshing: false
+  };
+
+  function hasAnySidebarMetric(sel) {
+    return Boolean(sel && (sel.cpu || sel.ram || sel.gpu || sel.disk || sel.sessionDuration));
+  }
+
+  function fmtGiB(bytes) {
+    const safe = Math.max(0, Number(bytes) || 0);
+    const gib = safe / GIB;
+    if (gib >= 100) {
+      return Math.round(gib) + ' GiB';
+    }
+    if (gib >= 10) {
+      const r = Number(gib.toFixed(1));
+      return (Number.isInteger(r) ? r.toFixed(0) : r.toFixed(1)) + ' GiB';
+    }
+    if (gib >= 0.1) {
+      return gib.toFixed(1) + ' GiB';
+    }
+    const mib = safe / MIB;
+    if (mib >= 1) {
+      return mib.toFixed(1) + ' MiB';
+    }
+    return Math.round(safe / 1024) + ' KiB';
+  }
+
+  function fmtGiBShort(bytes) {
+    const gib = Math.max(0, Number(bytes) || 0) / GIB;
+    if (gib >= 100) {
+      return String(Math.round(gib));
+    }
+    const fixed = gib.toFixed(1);
+    return fixed.endsWith('.0') && gib >= 10 ? fixed.slice(0, -2) : fixed;
+  }
+
+  function fmtPercent(val) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      return EMPTY_METRIC_VALUE;
+    }
+    return val >= 10 ? Math.round(val) + '%' : val.toFixed(1) + '%';
+  }
+
+  function fmtDuration(ms) {
+    const totalSeconds = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    if (hours > 0) {
+      return hours + 'h ' + String(minutes).padStart(2, '0') + 'm';
+    }
+    if (minutes > 0) {
+      return minutes + 'm';
+    }
+    return '<1m';
+  }
+
+  function fmtClock(epochMs) {
+    const d = new Date(epochMs);
+    return (
+      String(d.getHours()).padStart(2, '0') +
+      ':' +
+      String(d.getMinutes()).padStart(2, '0') +
+      ':' +
+      String(d.getSeconds()).padStart(2, '0')
+    );
+  }
+
+  function fmtCompactBytes(bytes) {
+    const safe = Math.max(0, Number(bytes) || 0);
+    const gib = safe / GIB;
+    if (gib >= 0.1) {
+      return fmtGiBShort(safe) + 'G';
+    }
+    const mib = safe / MIB;
+    if (mib >= 1) {
+      return Math.round(mib) + 'M';
+    }
+    return Math.round(safe / 1024) + 'K';
+  }
+
+  function applyMetricsIntervalControl(seconds) {
+    if (!metricsIntervalSelect) {
+      return;
+    }
+    const value = String(Math.max(0, Math.floor(Number(seconds) || 0)));
+    const existing = Array.prototype.slice
+      .call(metricsIntervalSelect.options)
+      .some(function (opt) {
+        return opt.value === value;
+      });
+    if (!existing) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = value === '0' ? '手动刷新（不自动轮询）' : '每 ' + value + ' 秒刷新';
+      metricsIntervalSelect.appendChild(opt);
+    }
+    metricsIntervalSelect.value = value;
+  }
+
+  function applyMetricsConfigControls(config) {
+    applyMetricsIntervalControl(config.refreshIntervalSeconds);
+    metricsCheckboxes.forEach(function (checkbox) {
+      const region = checkbox.dataset.metricsRegion;
+      const key = checkbox.dataset.metricsKey;
+      if (region && key && config[region]) {
+        checkbox.checked = Boolean(config[region][key]);
+      }
+    });
+  }
+
+  function createMetricRow(label, value, percent, tooltip, muted) {
+    const row = document.createElement('div');
+    row.className = 'metric-row' + (muted ? ' is-muted' : '');
+    if (tooltip) {
+      row.title = tooltip;
+    }
+
+    const head = document.createElement('div');
+    head.className = 'metric-row-head';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'metric-label';
+    labelEl.textContent = label;
+
+    const valueEl = document.createElement('span');
+    valueEl.className = 'metric-value';
+    valueEl.textContent = value;
+
+    head.appendChild(labelEl);
+    head.appendChild(valueEl);
+    row.appendChild(head);
+
+    if (typeof percent === 'number' && Number.isFinite(percent)) {
+      const clamped = Math.min(100, Math.max(0, percent));
+      const track = document.createElement('div');
+      track.className = 'metric-bar-track';
+
+      const fill = document.createElement('div');
+      fill.className = 'metric-bar-fill';
+      if (clamped >= 92) {
+        fill.classList.add('is-danger');
+      } else if (clamped >= 80) {
+        fill.classList.add('is-warn');
+      }
+      fill.style.width = clamped.toFixed(1) + '%';
+
+      track.appendChild(fill);
+      row.appendChild(track);
+    }
+
+    return row;
+  }
+
+  function renderMetricsCard() {
+    if (!metricsCard || !metricsBody) {
+      return;
+    }
+    const sel = (metricsConfig && metricsConfig.sidebar) || {};
+    const shouldShowCard = hasAnySidebarMetric(sel);
+    metricsCard.classList.toggle('hidden', !shouldShowCard);
+    if (!shouldShowCard) {
+      settingsScrollbar.update();
+      return;
+    }
+
+    const connected = Boolean(metricsState.connected);
+    const snap = connected ? metricsState.snapshot : null;
+
+    if (metricsDot) {
+      metricsDot.className = 'metrics-dot';
+      if (!connected) {
+        metricsDot.classList.add('is-disconnected');
+        metricsDot.title = '未连接';
+      } else if (metricsState.status === 'error') {
+        metricsDot.classList.add('is-error');
+        metricsDot.title = '状态采集异常';
+      } else if (metricsState.refreshing && !snap) {
+        metricsDot.classList.add('is-loading');
+        metricsDot.title = '正在采集运行状态';
+      } else {
+        metricsDot.classList.add('is-connected');
+        metricsDot.title = '已连接';
+      }
+    }
+
+    if (metricsRefreshBtn) {
+      metricsRefreshBtn.disabled = !connected || Boolean(metricsState.refreshing);
+      metricsRefreshBtn.classList.toggle('is-spinning', Boolean(metricsState.refreshing));
+    }
+
+    metricsBody.textContent = '';
+
+    const unavailableTip = !connected
+      ? '未连接到 Kaggle 会话'
+      : metricsState.status === 'error'
+        ? '采集失败：' + (metricsState.lastError || '未知错误')
+        : '正在采集运行状态…';
+
+    const grid = document.createElement('div');
+    grid.className = 'metrics-grid';
+
+    if (sel.cpu) {
+      const cpu = snap && snap.cpu;
+      const pct = cpu && typeof cpu.percent === 'number' ? cpu.percent : null;
+      if (pct !== null) {
+        const coresLabel =
+          typeof cpu.limitCores === 'number'
+            ? Number.isInteger(cpu.limitCores)
+              ? String(cpu.limitCores)
+              : cpu.limitCores.toFixed(1)
+            : '';
+        const tip =
+          (typeof cpu.coresUsed === 'number'
+            ? cpu.coresUsed.toFixed(2) + ' / ' + coresLabel + ' vCPU'
+            : '配额 ' + coresLabel + ' vCPU') +
+          '（' +
+          cpu.source +
+          '）';
+        grid.appendChild(createMetricRow('CPU', fmtPercent(pct), pct, tip, false));
+      } else {
+        const tip = !snap
+          ? unavailableTip
+          : cpu && typeof cpu.limitCores === 'number'
+            ? '配额 ' +
+              (Number.isInteger(cpu.limitCores)
+                ? String(cpu.limitCores)
+                : cpu.limitCores.toFixed(1)) +
+              ' vCPU（' +
+              cpu.source +
+              '）'
+            : 'CPU 数据待刷新';
+        grid.appendChild(createMetricRow('CPU', EMPTY_METRIC_VALUE, 0, tip, true));
+      }
+    }
+
+    if (sel.ram) {
+      const ram = snap && snap.ram;
+      if (ram && ram.limitBytes > 0) {
+        const pct = (ram.workingSetBytes / ram.limitBytes) * 100;
+        const extras = [];
+        if (typeof ram.anonBytes === 'number') {
+          extras.push('匿名 ' + fmtGiB(ram.anonBytes));
+        }
+        if (typeof ram.fileBytes === 'number') {
+          extras.push('页缓存 ' + fmtGiB(ram.fileBytes));
+        }
+        const tip =
+          'Working Set ' +
+          fmtGiB(ram.workingSetBytes) +
+          ' / ' +
+          fmtGiB(ram.limitBytes) +
+          (extras.length ? '（' + extras.join(' · ') + '）' : '');
+        grid.appendChild(
+          createMetricRow(
+            'RAM',
+            fmtGiBShort(ram.workingSetBytes) + '/' + fmtGiBShort(ram.limitBytes) + 'G',
+            pct,
+            tip,
+            false
+          )
+        );
+      } else {
+        const tip = !snap ? unavailableTip : '内存数据待刷新';
+        grid.appendChild(createMetricRow('RAM', EMPTY_METRIC_VALUE, 0, tip, true));
+      }
+    }
+
+    if (sel.gpu) {
+      const gpus = snap && Array.isArray(snap.gpus) ? snap.gpus : [];
+      if (gpus.length > 0) {
+        gpus.forEach(function (gpu) {
+          const label = gpus.length > 1 ? 'GPU ' + gpu.index : 'GPU';
+          const utilText =
+            typeof gpu.utilPercent === 'number'
+              ? Math.round(gpu.utilPercent) + '%'
+              : EMPTY_METRIC_VALUE;
+          const hasVram =
+            typeof gpu.memUsedMiB === 'number' &&
+            typeof gpu.memTotalMiB === 'number' &&
+            gpu.memTotalMiB > 0;
+          const vramText = hasVram
+            ? fmtGiBShort(gpu.memUsedMiB * MIB) + '/' + fmtGiBShort(gpu.memTotalMiB * MIB) + 'G'
+            : '';
+          const val = vramText ? utilText + ' ' + vramText : utilText;
+          const barPct = hasVram
+            ? (gpu.memUsedMiB / gpu.memTotalMiB) * 100
+            : typeof gpu.utilPercent === 'number'
+              ? gpu.utilPercent
+              : 0;
+          const tempText =
+            typeof gpu.tempC === 'number' ? ' · ' + Math.round(gpu.tempC) + '°C' : '';
+          const tip =
+            gpu.name +
+            ' · 算力 ' +
+            utilText +
+            (hasVram
+              ? ' · 显存 ' +
+                fmtGiB(gpu.memUsedMiB * MIB) +
+                ' / ' +
+                fmtGiB(gpu.memTotalMiB * MIB)
+              : '') +
+            tempText;
+          grid.appendChild(createMetricRow(label, val, barPct, tip, false));
+        });
+      } else if (snap && snap.tpuDetected) {
+        grid.appendChild(
+          createMetricRow('TPU', '已启用', null, '检测到 TPU 加速环境', false)
+        );
+      } else {
+        const tip = !snap ? unavailableTip : '当前会话无可用 GPU';
+        grid.appendChild(createMetricRow('GPU', EMPTY_METRIC_VALUE, 0, tip, true));
+      }
+    }
+
+    if (sel.disk) {
+      const disk = snap && snap.disk;
+      if (disk && disk.totalBytes > 0) {
+        const pct = (disk.usedBytes / disk.totalBytes) * 100;
+        const val = fmtCompactBytes(disk.usedBytes) + '/' + fmtGiBShort(disk.totalBytes) + 'G';
+        const tip =
+          '挂载路径：' +
+          disk.path +
+          '（' +
+          fmtGiB(disk.usedBytes) +
+          ' / ' +
+          fmtGiB(disk.totalBytes) +
+          '）';
+        grid.appendChild(createMetricRow('磁盘', val, pct, tip, false));
+      } else {
+        const tip = !snap ? unavailableTip : '磁盘数据待刷新';
+        grid.appendChild(createMetricRow('磁盘', EMPTY_METRIC_VALUE, 0, tip, true));
+      }
+    }
+
+    if (sel.sessionDuration) {
+      if (snap && typeof snap.sessionDurationMs === 'number') {
+        const tipParts = [];
+        if (snap.startedAt) {
+          tipParts.push('启动于 ' + fmtClock(Date.parse(snap.startedAt)));
+        }
+        if (typeof snap.kernelsCount === 'number') {
+          tipParts.push('活跃内核 ' + snap.kernelsCount);
+        }
+        grid.appendChild(
+          createMetricRow(
+            '时长',
+            fmtDuration(snap.sessionDurationMs),
+            null,
+            tipParts.join(' · '),
+            false
+          )
+        );
+      } else {
+        const tip = !snap ? unavailableTip : '会话时长暂不可用';
+        grid.appendChild(createMetricRow('时长', EMPTY_METRIC_VALUE, null, tip, true));
+      }
+    }
+
+    metricsBody.appendChild(grid);
+
+    const footer = document.createElement('div');
+    if (!connected) {
+      footer.className = 'metrics-footer';
+      footer.textContent = '未连接到 Kaggle 会话';
+    } else if (!snap) {
+      const isError = metricsState.status === 'error';
+      footer.className = 'metrics-footer' + (isError ? ' has-error' : '');
+      footer.textContent = isError
+        ? '采集失败：' + (metricsState.lastError || '未知错误')
+        : '正在采集运行状态…';
+    } else {
+      footer.className = 'metrics-footer' + (metricsState.lastError ? ' has-error' : '');
+      footer.textContent = metricsState.lastError
+        ? '刷新异常：' + metricsState.lastError
+        : '更新于 ' + fmtClock(snap.collectedAt);
+    }
+    metricsBody.appendChild(footer);
+
+    settingsScrollbar.update();
+  }
+
+  if (metricsRefreshBtn) {
+    metricsRefreshBtn.addEventListener('click', function () {
+      if (!metricsState.connected || metricsState.refreshing) {
+        return;
+      }
+      vscode.postMessage({ type: 'refreshMetrics' });
+    });
+  }
+
+  if (metricsIntervalSelect) {
+    metricsIntervalSelect.addEventListener('change', function () {
+      const nextSeconds = Number(metricsIntervalSelect.value);
+      if (Number.isFinite(nextSeconds)) {
+        metricsConfig.refreshIntervalSeconds = nextSeconds;
+        vscode.postMessage({
+          type: 'setMetricsRefreshInterval',
+          refreshIntervalSeconds: nextSeconds
+        });
+      }
+    });
+  }
+
+  metricsCheckboxes.forEach(function (checkbox) {
+    checkbox.addEventListener('change', function () {
+      const region = checkbox.dataset.metricsRegion;
+      const key = checkbox.dataset.metricsKey;
+      if (!region || !key || !metricsConfig[region]) {
+        return;
+      }
+      metricsConfig[region][key] = checkbox.checked;
+      if (region === 'sidebar') {
+        renderMetricsCard();
+      }
+      vscode.postMessage({
+        type: 'setMetricsVisibility',
+        region: region,
+        metric: key,
+        visible: checkbox.checked
+      });
+    });
+  });
+
+  applyMetricsConfigControls(metricsConfig);
+  renderMetricsCard();
 
   if (saveButton) {
     saveButton.addEventListener('click', function () {
@@ -478,9 +996,11 @@
     remoteDir: '相对于 Jupyter 根目录；Kaggle 上是 /kaggle/working，不能为空。',
     pathMode: '保留相对路径可避免多选时同名文件互相覆盖。',
     workspaceLocation:
-      '切换 Kaggle Workspace 远端目录树的显示位置：放在左侧资源管理器（Explorer）中，或显示在当前设置面板下方。切换后立即生效。',
+      '切换 Kaggle Workspace 远端目录树的显示位置。',
     keepAlive:
-      '连接期间按设定间隔（1~30 分钟）后台保活：优先复用 __notebook_source__.ipynb 主内核执行静默心跳（pass）并校验内核 last_activity，不可用时回退 API 探活。悬停右下角状态栏可查看状态，修改后立即生效。'
+      '按设定间隔后台保活',
+    statusMonitor:
+      '设置获取状态的刷新频率。'
   };
   let helpAnchor = null;
 
@@ -548,10 +1068,14 @@
     true
   );
   document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && helpAnchor) {
-      const anchor = helpAnchor;
-      closeHelp();
-      anchor.focus();
+    if (event.key === 'Escape') {
+      if (helpAnchor) {
+        const anchor = helpAnchor;
+        closeHelp();
+        anchor.focus();
+      } else if (settingsDrawerOpen) {
+        setSettingsDrawerOpen(false);
+      }
     }
   });
   window.addEventListener('resize', closeHelp);
