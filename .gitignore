@@ -5,4 +5,5 @@ test.ipynb
 upload_to_kaggle.py
 *.vsix
 README.md
-
+ui-refiner-for-vscode/
+ui-refiner-for-vscode.zip

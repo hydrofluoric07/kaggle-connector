@@ -7343,12 +7343,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs4, exportName) {
+    function addFormats(ajv, list, fs5, exportName) {
       var _a4;
       var _b;
       (_a4 = (_b = ajv.opts.code).formats) !== null && _a4 !== void 0 ? _a4 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs4[f]);
+        ajv.addFormat(f, fs5[f]);
     }
     module2.exports = exports2 = formatsPlugin;
     Object.defineProperty(exports2, "__esModule", { value: true });
@@ -46281,7 +46281,7 @@ var WORKSPACE_VIEW_IDS = {
   sidebar: "kaggleConnector.connection"
 };
 function normalizeWorkspaceLocation(value) {
-  return value === "sidebar" ? "sidebar" : "explorer";
+  return value === "explorer" ? "explorer" : "sidebar";
 }
 
 // src/config.ts
@@ -46378,7 +46378,7 @@ function getAutoCdRemoteDir() {
   return typeof value === "boolean" ? value : true;
 }
 function getWorkspaceLocation() {
-  return normalizeWorkspaceLocation(configuration().get("workspaceLocation", "explorer"));
+  return normalizeWorkspaceLocation(configuration().get("workspaceLocation", "sidebar"));
 }
 function getStatusMonitorConfig() {
   const cfg = configuration();
@@ -46531,7 +46531,7 @@ var AiBridgeHost = class {
   constructor(options) {
     this.options = options;
     const pkg = options.context.extension.packageJSON;
-    this.extensionVersion = typeof pkg?.version === "string" ? pkg.version : "0.6.29";
+    this.extensionVersion = typeof pkg?.version === "string" ? pkg.version : "0.6.35";
     this.stableScriptPath = path6.join(
       options.context.globalStorageUri.fsPath,
       "bin",
@@ -52332,6 +52332,28 @@ function languageIdForRemotePath(remotePath) {
 
 // src/webview.ts
 var vscode8 = __toESM(require("vscode"));
+
+// src/core/webviewStyles.ts
+var crypto2 = __toESM(require("node:crypto"));
+var fs4 = __toESM(require("node:fs"));
+function createCspNonce() {
+  return crypto2.randomBytes(16).toString("base64");
+}
+function escapeInlineStyle(css) {
+  return css.replace(/<\/style/gi, "<\\/style");
+}
+function renderWebviewStyleTag(filePath, fallbackHref, nonce) {
+  try {
+    const css = fs4.readFileSync(filePath, "utf8");
+    return `<style nonce="${nonce}">
+${escapeInlineStyle(css)}
+</style>`;
+  } catch {
+    return `<link rel="stylesheet" href="${fallbackHref}">`;
+  }
+}
+
+// src/webview.ts
 var ConnectionViewProvider = class {
   constructor(context, extensionUri, clientFactory, onChanged, onUrlChange, log2, connectionState, probes, onWorkingDirSync, embeddedWorkspace, showOutput, metricsHooks, aiHooks) {
     this.context = context;
@@ -52742,33 +52764,38 @@ var ConnectionViewProvider = class {
     await this.view?.webview.postMessage(message);
   }
   html(webview) {
-    const workspaceStyleUri = webview.asWebviewUri(
-      vscode8.Uri.joinPath(this.extensionUri, "media", "workspace.css")
-    );
-    const styleUri = webview.asWebviewUri(
-      vscode8.Uri.joinPath(this.extensionUri, "media", "webview.css")
-    );
+    const workspaceStylePath = vscode8.Uri.joinPath(this.extensionUri, "media", "workspace.css");
+    const stylePath = vscode8.Uri.joinPath(this.extensionUri, "media", "webview.css");
+    const workspaceStyleUri = webview.asWebviewUri(workspaceStylePath);
+    const styleUri = webview.asWebviewUri(stylePath);
     const scriptUri = webview.asWebviewUri(
       vscode8.Uri.joinPath(this.extensionUri, "media", "webview.js")
     );
     const workspaceScriptUri = webview.asWebviewUri(
       vscode8.Uri.joinPath(this.extensionUri, "media", "workspace.js")
     );
+    const nonce = createCspNonce();
     const csp = [
       "default-src 'none'",
-      `style-src ${webview.cspSource}`,
+      `style-src 'nonce-${nonce}' ${webview.cspSource}`,
       `script-src ${webview.cspSource}`,
       "img-src data:",
       "font-src data:"
     ].join("; ");
+    const workspaceStyleTag = renderWebviewStyleTag(
+      workspaceStylePath.fsPath,
+      workspaceStyleUri.toString(),
+      nonce
+    );
+    const styleTag = renderWebviewStyleTag(stylePath.fsPath, styleUri.toString(), nonce);
     return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="${workspaceStyleUri}">
-  <link rel="stylesheet" href="${styleUri}">
+  ${workspaceStyleTag}
+  ${styleTag}
   <title>Kaggle Connector</title>
 </head>
 <body data-location="sidebar">
@@ -52781,6 +52808,8 @@ var ConnectionViewProvider = class {
               <div class="metrics-header-left">
                 <span id="metricsDot" class="metrics-dot" aria-hidden="true"></span>
                 <span class="metrics-title">\u8FD0\u884C\u72B6\u6001</span>
+                <span class="metrics-sep" aria-hidden="true">\xB7</span>
+                <span id="metricsStatusText" class="metrics-status-text">\u672A\u8FDE\u63A5</span>
               </div>
               <div class="metrics-actions">
                 <button id="metricsRefresh" class="metrics-icon-btn" type="button" title="\u7ACB\u5373\u5237\u65B0\u8FD0\u884C\u72B6\u6001" aria-label="\u7ACB\u5373\u5237\u65B0\u8FD0\u884C\u72B6\u6001">
@@ -52791,26 +52820,40 @@ var ConnectionViewProvider = class {
             <div id="metricsBody" class="metrics-body"></div>
           </section>
 
-          <div class="label-row">
-            <label for="url">Jupyter URL</label>
-            <button class="info-button" type="button" data-help="url" aria-label="Jupyter URL \u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-            </button>
-          </div>
-          <div class="row url-row">
-            <input id="url" type="text" autocomplete="off" spellcheck="false"
-              placeholder="https://kkb-production.jupyter-proxy.kaggle.net/k/.../proxy">
-            <button id="save" class="secondary" type="button">\u8FDE\u63A5</button>
-          </div>
+          <div class="connection-form">
+            <div class="field-block">
+              <div class="label-row">
+                <div class="label-group">
+                  <label for="url">Jupyter URL</label>
+                  <button class="info-button" type="button" data-help="url" aria-label="Jupyter URL \u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="row url-row">
+                <input id="url" class="mono-input" type="text" autocomplete="off" spellcheck="false"
+                  placeholder="https://kkb-production.jupyter-proxy.kaggle.net/k/.../proxy">
+                <button id="save" class="connect-btn is-primary" type="button">\u8FDE\u63A5</button>
+              </div>
+            </div>
 
-          <div class="label-row">
-            <label for="remoteDir">\u5DE5\u4F5C\u76EE\u5F55</label>
-            <button class="info-button" type="button" data-help="remoteDir" aria-label="\u5DE5\u4F5C\u76EE\u5F55\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-            </button>
+            <div class="field-block">
+              <div class="label-row label-row-split">
+                <div class="label-group">
+                  <label for="remoteDir">\u5DE5\u4F5C\u76EE\u5F55</label>
+                  <button class="info-button" type="button" data-help="remoteDir" aria-label="\u5DE5\u4F5C\u76EE\u5F55\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                  </button>
+                </div>
+                <span class="field-meta-tag">REMOTE_DIR</span>
+              </div>
+              <div class="prefix-input">
+                <span class="input-prefix" aria-hidden="true">/kaggle/working/</span>
+                <input id="remoteDir" class="mono-input" type="text" autocomplete="off" spellcheck="false"
+                  placeholder="\u4F8B\u5982 taac2025">
+              </div>
+            </div>
           </div>
-          <input id="remoteDir" type="text" autocomplete="off" spellcheck="false"
-            placeholder="\u4F8B\u5982 news_recommender">
         </div>
         <div id="settingsScrollbar" class="custom-scrollbar" aria-hidden="true">
           <div id="settingsScrollbarThumb" class="custom-scrollbar-thumb"></div>
@@ -52849,140 +52892,203 @@ var ConnectionViewProvider = class {
     </section>
   </div>
 
-  <div id="settingsDrawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
-  <aside id="settingsDrawer" class="settings-drawer" role="dialog" aria-modal="true" aria-label="\u63D2\u4EF6\u8BBE\u7F6E" aria-hidden="true">
+  <div id="settingsDrawerBackdrop" class="drawer-backdrop" aria-hidden="true" hidden></div>
+  <aside id="settingsDrawer" class="settings-drawer" role="dialog" aria-modal="true" aria-label="\u63D2\u4EF6\u8BBE\u7F6E" aria-hidden="true" hidden>
     <div class="drawer-header">
       <span class="drawer-title">\u8BBE\u7F6E</span>
       <button id="drawerClose" class="drawer-close-btn" type="button" title="\u5173\u95ED\u8BBE\u7F6E" aria-label="\u5173\u95ED\u8BBE\u7F6E">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 8.707l3.646 3.647.708-.707L8.707 8l3.647-3.646-.707-.708L8 7.293 4.354 3.646l-.707.708L7.293 8l-3.646 3.646.707.708L8 8.707z"/></svg>
       </button>
     </div>
-    <div id="drawerBody" class="drawer-body">
-      <div class="field-grid">
-        <div class="field-col">
-          <div class="label-row">
-            <label for="pathMode">\u8DEF\u5F84\u7B56\u7565</label>
-            <button class="info-button" type="button" data-help="pathMode" aria-label="\u8DEF\u5F84\u7B56\u7565\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+    <div class="drawer-scroll">
+      <div id="drawerBody" class="drawer-body">
+        <section class="drawer-section" aria-label="\u5DE5\u4F5C\u533A\u4E0E\u8FDE\u63A5\u8BBE\u7F6E">
+          <div class="drawer-two-col">
+            <div class="field-block">
+              <div class="label-row">
+                <div class="label-group">
+                  <label for="pathMode">\u8DEF\u5F84\u7B56\u7565</label>
+                  <button class="info-button" type="button" data-help="pathMode" aria-label="\u8DEF\u5F84\u7B56\u7565\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="select-wrap">
+                <select id="pathMode" aria-label="\u8DEF\u5F84\u7B56\u7565">
+                  <option value="workspaceRelative">\u4FDD\u7559\u76F8\u5BF9\u8DEF\u5F84</option>
+                  <option value="basename">\u4EC5\u6587\u4EF6\u540D</option>
+                </select>
+                <svg class="select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="label-row">
+                <div class="label-group">
+                  <label for="workspaceLocation">\u5DE5\u4F5C\u533A\u4F4D\u7F6E</label>
+                  <button class="info-button" type="button" data-help="workspaceLocation" aria-label="\u5DE5\u4F5C\u533A\u663E\u793A\u4F4D\u7F6E\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="select-wrap">
+                <select id="workspaceLocation" aria-label="\u5DE5\u4F5C\u533A\u4F4D\u7F6E">
+                  <option value="sidebar" selected>\u63D2\u4EF6\u9875</option>
+                  <option value="explorer">\u8D44\u6E90\u7BA1\u7406\u5668</option>
+                </select>
+                <svg class="select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>
+              </div>
+            </div>
+          </div>
+
+          <div class="keepalive-row">
+            <div class="label-group">
+              <label class="field-label" for="keepAlive">\u81EA\u52A8\u4FDD\u6D3B</label>
+              <button class="info-button" type="button" data-help="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+              </button>
+            </div>
+            <div class="keepalive-controls">
+              <div id="keepAliveIntervalGroup" class="keepalive-interval-group">
+                <input id="keepAliveInterval" class="keepalive-number" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="\u4FDD\u6D3B\u95F4\u9694\uFF08\u5206\u949F\uFF09">
+                <span class="keepalive-unit" aria-hidden="true">\u5206\u949F</span>
+              </div>
+              <label class="vscode-switch" title="\u5F00\u542F\u6216\u5173\u95ED\u4F1A\u8BDD\u81EA\u52A8\u4FDD\u6D3B">
+                <input id="keepAlive" type="checkbox" role="switch" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u5F00\u5173">
+                <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <div class="drawer-divider" role="separator"></div>
+
+        <section class="drawer-section" aria-label="\u72B6\u6001\u76D1\u63A7\u8BBE\u7F6E">
+          <div class="section-inline-header">
+            <div class="label-group">
+              <label class="field-label" for="metricsInterval">\u72B6\u6001\u76D1\u63A7</label>
+              <button class="info-button" type="button" data-help="statusMonitor" aria-label="\u72B6\u6001\u76D1\u63A7\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+              </button>
+            </div>
+            <div class="select-wrap select-compact">
+              <select id="metricsInterval" aria-label="\u72B6\u6001\u5237\u65B0\u9891\u7387">
+                <option value="0">\u4EC5\u624B\u52A8\u5237\u65B0</option>
+                <option value="5">\u6BCF 5 \u79D2\u5237\u65B0</option>
+                <option value="10">\u6BCF 10 \u79D2\u5237\u65B0</option>
+                <option value="15">\u6BCF 15 \u79D2\u5237\u65B0</option>
+                <option value="30">\u6BCF 30 \u79D2\u5237\u65B0</option>
+                <option value="60">\u6BCF 60 \u79D2\u5237\u65B0</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>
+            </div>
+          </div>
+
+          <div class="metric-strip-block">
+            <div class="metric-strip-header">
+              <span class="field-sublabel">\u4FA7\u680F\u663E\u793A</span>
+              <span id="sidebarMetricsCount" class="metric-strip-count">5/5</span>
+            </div>
+            <div class="metric-strip" role="group" aria-label="\u4FA7\u680F\u8FD0\u884C\u72B6\u6001\u663E\u793A\u9879">
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="cpu"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">CPU</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="ram"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">RAM</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="gpu"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">GPU</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="disk"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">\u78C1\u76D8</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="sessionDuration"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">\u65F6\u957F</span><span class="strip-indicator" aria-hidden="true"></span></label>
+            </div>
+          </div>
+
+          <div class="metric-strip-block">
+            <div class="metric-strip-header">
+              <span class="field-sublabel">\u72B6\u6001\u680F\u663E\u793A</span>
+              <span id="statusBarMetricsCount" class="metric-strip-count">3/5</span>
+            </div>
+            <div class="metric-strip" role="group" aria-label="\u53F3\u4E0B\u89D2\u72B6\u6001\u680F\u663E\u793A\u9879">
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="cpu"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">CPU</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="ram"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">RAM</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="gpu"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">GPU</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="disk"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">\u78C1\u76D8</span><span class="strip-indicator" aria-hidden="true"></span></label>
+              <label class="metric-strip-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="sessionDuration"><svg class="strip-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg><span class="strip-label">\u65F6\u957F</span><span class="strip-indicator" aria-hidden="true"></span></label>
+            </div>
+          </div>
+        </section>
+
+        <div class="drawer-divider" role="separator"></div>
+
+        <section class="drawer-section" aria-label="AI \u6587\u4EF6\u63A5\u5165\u8BBE\u7F6E">
+          <div class="setting-header-row">
+            <div class="label-group">
+              <label class="section-heading" for="aiEnabled">AI \u6587\u4EF6\u63A5\u5165 (MCP)</label>
+              <button class="info-button" type="button" data-help="aiMcp" aria-label="AI \u6587\u4EF6\u63A5\u5165\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
+              </button>
+            </div>
+            <label class="vscode-switch" title="\u5F00\u542F\u6216\u5173\u95ED\u672C\u5730 AI MCP Bridge">
+              <input id="aiEnabled" type="checkbox" role="switch" aria-label="AI \u6587\u4EF6\u63A5\u5165\u5F00\u5173">
+              <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div id="aiBridgeStatus" class="ai-status-bar">
+            <span class="ai-status-icon" aria-hidden="true">
+              <svg class="ai-icon-running" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M5.4 8.2l1.8 1.8 3.6-3.8"/></svg>
+              <svg class="ai-icon-starting" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="22 12"/></svg>
+              <svg class="ai-icon-stopped" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M3.8 3.8l8.4 8.4"/></svg>
+            </span>
+            <span id="aiStatusLabel" class="ai-status-label">\u5DF2\u505C\u6B62</span>
+            <span class="ai-status-sep" aria-hidden="true">\xB7</span>
+            <span id="aiBridgeStatusText" class="ai-status-endpoint">\u672A\u76D1\u542C\u7AEF\u53E3</span>
+          </div>
+
+          <div id="aiSubControls" class="ai-sub-controls">
+            <div class="field-block">
+              <div class="field-sublabel">\u6743\u9650\u7EA7\u522B</div>
+              <div id="aiPermissionMode" class="segmented segmented-3" role="radiogroup" aria-label="AI \u6587\u4EF6\u64CD\u4F5C\u6743\u9650\u7EA7\u522B">
+                <button class="segmented-btn" type="button" role="radio" aria-checked="false" data-value="readOnly" title="\u4EC5\u5141\u8BB8\u8BFB\u53D6\u4E0E\u68C0\u7D22\u6587\u4EF6">\u53EA\u8BFB</button>
+                <button class="segmented-btn is-active" type="button" role="radio" aria-checked="true" data-value="readWrite" title="\u5141\u8BB8\u8BFB\u53D6\u4E0E\u4FEE\u6539\uFF0C\u7981\u6B62\u5220\u9664">\u8BFB\u5199</button>
+                <button class="segmented-btn is-high-risk" type="button" role="radio" aria-checked="false" data-value="full" title="\u5305\u542B\u8BFB\u5199\u4E0E\u5220\u9664\u64CD\u4F5C\uFF08\u53D7\u4FDD\u62A4\u6839\u76EE\u5F55\u9664\u5916\uFF09">\u5B8C\u5168\uFF08\u542B\u5220\uFF09</button>
+              </div>
+              <div id="aiPermissionHint" class="permission-hint">
+                <svg class="hint-icon hint-icon-safe" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M8 1.8l5 2v4.1c0 3.1-2.1 5.3-5 6.3-2.9-1-5-3.2-5-6.3V3.8l5-2z"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M5.7 8.1l1.6 1.6 3.1-3.3"/></svg>
+                <svg class="hint-icon hint-icon-warn" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M8 2.2L1.8 13.2h12.4L8 2.2z"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 6.1v3.2"/><circle cx="8" cy="11.2" r="0.75" fill="currentColor"/></svg>
+                <span id="aiPermissionHintText">\u5141\u8BB8\u8BFB\u53D6\u4E0E\u4FEE\u6539\uFF0C\u7981\u6B62\u5220\u9664</span>
+              </div>
+            </div>
+
+            <div class="switch-row">
+              <div class="switch-row-text">
+                <label class="switch-row-title" for="aiAllowOutsideRemoteDir" title="\u5141\u8BB8 AI \u901A\u8FC7 pathRoot=jupyterRoot \u8BBF\u95EE\u5DE5\u4F5C\u76EE\u5F55\uFF08REMOTE_DIR\uFF09\u5916\u7684\u8DEF\u5F84">\u5141\u8BB8\u8BBF\u95EE\u5DE5\u4F5C\u76EE\u5F55\u5916\u8DEF\u5F84</label>
+                <span class="switch-row-sub">\u8D85\u51FA REMOTE_DIR \u8303\u56F4</span>
+              </div>
+              <label class="vscode-switch">
+                <input id="aiAllowOutsideRemoteDir" type="checkbox" role="switch" aria-label="\u5141\u8BB8\u8BBF\u95EE\u5DE5\u4F5C\u76EE\u5F55\u5916\u7684\u8DEF\u5F84">
+                <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="field-block ai-copy-group">
+              <label class="field-sublabel" for="aiMcpFormat">MCP \u5BA2\u6237\u7AEF\u914D\u7F6E</label>
+              <div class="select-wrap">
+                <select id="aiMcpFormat" aria-label="MCP \u5BA2\u6237\u7AEF\u683C\u5F0F">
+                  <option value="mcpServers">\u901A\u7528 JSON (Antigravity / Cursor / Claude)</option>
+                  <option value="vscode">VS Code (.vscode/mcp.json)</option>
+                  <option value="claudeCli">Claude Code CLI \u547D\u4EE4</option>
+                  <option value="codexToml">Codex CLI (config.toml)</option>
+                </select>
+                <svg class="select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>
+              </div>
+            </div>
+
+            <button id="aiCopyMcpConfig" class="mcp-copy-btn" type="button">
+              <svg class="btn-icon icon-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.35"/><path fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" d="M3.5 10.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v.5"/></svg>
+              <svg class="btn-icon icon-check" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg>
+              <span id="aiCopyMcpConfigLabel">\u590D\u5236 MCP \u914D\u7F6E</span>
             </button>
           </div>
-          <select id="pathMode">
-            <option value="workspaceRelative">\u4FDD\u7559\u76F8\u5BF9\u8DEF\u5F84</option>
-            <option value="basename">\u4EC5\u6587\u4EF6\u540D</option>
-          </select>
-        </div>
-
-        <div class="field-col">
-          <div class="label-row">
-            <label for="workspaceLocation">\u5DE5\u4F5C\u533A\u4F4D\u7F6E</label>
-            <button class="info-button" type="button" data-help="workspaceLocation" aria-label="\u5DE5\u4F5C\u533A\u663E\u793A\u4F4D\u7F6E\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-            </button>
-          </div>
-          <select id="workspaceLocation">
-            <option value="explorer">\u8D44\u6E90\u7BA1\u7406\u5668</option>
-            <option value="sidebar">\u63D2\u4EF6\u9875</option>
-          </select>
-        </div>
+        </section>
       </div>
-
-      <div class="label-row">
-        <label for="keepAlive">\u81EA\u52A8\u4FDD\u6D3B</label>
-        <button class="info-button" type="button" data-help="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-        </button>
-      </div>
-      <div class="row keepalive-row">
-        <select id="keepAlive" aria-label="\u81EA\u52A8\u4FDD\u6D3B\u5F00\u5173">
-          <option value="true">\u5F00\u542F</option>
-          <option value="false">\u5173\u95ED</option>
-        </select>
-        <div class="interval-field">
-          <input id="keepAliveInterval" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="\u4FDD\u6D3B\u95F4\u9694\uFF08\u5206\u949F\uFF09">
-          <span class="interval-unit">\u5206\u949F</span>
-        </div>
-      </div>
-
-      <div class="label-row">
-        <label for="metricsInterval">\u72B6\u6001\u76D1\u63A7</label>
-        <button class="info-button" type="button" data-help="statusMonitor" aria-label="\u72B6\u6001\u76D1\u63A7\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-        </button>
-      </div>
-      <select id="metricsInterval" aria-label="\u72B6\u6001\u5237\u65B0\u9891\u7387">
-        <option value="0">\u624B\u52A8\u5237\u65B0\uFF08\u4E0D\u81EA\u52A8\u8F6E\u8BE2\uFF09</option>
-        <option value="5">\u6BCF 5 \u79D2\u5237\u65B0</option>
-        <option value="10">\u6BCF 10 \u79D2\u5237\u65B0</option>
-        <option value="15">\u6BCF 15 \u79D2\u5237\u65B0</option>
-        <option value="30">\u6BCF 30 \u79D2\u5237\u65B0</option>
-        <option value="60">\u6BCF 60 \u79D2\u5237\u65B0</option>
-      </select>
-
-      <div class="metrics-setting-group">
-        <div class="metrics-setting-sublabel">\u4FA7\u680F\u663E\u793A</div>
-        <div class="metrics-check-group" role="group" aria-label="\u4FA7\u680F\u8FD0\u884C\u72B6\u6001\u663E\u793A\u9879">
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="cpu"><span>CPU</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="ram"><span>RAM</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="gpu"><span>GPU</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="disk"><span>\u78C1\u76D8</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="sidebar" data-metrics-key="sessionDuration"><span>\u65F6\u957F</span></label>
-        </div>
-      </div>
-
-      <div class="metrics-setting-group">
-        <div class="metrics-setting-sublabel">\u72B6\u6001\u680F\u663E\u793A</div>
-        <div class="metrics-check-group" role="group" aria-label="\u53F3\u4E0B\u89D2\u72B6\u6001\u680F\u663E\u793A\u9879">
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="cpu"><span>CPU</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="ram"><span>RAM</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="gpu"><span>GPU</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="disk"><span>\u78C1\u76D8</span></label>
-          <label class="metrics-check-item"><input type="checkbox" data-metrics-region="statusBar" data-metrics-key="sessionDuration"><span>\u65F6\u957F</span></label>
-        </div>
-      </div>
-
-      <div class="drawer-divider" role="separator"></div>
-
-      <div class="label-row">
-        <label for="aiEnabled">AI \u6587\u4EF6\u63A5\u5165 (MCP)</label>
-        <button class="info-button" type="button" data-help="aiMcp" aria-label="AI \u6587\u4EF6\u63A5\u5165\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
-        </button>
-      </div>
-
-      <div class="field-grid ai-grid">
-        <div class="field-col">
-          <div class="ai-sublabel">\u63A5\u5165\u5F00\u5173</div>
-          <select id="aiEnabled" aria-label="AI \u6587\u4EF6\u63A5\u5165\u5F00\u5173">
-            <option value="false">\u5173\u95ED</option>
-            <option value="true">\u5F00\u542F</option>
-          </select>
-        </div>
-        <div class="field-col">
-          <div class="ai-sublabel">\u6743\u9650\u7EA7\u522B</div>
-          <select id="aiPermissionMode" aria-label="AI \u6587\u4EF6\u64CD\u4F5C\u6743\u9650\u7EA7\u522B">
-            <option value="readOnly">\u4EC5\u53EA\u8BFB</option>
-            <option value="readWrite">\u8BFB\u5199\uFF08\u7981\u5220\uFF09</option>
-            <option value="full">\u5B8C\u5168\uFF08\u542B\u5220\uFF09</option>
-          </select>
-        </div>
-      </div>
-
-      <label class="metrics-check-item ai-scope-check">
-        <input id="aiAllowOutsideRemoteDir" type="checkbox">
-        <span>\u5141\u8BB8\u8BBF\u95EE\u5DE5\u4F5C\u76EE\u5F55\uFF08REMOTE_DIR\uFF09\u5916\u7684\u8DEF\u5F84</span>
-      </label>
-
-      <div id="aiBridgeStatus" class="ai-bridge-status">\u672A\u5F00\u542F</div>
-
-      <div class="ai-copy-group">
-        <div class="ai-sublabel">MCP \u5BA2\u6237\u7AEF\u914D\u7F6E</div>
-        <select id="aiMcpFormat" aria-label="MCP \u5BA2\u6237\u7AEF\u683C\u5F0F">
-          <option value="mcpServers">\u901A\u7528 JSON (Antigravity / Cursor / Claude)</option>
-          <option value="vscode">VS Code (.vscode/mcp.json)</option>
-          <option value="claudeCli">Claude Code CLI \u547D\u4EE4</option>
-          <option value="codexToml">Codex CLI (config.toml)</option>
-        </select>
-        <button id="aiCopyMcpConfig" class="drawer-action-btn" type="button">\u590D\u5236 MCP \u914D\u7F6E</button>
+      <div id="drawerScrollbar" class="custom-scrollbar" aria-hidden="true">
+        <div id="drawerScrollbarThumb" class="custom-scrollbar-thumb"></div>
       </div>
     </div>
   </aside>
@@ -54009,26 +54115,27 @@ var WorkspaceViewProvider = class {
     this.controller.dispose();
   }
   html(webview) {
-    const styleUri = webview.asWebviewUri(
-      vscode10.Uri.joinPath(this.options.extensionUri, "media", "workspace.css")
-    );
+    const stylePath = vscode10.Uri.joinPath(this.options.extensionUri, "media", "workspace.css");
+    const styleUri = webview.asWebviewUri(stylePath);
     const scriptUri = webview.asWebviewUri(
       vscode10.Uri.joinPath(this.options.extensionUri, "media", "workspace.js")
     );
+    const nonce = createCspNonce();
     const csp = [
       "default-src 'none'",
-      `style-src ${webview.cspSource}`,
+      `style-src 'nonce-${nonce}' ${webview.cspSource}`,
       `script-src ${webview.cspSource}`,
       "img-src data:",
       "font-src data:"
     ].join("; ");
+    const styleTag = renderWebviewStyleTag(stylePath.fsPath, styleUri.toString(), nonce);
     return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="${styleUri}">
+  ${styleTag}
   <title>Kaggle Workspace</title>
 </head>
 <body data-location="explorer">

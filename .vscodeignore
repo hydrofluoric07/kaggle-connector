@@ -14,3 +14,5 @@ CLAUDE.md
 *.py
 *.ipynb
 *.vsix
+ui-refiner-for-vscode/**
+ui-refiner-for-vscode.zip

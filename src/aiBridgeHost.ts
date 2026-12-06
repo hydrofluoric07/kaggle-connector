@@ -101,7 +101,7 @@ export class AiBridgeHost implements vscode.Disposable {
 
   constructor(private readonly options: AiBridgeHostOptions) {
     const pkg = options.context.extension.packageJSON as { version?: unknown } | undefined;
-    this.extensionVersion = typeof pkg?.version === 'string' ? pkg.version : '0.6.29';
+    this.extensionVersion = typeof pkg?.version === 'string' ? pkg.version : '0.6.35';
     this.stableScriptPath = path.join(
       options.context.globalStorageUri.fsPath,
       'bin',

@@ -11,7 +11,7 @@ import {
   redactSensitiveUrls
 } from '../src/core/mcpProtocol';
 
-const SERVER_INFO = { name: 'kaggle-connector', version: '0.6.29' };
+const SERVER_INFO = { name: 'kaggle-connector', version: '0.6.35' };
 
 test('official McpServer handles initialize, ping, tools/list and Zod-generated schemas', async () => {
   const server = createKaggleMcpServer({

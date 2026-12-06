@@ -134,7 +134,7 @@ export function getAutoCdRemoteDir(): boolean {
 }
 
 export function getWorkspaceLocation(): WorkspaceLocation {
-  return normalizeWorkspaceLocation(configuration().get<string>('workspaceLocation', 'explorer'));
+  return normalizeWorkspaceLocation(configuration().get<string>('workspaceLocation', 'sidebar'));
 }
 
 export function getStatusMonitorConfig(): StatusMonitorConfig {

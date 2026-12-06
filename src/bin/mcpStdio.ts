@@ -20,7 +20,7 @@ import {
 
 const SERVER_INFO = {
   name: 'kaggle-connector',
-  version: typeof pkg.version === 'string' ? pkg.version : '0.6.29'
+  version: typeof pkg.version === 'string' ? pkg.version : '0.6.35'
 };
 
 const BRIDGE_CALL_TIMEOUT_MS = 180_000;

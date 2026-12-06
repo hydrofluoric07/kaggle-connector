@@ -16,24 +16,37 @@
   const remoteDirInput = document.getElementById('remoteDir');
   const pathModeSelect = document.getElementById('pathMode');
   const workspaceLocationSelect = document.getElementById('workspaceLocation');
-  const keepAliveSelect = document.getElementById('keepAlive');
+  const keepAliveInput = document.getElementById('keepAlive');
   const keepAliveIntervalInput = document.getElementById('keepAliveInterval');
+  const keepAliveIntervalGroup = document.getElementById('keepAliveIntervalGroup');
   const saveButton = document.getElementById('save');
   const metricsCard = document.getElementById('metricsCard');
   const metricsDot = document.getElementById('metricsDot');
+  const metricsStatusText = document.getElementById('metricsStatusText');
   const metricsIntervalSelect = document.getElementById('metricsInterval');
   const metricsRefreshBtn = document.getElementById('metricsRefresh');
   const metricsBody = document.getElementById('metricsBody');
+  const sidebarMetricsCount = document.getElementById('sidebarMetricsCount');
+  const statusBarMetricsCount = document.getElementById('statusBarMetricsCount');
   const settingsDrawer = document.getElementById('settingsDrawer');
   const settingsDrawerBackdrop = document.getElementById('settingsDrawerBackdrop');
   const drawerCloseBtn = document.getElementById('drawerClose');
   const drawerBody = document.getElementById('drawerBody');
-  const aiEnabledSelect = document.getElementById('aiEnabled');
-  const aiPermissionModeSelect = document.getElementById('aiPermissionMode');
+  const drawerScrollArea = document.querySelector('.drawer-scroll');
+  const drawerScrollbarEl = document.getElementById('drawerScrollbar');
+  const drawerScrollbarThumb = document.getElementById('drawerScrollbarThumb');
+  const aiEnabledInput = document.getElementById('aiEnabled');
+  const aiPermissionModeEl = document.getElementById('aiPermissionMode');
+  const aiPermissionHintEl = document.getElementById('aiPermissionHint');
+  const aiPermissionHintTextEl = document.getElementById('aiPermissionHintText');
   const aiAllowOutsideCheckbox = document.getElementById('aiAllowOutsideRemoteDir');
   const aiBridgeStatusEl = document.getElementById('aiBridgeStatus');
+  const aiStatusLabelEl = document.getElementById('aiStatusLabel');
+  const aiBridgeStatusTextEl = document.getElementById('aiBridgeStatusText');
+  const aiSubControlsEl = document.getElementById('aiSubControls');
   const aiMcpFormatSelect = document.getElementById('aiMcpFormat');
   const aiCopyMcpConfigBtn = document.getElementById('aiCopyMcpConfig');
+  const aiCopyMcpConfigLabelEl = document.getElementById('aiCopyMcpConfigLabel');
   const metricsCheckboxes = Array.prototype.slice.call(
     document.querySelectorAll('input[data-metrics-region][data-metrics-key]')
   );
@@ -48,6 +61,12 @@
   const settingsScrollbarThumb = document.getElementById('settingsScrollbarThumb');
 
   function setupOverlayScrollbar(scrollArea, scrollEl, trackEl, thumbEl) {
+    if (!scrollArea || !scrollEl || !trackEl || !thumbEl) {
+      return {
+        update: function () {},
+        show: function () {}
+      };
+    }
     let hovering = false;
     let dragging = false;
     let hideTimer;
@@ -205,6 +224,118 @@
     settingsScrollbarEl,
     settingsScrollbarThumb
   );
+  const drawerScrollbar = setupOverlayScrollbar(
+    drawerScrollArea,
+    drawerBody,
+    drawerScrollbarEl,
+    drawerScrollbarThumb
+  );
+
+  function createSegmentedControl(container, defaultValue, onChange) {
+    let currentValue = defaultValue;
+    const items =
+      container && typeof container.querySelectorAll === 'function'
+        ? Array.prototype.slice.call(container.querySelectorAll('[data-value]'))
+        : [];
+
+    function syncDom() {
+      items.forEach(function (item) {
+        const active = item.dataset && item.dataset.value === currentValue;
+        item.classList.toggle('is-active', active);
+        item.setAttribute('aria-checked', active ? 'true' : 'false');
+        item.setAttribute('tabindex', active ? '0' : '-1');
+      });
+    }
+
+    function setValue(nextValue, notify) {
+      const matched =
+        items.length === 0 ||
+        items.some(function (item) {
+          return item.dataset && item.dataset.value === nextValue;
+        });
+      const resolved = matched ? nextValue : defaultValue;
+      const changed = resolved !== currentValue;
+      currentValue = resolved;
+      syncDom();
+      if (notify && changed && typeof onChange === 'function') {
+        onChange(currentValue);
+      }
+    }
+
+    items.forEach(function (item, index) {
+      item.addEventListener('click', function () {
+        const val = item.dataset ? item.dataset.value : defaultValue;
+        setValue(val, true);
+      });
+      item.addEventListener('keydown', function (event) {
+        if (!items.length) {
+          return;
+        }
+        let nextIndex = -1;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+          nextIndex = (index + 1) % items.length;
+        } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+          nextIndex = (index - 1 + items.length) % items.length;
+        } else if (event.key === 'Home') {
+          nextIndex = 0;
+        } else if (event.key === 'End') {
+          nextIndex = items.length - 1;
+        }
+        if (nextIndex < 0) {
+          return;
+        }
+        if (typeof event.preventDefault === 'function') {
+          event.preventDefault();
+        }
+        const target = items[nextIndex];
+        if (target) {
+          if (typeof target.focus === 'function') {
+            target.focus();
+          }
+          setValue(target.dataset ? target.dataset.value : defaultValue, true);
+        }
+      });
+    });
+
+    syncDom();
+
+    return {
+      getValue: function () {
+        return currentValue;
+      },
+      setValue: function (val) {
+        setValue(val, false);
+      }
+    };
+  }
+
+  const AI_PERMISSION_HINTS = {
+    readOnly: '仅允许读取与检索文件',
+    readWrite: '允许读取与修改，禁止删除',
+    full: '包含读写与删除操作（受保护根目录除外）'
+  };
+
+  function updateAiPermissionHint(mode) {
+    const key = mode === 'readOnly' || mode === 'full' ? mode : 'readWrite';
+    if (aiPermissionHintTextEl) {
+      aiPermissionHintTextEl.textContent = AI_PERMISSION_HINTS[key];
+    } else if (aiPermissionHintEl) {
+      aiPermissionHintEl.textContent = AI_PERMISSION_HINTS[key];
+    }
+    if (aiPermissionHintEl) {
+      aiPermissionHintEl.classList.toggle('is-warn', key === 'full');
+    }
+  }
+
+  const aiPermissionModeControl = createSegmentedControl(
+    aiPermissionModeEl,
+    'readWrite',
+    function (nextMode) {
+      updateAiPermissionHint(nextMode);
+      postAiSettings();
+    }
+  );
+  updateAiPermissionHint('readWrite');
 
   const MIN_SETTINGS_HEIGHT = 110;
   const MIN_WORKSPACE_HEIGHT = 96;
@@ -261,6 +392,12 @@
     if (!splitActive || workspaceCollapsed) {
       settingsPane.style.height = '';
     } else {
+      const total = appEl ? appEl.clientHeight : window.innerHeight;
+      if (!total || total <= 0) {
+        settingsPane.style.height = '';
+        settingsScrollbar.update();
+        return;
+      }
       const target =
         savedSettingsHeight !== null
           ? clampSettingsHeight(savedSettingsHeight)
@@ -270,21 +407,46 @@
     settingsScrollbar.update();
   }
 
+  let persistedUrl = '';
+  let isConnectedState = false;
+  let busyState = false;
+
   function setWorkspaceLocationUi(location) {
-    const normalized = location === 'sidebar' ? 'sidebar' : 'explorer';
-    workspaceLocationSelect.value = normalized;
+    const normalized = location === 'explorer' ? 'explorer' : 'sidebar';
+    if (workspaceLocationSelect) {
+      workspaceLocationSelect.value = normalized;
+    }
     splitActive = normalized === 'sidebar';
     applySplitLayout();
   }
 
+  function updateConnectButton() {
+    if (!saveButton) {
+      return;
+    }
+    if (busyState) {
+      saveButton.disabled = true;
+      saveButton.classList.add('is-primary');
+      saveButton.textContent = '连接中…';
+      return;
+    }
+    saveButton.disabled = false;
+    const currentUrl = (urlInput ? urlInput.value : '').trim();
+    const urlModified = currentUrl !== persistedUrl.trim();
+    const showReconnect = isConnectedState && Boolean(currentUrl) && !urlModified;
+    saveButton.classList.toggle('is-primary', !showReconnect);
+    saveButton.textContent = showReconnect ? '重连' : '连接';
+  }
+
   function applyConnectedUi(connected) {
-    const isConnected = Boolean(connected);
+    isConnectedState = Boolean(connected);
     if (workspaceNewFileBtn) {
-      workspaceNewFileBtn.classList.toggle('hidden', !isConnected);
+      workspaceNewFileBtn.classList.toggle('hidden', !isConnectedState);
     }
     if (workspaceNewFolderBtn) {
-      workspaceNewFolderBtn.classList.toggle('hidden', !isConnected);
+      workspaceNewFolderBtn.classList.toggle('hidden', !isConnectedState);
     }
+    updateConnectButton();
   }
 
   if (paneSash) {
@@ -403,12 +565,21 @@
     }
   });
 
-  let busyState = false;
+  if (appEl && typeof ResizeObserver !== 'undefined') {
+    const appResizeObserver = new ResizeObserver(function () {
+      if (splitActive && !workspaceCollapsed && appEl.clientHeight > 0) {
+        applySplitLayout();
+      }
+    });
+    appResizeObserver.observe(appEl);
+  }
+
   function setBusy(busy) {
     busyState = Boolean(busy);
     buttons.forEach(function (button) {
       button.disabled = busyState;
     });
+    updateConnectButton();
   }
 
   function clampKeepAliveMinutes(raw) {
@@ -422,9 +593,16 @@
   function applyKeepAliveControls(enabled, intervalMinutes) {
     const isEnabled = enabled !== false;
     const minutes = clampKeepAliveMinutes(intervalMinutes);
-    keepAliveSelect.value = isEnabled ? 'true' : 'false';
-    keepAliveIntervalInput.value = String(minutes);
-    keepAliveIntervalInput.disabled = !isEnabled;
+    if (keepAliveInput) {
+      keepAliveInput.checked = isEnabled;
+    }
+    if (keepAliveIntervalInput) {
+      keepAliveIntervalInput.value = String(minutes);
+      keepAliveIntervalInput.disabled = !isEnabled;
+    }
+    if (keepAliveIntervalGroup) {
+      keepAliveIntervalGroup.classList.toggle('is-disabled', !isEnabled);
+    }
   }
 
   function send(type) {
@@ -436,10 +614,12 @@
       type: type,
       url: urlInput.value,
       remoteDir: remoteDirInput.value,
-      pathMode: pathModeSelect.value,
-      workspaceLocation: workspaceLocationSelect.value,
-      keepAlive: keepAliveSelect.value === 'true',
-      keepAliveIntervalMinutes: clampKeepAliveMinutes(keepAliveIntervalInput.value)
+      pathMode: pathModeSelect ? pathModeSelect.value : 'workspaceRelative',
+      workspaceLocation: workspaceLocationSelect ? workspaceLocationSelect.value : 'sidebar',
+      keepAlive: keepAliveInput ? Boolean(keepAliveInput.checked) : true,
+      keepAliveIntervalMinutes: clampKeepAliveMinutes(
+        keepAliveIntervalInput ? keepAliveIntervalInput.value : 10
+      )
     });
   }
 
@@ -451,18 +631,21 @@
 
     if (message.type === 'state') {
       const state = message.state || {};
-      urlInput.value = state.url || '';
+      persistedUrl = state.url || '';
+      urlInput.value = persistedUrl;
       remoteDirInput.value = state.remoteDir || '';
-      pathModeSelect.value = state.pathMode || 'workspaceRelative';
+      if (pathModeSelect) {
+        pathModeSelect.value = state.pathMode || 'workspaceRelative';
+      }
       applyKeepAliveControls(state.keepAlive, state.keepAliveIntervalMinutes);
       applyConnectedUi(state.connected);
-      setWorkspaceLocationUi(state.workspaceLocation || 'explorer');
+      setWorkspaceLocationUi(state.workspaceLocation || 'sidebar');
       settingsScrollbar.update();
       return;
     }
 
     if (message.type === 'workspaceLocation') {
-      setWorkspaceLocationUi(message.workspaceLocation || 'explorer');
+      setWorkspaceLocationUi(message.workspaceLocation || 'sidebar');
       return;
     }
 
@@ -521,7 +704,37 @@
 
   /* ---- Right slide-out settings drawer ---- */
 
+  const DRAWER_TRANSITION_FALLBACK_MS = 220;
   let settingsDrawerOpen = false;
+  let drawerCloseTimer;
+  let drawerTransitionHandler = null;
+
+  function cancelPendingDrawerHide() {
+    if (drawerCloseTimer !== undefined) {
+      clearTimeout(drawerCloseTimer);
+      drawerCloseTimer = undefined;
+    }
+    if (drawerTransitionHandler && settingsDrawer) {
+      settingsDrawer.removeEventListener('transitionend', drawerTransitionHandler);
+      drawerTransitionHandler = null;
+    }
+  }
+
+  function finishDrawerHide() {
+    cancelPendingDrawerHide();
+    if (settingsDrawerOpen) {
+      return;
+    }
+    if (settingsDrawer) {
+      settingsDrawer.classList.remove('is-animated');
+      settingsDrawer.setAttribute('hidden', '');
+    }
+    if (settingsDrawerBackdrop) {
+      settingsDrawerBackdrop.classList.remove('is-animated');
+      settingsDrawerBackdrop.setAttribute('hidden', '');
+    }
+  }
+
   function setSettingsDrawerOpen(open) {
     const next = Boolean(open);
     if (settingsDrawerOpen === next) {
@@ -529,17 +742,63 @@
     }
     settingsDrawerOpen = next;
     closeHelp();
+
+    if (next) {
+      cancelPendingDrawerHide();
+      const wasHidden = settingsDrawer ? settingsDrawer.hasAttribute('hidden') : false;
+      if (settingsDrawer) {
+        settingsDrawer.removeAttribute('hidden');
+        if (wasHidden) {
+          settingsDrawer.classList.remove('is-animated');
+        }
+      }
+      if (settingsDrawerBackdrop) {
+        settingsDrawerBackdrop.removeAttribute('hidden');
+        if (wasHidden) {
+          settingsDrawerBackdrop.classList.remove('is-animated');
+        }
+      }
+      if (wasHidden && settingsDrawer) {
+        // Commit the closed off-screen geometry before enabling the open transition.
+        void settingsDrawer.offsetWidth;
+      }
+      if (settingsDrawer) {
+        settingsDrawer.classList.add('is-animated', 'is-open');
+        settingsDrawer.setAttribute('aria-hidden', 'false');
+      }
+      if (settingsDrawerBackdrop) {
+        settingsDrawerBackdrop.classList.add('is-animated', 'is-open');
+        settingsDrawerBackdrop.setAttribute('aria-hidden', 'false');
+      }
+      if (drawerCloseBtn) {
+        drawerCloseBtn.focus();
+      }
+      drawerScrollbar.update();
+      window.requestAnimationFrame(drawerScrollbar.update);
+      return;
+    }
+
+    cancelPendingDrawerHide();
     if (settingsDrawer) {
-      settingsDrawer.classList.toggle('is-open', next);
-      settingsDrawer.setAttribute('aria-hidden', next ? 'false' : 'true');
+      settingsDrawer.classList.add('is-animated');
+      settingsDrawer.classList.remove('is-open');
+      settingsDrawer.setAttribute('aria-hidden', 'true');
     }
     if (settingsDrawerBackdrop) {
-      settingsDrawerBackdrop.classList.toggle('is-open', next);
-      settingsDrawerBackdrop.setAttribute('aria-hidden', next ? 'false' : 'true');
+      settingsDrawerBackdrop.classList.add('is-animated');
+      settingsDrawerBackdrop.classList.remove('is-open');
+      settingsDrawerBackdrop.setAttribute('aria-hidden', 'true');
     }
-    if (next && drawerCloseBtn) {
-      drawerCloseBtn.focus();
+
+    if (settingsDrawer) {
+      drawerTransitionHandler = function (event) {
+        if (event && event.target === settingsDrawer && event.propertyName === 'transform') {
+          finishDrawerHide();
+        }
+      };
+      settingsDrawer.addEventListener('transitionend', drawerTransitionHandler);
     }
+    drawerCloseTimer = setTimeout(finishDrawerHide, DRAWER_TRANSITION_FALLBACK_MS);
   }
 
   if (drawerCloseBtn) {
@@ -651,6 +910,8 @@
     return Math.round(safe / 1024) + 'K';
   }
 
+  const METRIC_KEYS = ['cpu', 'ram', 'gpu', 'disk', 'sessionDuration'];
+
   function applyMetricsIntervalControl(seconds) {
     if (!metricsIntervalSelect) {
       return;
@@ -664,10 +925,33 @@
     if (!existing) {
       const opt = document.createElement('option');
       opt.value = value;
-      opt.textContent = value === '0' ? '手动刷新（不自动轮询）' : '每 ' + value + ' 秒刷新';
+      opt.textContent = value === '0' ? '仅手动刷新' : '每 ' + value + ' 秒刷新';
       metricsIntervalSelect.appendChild(opt);
     }
     metricsIntervalSelect.value = value;
+  }
+
+  function syncMetricChipClass(checkbox) {
+    const parent = checkbox && checkbox.parentElement;
+    if (parent && parent.classList) {
+      parent.classList.toggle('is-checked', Boolean(checkbox.checked));
+    }
+  }
+
+  function updateMetricsStripCounts() {
+    const countFor = function (sel) {
+      return METRIC_KEYS.filter(function (k) {
+        return Boolean(sel && sel[k]);
+      }).length;
+    };
+    if (sidebarMetricsCount) {
+      sidebarMetricsCount.textContent =
+        countFor(metricsConfig && metricsConfig.sidebar) + '/' + METRIC_KEYS.length;
+    }
+    if (statusBarMetricsCount) {
+      statusBarMetricsCount.textContent =
+        countFor(metricsConfig && metricsConfig.statusBar) + '/' + METRIC_KEYS.length;
+    }
   }
 
   function applyMetricsConfigControls(config) {
@@ -677,13 +961,17 @@
       const key = checkbox.dataset.metricsKey;
       if (region && key && config[region]) {
         checkbox.checked = Boolean(config[region][key]);
+        syncMetricChipClass(checkbox);
       }
     });
+    updateMetricsStripCounts();
   }
 
   function createMetricRow(label, value, percent, tooltip, muted) {
+    const hasBar = typeof percent === 'number' && Number.isFinite(percent);
     const row = document.createElement('div');
-    row.className = 'metric-row' + (muted ? ' is-muted' : '');
+    row.className =
+      'metric-row' + (muted ? ' is-muted' : '') + (hasBar ? '' : ' is-barless');
     if (tooltip) {
       row.title = tooltip;
     }
@@ -703,7 +991,7 @@
     head.appendChild(valueEl);
     row.appendChild(head);
 
-    if (typeof percent === 'number' && Number.isFinite(percent)) {
+    if (hasBar) {
       const clamped = Math.min(100, Math.max(0, percent));
       const track = document.createElement('div');
       track.className = 'metric-bar-track';
@@ -753,6 +1041,22 @@
       } else {
         metricsDot.classList.add('is-connected');
         metricsDot.title = '已连接';
+      }
+    }
+
+    if (metricsStatusText) {
+      metricsStatusText.className = 'metrics-status-text';
+      if (!connected) {
+        metricsStatusText.textContent = '未连接';
+      } else if (metricsState.status === 'error') {
+        metricsStatusText.classList.add('is-error');
+        metricsStatusText.textContent = '采集异常';
+      } else if (metricsState.refreshing && !snap) {
+        metricsStatusText.classList.add('is-loading');
+        metricsStatusText.textContent = '采集中';
+      } else {
+        metricsStatusText.classList.add('is-connected');
+        metricsStatusText.textContent = '已连接';
       }
     }
 
@@ -916,7 +1220,7 @@
         }
         grid.appendChild(
           createMetricRow(
-            '时长',
+            '运行时长',
             fmtDuration(snap.sessionDurationMs),
             null,
             tipParts.join(' · '),
@@ -925,7 +1229,7 @@
         );
       } else {
         const tip = !snap ? unavailableTip : '会话时长暂不可用';
-        grid.appendChild(createMetricRow('时长', EMPTY_METRIC_VALUE, null, tip, true));
+        grid.appendChild(createMetricRow('运行时长', EMPTY_METRIC_VALUE, null, tip, true));
       }
     }
 
@@ -981,7 +1285,9 @@
       if (!region || !key || !metricsConfig[region]) {
         return;
       }
+      syncMetricChipClass(checkbox);
       metricsConfig[region][key] = checkbox.checked;
+      updateMetricsStripCounts();
       if (region === 'sidebar') {
         renderMetricsCard();
       }
@@ -1105,27 +1411,40 @@
         type: 'autosave',
         url: urlInput.value,
         remoteDir: remoteDirInput.value,
-        pathMode: pathModeSelect.value
+        pathMode: pathModeSelect ? pathModeSelect.value : 'workspaceRelative'
       });
     }, 250);
   }
 
+  urlInput.addEventListener('input', updateConnectButton);
   urlInput.addEventListener('change', scheduleAutosave);
   remoteDirInput.addEventListener('change', scheduleAutosave);
-  pathModeSelect.addEventListener('change', scheduleAutosave);
-  workspaceLocationSelect.addEventListener('change', function () {
-    setWorkspaceLocationUi(workspaceLocationSelect.value);
-    vscode.postMessage({
-      type: 'setWorkspaceLocation',
-      workspaceLocation: workspaceLocationSelect.value
+  if (pathModeSelect) {
+    pathModeSelect.addEventListener('change', scheduleAutosave);
+  }
+  if (workspaceLocationSelect) {
+    workspaceLocationSelect.addEventListener('change', function () {
+      const nextLocation = workspaceLocationSelect.value === 'explorer' ? 'explorer' : 'sidebar';
+      setWorkspaceLocationUi(nextLocation);
+      vscode.postMessage({
+        type: 'setWorkspaceLocation',
+        workspaceLocation: nextLocation
+      });
     });
-  });
+  }
 
   function postKeepAliveSettings() {
-    const enabled = keepAliveSelect.value === 'true';
-    const minutes = clampKeepAliveMinutes(keepAliveIntervalInput.value);
-    keepAliveIntervalInput.value = String(minutes);
-    keepAliveIntervalInput.disabled = !enabled;
+    const enabled = keepAliveInput ? Boolean(keepAliveInput.checked) : true;
+    const minutes = clampKeepAliveMinutes(
+      keepAliveIntervalInput ? keepAliveIntervalInput.value : 10
+    );
+    if (keepAliveIntervalInput) {
+      keepAliveIntervalInput.value = String(minutes);
+      keepAliveIntervalInput.disabled = !enabled;
+    }
+    if (keepAliveIntervalGroup) {
+      keepAliveIntervalGroup.classList.toggle('is-disabled', !enabled);
+    }
     vscode.postMessage({
       type: 'setKeepAlive',
       keepAlive: enabled,
@@ -1133,67 +1452,106 @@
     });
   }
 
-  keepAliveSelect.addEventListener('change', postKeepAliveSettings);
-  keepAliveIntervalInput.addEventListener('change', postKeepAliveSettings);
+  if (keepAliveInput) {
+    keepAliveInput.addEventListener('change', postKeepAliveSettings);
+  }
+  if (keepAliveIntervalInput) {
+    keepAliveIntervalInput.addEventListener('change', postKeepAliveSettings);
+  }
+
+  function syncAiEnabledVisuals(enabled) {
+    if (aiSubControlsEl) {
+      aiSubControlsEl.classList.toggle('is-inactive', !enabled);
+    }
+    if (aiCopyMcpConfigBtn) {
+      aiCopyMcpConfigBtn.classList.toggle('is-muted', !enabled);
+    }
+  }
 
   function applyAiControls(ai) {
     if (!ai) {
       return;
     }
     const enabled = Boolean(ai.enabled);
-    if (aiEnabledSelect) {
-      aiEnabledSelect.value = enabled ? 'true' : 'false';
+    if (aiEnabledInput) {
+      aiEnabledInput.checked = enabled;
     }
-    if (aiPermissionModeSelect) {
-      const mode =
-        ai.permissionMode === 'readOnly' || ai.permissionMode === 'full'
-          ? ai.permissionMode
-          : 'readWrite';
-      aiPermissionModeSelect.value = mode;
-    }
+    syncAiEnabledVisuals(enabled);
+    const mode =
+      ai.permissionMode === 'readOnly' || ai.permissionMode === 'full'
+        ? ai.permissionMode
+        : 'readWrite';
+    aiPermissionModeControl.setValue(mode);
+    updateAiPermissionHint(mode);
     if (aiAllowOutsideCheckbox) {
       aiAllowOutsideCheckbox.checked = Boolean(ai.allowOutsideRemoteDir);
     }
     if (aiBridgeStatusEl) {
-      aiBridgeStatusEl.className = 'ai-bridge-status';
+      aiBridgeStatusEl.className = 'ai-status-bar';
+      let labelText = '已停止';
+      let endpointText = '未监听端口';
       if (ai.running && ai.port) {
         aiBridgeStatusEl.classList.add('is-running');
-        aiBridgeStatusEl.textContent = '运行中 · 127.0.0.1:' + ai.port;
+        labelText = '运行中';
+        endpointText = '127.0.0.1:' + ai.port;
       } else if (enabled) {
         aiBridgeStatusEl.classList.add('is-starting');
-        aiBridgeStatusEl.textContent = '正在启动本地 MCP Bridge…';
+        labelText = '启动中';
+        endpointText = '正在启动本地 MCP Bridge…';
+      }
+      aiBridgeStatusEl.title = labelText + ' · ' + endpointText;
+      if (aiStatusLabelEl) {
+        aiStatusLabelEl.textContent = labelText;
+      }
+      if (aiBridgeStatusTextEl) {
+        aiBridgeStatusTextEl.textContent = endpointText;
       } else {
-        aiBridgeStatusEl.textContent = '未开启（开启后可供外部 MCP 客户端接入）';
+        aiBridgeStatusEl.textContent = labelText + ' · ' + endpointText;
       }
     }
   }
 
   function postAiSettings() {
+    const enabled = aiEnabledInput ? Boolean(aiEnabledInput.checked) : undefined;
+    if (typeof enabled === 'boolean') {
+      syncAiEnabledVisuals(enabled);
+    }
     vscode.postMessage({
       type: 'setAiSettings',
-      enabled: aiEnabledSelect ? aiEnabledSelect.value === 'true' : undefined,
-      permissionMode: aiPermissionModeSelect ? aiPermissionModeSelect.value : undefined,
-      allowOutsideRemoteDir: aiAllowOutsideCheckbox ? aiAllowOutsideCheckbox.checked : undefined
+      enabled: enabled,
+      permissionMode: aiPermissionModeControl.getValue(),
+      allowOutsideRemoteDir: aiAllowOutsideCheckbox
+        ? Boolean(aiAllowOutsideCheckbox.checked)
+        : undefined
     });
   }
 
-  if (aiEnabledSelect) {
-    aiEnabledSelect.addEventListener('change', postAiSettings);
-  }
-  if (aiPermissionModeSelect) {
-    aiPermissionModeSelect.addEventListener('change', postAiSettings);
+  if (aiEnabledInput) {
+    aiEnabledInput.addEventListener('change', postAiSettings);
   }
   if (aiAllowOutsideCheckbox) {
     aiAllowOutsideCheckbox.addEventListener('change', postAiSettings);
   }
+
+  let copyFeedbackTimer;
   if (aiCopyMcpConfigBtn) {
     aiCopyMcpConfigBtn.addEventListener('click', function () {
       vscode.postMessage({
         type: 'copyMcpConfig',
         format: aiMcpFormatSelect ? aiMcpFormatSelect.value : 'mcpServers'
       });
+      aiCopyMcpConfigBtn.classList.add('is-copied');
+      if (aiCopyMcpConfigLabelEl) {
+        clearTimeout(copyFeedbackTimer);
+        aiCopyMcpConfigLabelEl.textContent = '已复制 MCP 配置';
+        copyFeedbackTimer = setTimeout(function () {
+          aiCopyMcpConfigBtn.classList.remove('is-copied');
+          aiCopyMcpConfigLabelEl.textContent = '复制 MCP 配置';
+        }, 1800);
+      }
     });
   }
 
+  syncAiEnabledVisuals(false);
   vscode.postMessage({ type: 'ready' });
 })();

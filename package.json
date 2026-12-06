@@ -2,7 +2,7 @@
   "name": "kaggle-connector",
   "displayName": "Kaggle Connector",
   "description": "在 VS Code 中连接运行中的 Kaggle Jupyter 会话：支持批量上传本地文件/文件夹、浏览与管理远端工作区（在线编辑、下载、新建、重命名、复制与移动）、直接选用 Kaggle 远程内核，以及会话自动保活与内核工作目录同步。",
-  "version": "0.6.29",
+  "version": "0.6.35",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -223,7 +223,7 @@
           "type": "webview",
           "name": "Kaggle Workspace",
           "visibility": "visible",
-          "when": "config.kaggleConnector.workspaceLocation != 'sidebar'"
+          "when": "config.kaggleConnector.workspaceLocation == 'explorer'"
         }
       ]
     },
@@ -376,7 +376,7 @@
             "在资源管理器（Explorer）中显示 Kaggle Workspace。",
             "在 Kaggle Connector 侧栏的连接设置下方显示 Kaggle Workspace。"
           ],
-          "default": "explorer",
+          "default": "sidebar",
           "scope": "window",
           "description": "选择 Kaggle Workspace 目录树的显示位置。"
         },

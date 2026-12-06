@@ -6,7 +6,7 @@ export const WORKSPACE_VIEW_IDS: Record<WorkspaceLocation, string> = {
 };
 
 export function normalizeWorkspaceLocation(value: unknown): WorkspaceLocation {
-  return value === 'sidebar' ? 'sidebar' : 'explorer';
+  return value === 'explorer' ? 'explorer' : 'sidebar';
 }
 
 export function workspaceViewIdForLocation(location: WorkspaceLocation): string {

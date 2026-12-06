@@ -10,6 +10,7 @@ import {
 } from './core/errors';
 import { type RemoteSelectionItem } from './core/remoteActions';
 import { normalizeRemotePath } from './core/url';
+import { createCspNonce, renderWebviewStyleTag } from './core/webviewStyles';
 import {
   WORKSPACE_VIEW_IDS,
   type WorkspaceLocation
@@ -574,19 +575,20 @@ export class WorkspaceViewProvider
   }
 
   private html(webview: vscode.Webview): string {
-    const styleUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.options.extensionUri, 'media', 'workspace.css')
-    );
+    const stylePath = vscode.Uri.joinPath(this.options.extensionUri, 'media', 'workspace.css');
+    const styleUri = webview.asWebviewUri(stylePath);
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.options.extensionUri, 'media', 'workspace.js')
     );
+    const nonce = createCspNonce();
     const csp = [
       "default-src 'none'",
-      `style-src ${webview.cspSource}`,
+      `style-src 'nonce-${nonce}' ${webview.cspSource}`,
       `script-src ${webview.cspSource}`,
       'img-src data:',
       'font-src data:'
     ].join('; ');
+    const styleTag = renderWebviewStyleTag(stylePath.fsPath, styleUri.toString(), nonce);
 
     return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -594,7 +596,7 @@ export class WorkspaceViewProvider
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="${styleUri}">
+  ${styleTag}
   <title>Kaggle Workspace</title>
 </head>
 <body data-location="explorer">

@@ -6,14 +6,14 @@ import {
   workspaceViewIdForLocation
 } from '../src/core/workspaceLocation';
 
-test('normalizeWorkspaceLocation accepts sidebar and defaults everything else to explorer', () => {
+test('normalizeWorkspaceLocation accepts explorer and defaults everything else to sidebar', () => {
   assert.equal(normalizeWorkspaceLocation('sidebar'), 'sidebar');
   assert.equal(normalizeWorkspaceLocation('explorer'), 'explorer');
-  assert.equal(normalizeWorkspaceLocation(''), 'explorer');
-  assert.equal(normalizeWorkspaceLocation(undefined), 'explorer');
-  assert.equal(normalizeWorkspaceLocation(null), 'explorer');
-  assert.equal(normalizeWorkspaceLocation('unknown'), 'explorer');
-  assert.equal(normalizeWorkspaceLocation(123), 'explorer');
+  assert.equal(normalizeWorkspaceLocation(''), 'sidebar');
+  assert.equal(normalizeWorkspaceLocation(undefined), 'sidebar');
+  assert.equal(normalizeWorkspaceLocation(null), 'sidebar');
+  assert.equal(normalizeWorkspaceLocation('unknown'), 'sidebar');
+  assert.equal(normalizeWorkspaceLocation(123), 'sidebar');
 });
 
 test('workspaceViewIdForLocation maps each location to its distinct VS Code view id', () => {

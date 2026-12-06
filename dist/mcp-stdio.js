@@ -37530,7 +37530,7 @@ var package_default = {
   name: "kaggle-connector",
   displayName: "Kaggle Connector",
   description: "\u5728 VS Code \u4E2D\u8FDE\u63A5\u8FD0\u884C\u4E2D\u7684 Kaggle Jupyter \u4F1A\u8BDD\uFF1A\u652F\u6301\u6279\u91CF\u4E0A\u4F20\u672C\u5730\u6587\u4EF6/\u6587\u4EF6\u5939\u3001\u6D4F\u89C8\u4E0E\u7BA1\u7406\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF08\u5728\u7EBF\u7F16\u8F91\u3001\u4E0B\u8F7D\u3001\u65B0\u5EFA\u3001\u91CD\u547D\u540D\u3001\u590D\u5236\u4E0E\u79FB\u52A8\uFF09\u3001\u76F4\u63A5\u9009\u7528 Kaggle \u8FDC\u7A0B\u5185\u6838\uFF0C\u4EE5\u53CA\u4F1A\u8BDD\u81EA\u52A8\u4FDD\u6D3B\u4E0E\u5185\u6838\u5DE5\u4F5C\u76EE\u5F55\u540C\u6B65\u3002",
-  version: "0.6.29",
+  version: "0.6.35",
   publisher: "local-dev",
   license: "MIT",
   engines: {
@@ -40154,7 +40154,7 @@ function createKaggleMcpServer(options) {
 // src/bin/mcpStdio.ts
 var SERVER_INFO = {
   name: "kaggle-connector",
-  version: typeof package_default.version === "string" ? package_default.version : "0.6.29"
+  version: typeof package_default.version === "string" ? package_default.version : "0.6.35"
 };
 var BRIDGE_CALL_TIMEOUT_MS = 18e4;
 function parseArgs(argv) {
