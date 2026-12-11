@@ -2195,20 +2195,30 @@
         const text =
           rootMessage.reason === 'no-url'
             ? '尚未设置 Kaggle Jupyter URL。'
-            : '目录为空。';
+            : rootMessage.reason === 'disconnected'
+              ? '已断开 Kaggle 连接。'
+              : '目录为空。';
         const block = messageBlock(text, 'contents-empty');
-        if (rootMessage.reason === 'no-url') {
+        if (rootMessage.reason === 'no-url' || rootMessage.reason === 'disconnected') {
           const isSidebarLocation =
             document.body &&
             document.body.dataset &&
             document.body.dataset.location === 'sidebar';
           const actions = document.createElement('div');
           actions.className = 'empty-actions';
-          actions.appendChild(
-            createActionButton('设置 Jupyter URL', false, function () {
-              vscode.postMessage({ type: 'openUrlSettings' });
-            })
-          );
+          if (rootMessage.reason === 'no-url') {
+            actions.appendChild(
+              createActionButton('设置 Jupyter URL', false, function () {
+                vscode.postMessage({ type: 'openUrlSettings' });
+              })
+            );
+          } else {
+            actions.appendChild(
+              createActionButton('重新连接', false, function () {
+                vscode.postMessage({ type: 'reconnect' });
+              })
+            );
+          }
           if (!isSidebarLocation) {
             actions.appendChild(
               createActionButton('打开连接设置', true, function () {

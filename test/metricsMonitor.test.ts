@@ -333,3 +333,51 @@ test('session expiration error marks ConnectionState disconnected and tears down
 
   await manager.dispose();
 });
+
+test('collectSnapshotForAi fetches full metrics even when sidebar checkboxes are disabled and caches briefly', async () => {
+  const conn = new ConnectionState();
+  conn.syncUrl('https://example.test/proxy');
+  conn.markConnected(conn.captureTicket());
+
+  const { client, counts } = createMockClient();
+  const timers = createFakeTimers();
+  let fakeNow = 1_700_000_000_000;
+  const config: StatusMonitorConfig = {
+    refreshIntervalSeconds: 0,
+    sidebar: { cpu: false, ram: false, gpu: false, disk: false, sessionDuration: false },
+    statusBar: { cpu: false, ram: false, gpu: false, disk: false, sessionDuration: false }
+  };
+
+  const manager = new NotebookMetricsManager({
+    clientFactory: () => client,
+    loadUrl: async () => 'https://example.test/proxy',
+    getConfig: () => config,
+    getProbeTimeoutMs: () => 5000,
+    state: conn,
+    log: () => undefined,
+    now: () => fakeNow,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer
+  });
+
+  const snap1 = await manager.collectSnapshotForAi();
+  assert.ok(snap1);
+  assert.ok(snap1.cpu);
+  assert.ok(snap1.ram);
+  assert.ok(snap1.disk);
+  assert.equal(counts.channelExecCalls, 1);
+
+  // Within 15s cache window, non-refresh call reuses cached snapshot.
+  fakeNow += 5_000;
+  const snap2 = await manager.collectSnapshotForAi();
+  assert.equal(snap2?.collectedAt, snap1.collectedAt);
+  assert.equal(counts.channelExecCalls, 1);
+
+  // refresh: true forces fresh sampling.
+  fakeNow += 1_000;
+  const snap3 = await manager.collectSnapshotForAi({ refresh: true });
+  assert.ok(snap3);
+  assert.equal(counts.channelExecCalls, 2);
+
+  await manager.dispose();
+});

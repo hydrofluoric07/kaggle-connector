@@ -6,6 +6,7 @@ import { AiBridgeServer } from './aiBridgeServer';
 import { AiRemoteFileOps, type AiRemoteMutationEvent } from './aiRemoteOps';
 import type { JupyterClient } from './client';
 import {
+  getAiAllowCodeExecution,
   getAiAllowOutsideRemoteDir,
   getAiEnabled,
   getAiMaxReadBytes,
@@ -27,6 +28,7 @@ import {
 } from './core/aiPolicy';
 import type { ConnectionState } from './core/connectionState';
 import { shortError } from './core/errors';
+import type { MetricsMonitorState, NotebookMetricsSnapshot } from './core/notebookMetrics';
 import type { ProbeCoordinator } from './probe';
 import type { KaggleRemoteFileSystemProvider } from './remoteFs';
 
@@ -34,6 +36,7 @@ export interface AiBridgeUiState {
   enabled: boolean;
   permissionMode: AiPermissionMode;
   allowOutsideRemoteDir: boolean;
+  allowCodeExecution: boolean;
   running: boolean;
   port?: number;
   scriptPath: string;
@@ -45,6 +48,13 @@ export interface AiBridgeHostOptions {
   connectionState: ConnectionState;
   probes: ProbeCoordinator;
   remoteFs: KaggleRemoteFileSystemProvider;
+  metricsMonitor?: {
+    getState: () => MetricsMonitorState;
+    collectSnapshotForAi: (options?: {
+      refresh?: boolean;
+      signal?: AbortSignal;
+    }) => Promise<NotebookMetricsSnapshot | undefined>;
+  };
   onMutated: (event: AiRemoteMutationEvent) => void;
   onConnectionError: (error: unknown) => void;
   onDidChangeState?: (state: AiBridgeUiState) => void;
@@ -101,7 +111,7 @@ export class AiBridgeHost implements vscode.Disposable {
 
   constructor(private readonly options: AiBridgeHostOptions) {
     const pkg = options.context.extension.packageJSON as { version?: unknown } | undefined;
-    this.extensionVersion = typeof pkg?.version === 'string' ? pkg.version : '0.6.35';
+    this.extensionVersion = typeof pkg?.version === 'string' ? pkg.version : '0.6.39';
     this.stableScriptPath = path.join(
       options.context.globalStorageUri.fsPath,
       'bin',
@@ -116,10 +126,12 @@ export class AiBridgeHost implements vscode.Disposable {
           ? options.probes.probeFresh(url)
           : options.probes.probe(url),
       isConnected: () => options.connectionState.connected,
+      isManuallyDisconnected: () => options.connectionState.manuallyDisconnected,
       getSettings: () => ({
         remoteDir: getRemoteDir(),
         permissionMode: getAiPermissionMode(),
         allowOutsideRemoteDir: getAiAllowOutsideRemoteDir(),
+        allowCodeExecution: getAiAllowCodeExecution(),
         maxReadBytes: getAiMaxReadBytes(),
         pathMode: getPathMode(),
         exclude: getExclude(),
@@ -129,6 +141,12 @@ export class AiBridgeHost implements vscode.Disposable {
         retryCount: getRetryCount()
       }),
       getWorkspaceRoots: () => this.getWorkspaceRoots(),
+      getMetricsState: options.metricsMonitor
+        ? () => options.metricsMonitor!.getState()
+        : undefined,
+      getMetricsSnapshot: options.metricsMonitor
+        ? (opts) => options.metricsMonitor!.collectSnapshotForAi(opts)
+        : undefined,
       checkRemoteEditorConflict: (remotePath) =>
         options.remoteFs.getEditorConflictReason(remotePath),
       onMutated: (event) => {
@@ -156,10 +174,15 @@ export class AiBridgeHost implements vscode.Disposable {
       enabled: getAiEnabled(),
       permissionMode: getAiPermissionMode(),
       allowOutsideRemoteDir: getAiAllowOutsideRemoteDir(),
+      allowCodeExecution: getAiAllowCodeExecution(),
       running: Boolean(status?.running),
       port: status?.port,
       scriptPath: this.stableScriptPath
     };
+  }
+
+  async resetKernelSessions(): Promise<void> {
+    await this.ops.resetKernelSessions();
   }
 
   sync(): Promise<void> {
@@ -228,6 +251,7 @@ export class AiBridgeHost implements vscode.Disposable {
       `状态：${state.running ? `运行中（127.0.0.1:${state.port}）` : state.enabled ? '已启用但未启动' : '未开启'}`,
       `权限模式：${state.permissionMode}`,
       `允许访问工作目录外：${state.allowOutsideRemoteDir ? '是' : '否'}`,
+      `允许执行云端代码与控制内核：${state.allowCodeExecution ? '是' : '否'}`,
       `MCP 启动脚本：${state.scriptPath}`
     ];
     const choice = await vscode.window.showInformationMessage(
@@ -247,6 +271,7 @@ export class AiBridgeHost implements vscode.Disposable {
     this.mcpProviderDisposable?.dispose();
     this.mcpProviderDisposable = undefined;
     this.mcpProviderEmitter.dispose();
+    await this.ops.dispose().catch(() => undefined);
     if (this.server) {
       const target = this.server;
       this.server = undefined;
@@ -271,6 +296,7 @@ export class AiBridgeHost implements vscode.Disposable {
 
     const enabled = getAiEnabled();
     if (!enabled) {
+      await this.ops.resetKernelSessions().catch(() => undefined);
       if (this.server) {
         const target = this.server;
         this.server = undefined;

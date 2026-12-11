@@ -37530,7 +37530,7 @@ var package_default = {
   name: "kaggle-connector",
   displayName: "Kaggle Connector",
   description: "\u5728 VS Code \u4E2D\u8FDE\u63A5\u8FD0\u884C\u4E2D\u7684 Kaggle Jupyter \u4F1A\u8BDD\uFF1A\u652F\u6301\u6279\u91CF\u4E0A\u4F20\u672C\u5730\u6587\u4EF6/\u6587\u4EF6\u5939\u3001\u6D4F\u89C8\u4E0E\u7BA1\u7406\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF08\u5728\u7EBF\u7F16\u8F91\u3001\u4E0B\u8F7D\u3001\u65B0\u5EFA\u3001\u91CD\u547D\u540D\u3001\u590D\u5236\u4E0E\u79FB\u52A8\uFF09\u3001\u76F4\u63A5\u9009\u7528 Kaggle \u8FDC\u7A0B\u5185\u6838\uFF0C\u4EE5\u53CA\u4F1A\u8BDD\u81EA\u52A8\u4FDD\u6D3B\u4E0E\u5185\u6838\u5DE5\u4F5C\u76EE\u5F55\u540C\u6B65\u3002",
-  version: "0.6.35",
+  version: "0.6.39",
   publisher: "local-dev",
   license: "MIT",
   engines: {
@@ -37751,7 +37751,7 @@ var package_default = {
           type: "webview",
           name: "Kaggle Workspace",
           visibility: "visible",
-          when: "config.kaggleConnector.workspaceLocation != 'sidebar'"
+          when: "config.kaggleConnector.workspaceLocation == 'explorer'"
         }
       ]
     },
@@ -37904,7 +37904,7 @@ var package_default = {
             "\u5728\u8D44\u6E90\u7BA1\u7406\u5668\uFF08Explorer\uFF09\u4E2D\u663E\u793A Kaggle Workspace\u3002",
             "\u5728 Kaggle Connector \u4FA7\u680F\u7684\u8FDE\u63A5\u8BBE\u7F6E\u4E0B\u65B9\u663E\u793A Kaggle Workspace\u3002"
           ],
-          default: "explorer",
+          default: "sidebar",
           scope: "window",
           description: "\u9009\u62E9 Kaggle Workspace \u76EE\u5F55\u6811\u7684\u663E\u793A\u4F4D\u7F6E\u3002"
         },
@@ -38032,8 +38032,15 @@ var package_default = {
           scope: "window",
           description: '\u662F\u5426\u5141\u8BB8 AI \u901A\u8FC7 pathRoot="jupyterRoot" \u8BBF\u95EE\u5F53\u524D\u5DE5\u4F5C\u76EE\u5F55\uFF08REMOTE_DIR\uFF09\u4EE5\u5916\u7684 /kaggle/working \u8DEF\u5F84\u3002\u9ED8\u8BA4\u5173\u95ED\u4EE5\u9632\u6B62\u8BEF\u64CD\u4F5C\u5176\u4ED6\u76EE\u5F55\u3002'
         },
-        "kaggleConnector.ai.maxReadBytes": {
+        "kaggleConnector.ai.allowCodeExecution": {
           order: 203,
+          type: "boolean",
+          default: false,
+          scope: "window",
+          description: "\u662F\u5426\u5141\u8BB8 AI \u901A\u8FC7 MCP \u5728\u8FDC\u7AEF Kaggle \u5185\u6838\u6267\u884C Python/Shell \u4EE3\u7801\u3001\u8FD0\u884C Notebook Cell\u3001\u542F\u505C\u540E\u53F0\u957F\u4EFB\u52A1\u4EE5\u53CA\u4E2D\u65AD/\u91CD\u542F/\u5173\u95ED\u5185\u6838\u3002\u9ED8\u8BA4\u5173\u95ED\uFF1B\u53EA\u8BFB\u5DE5\u5177\uFF08\u786C\u4EF6\u76D1\u63A7\u3001/kaggle/input \u63A2\u7D22\u3001\u8FDC\u7AEF\u641C\u7D22\u3001\u65E5\u5FD7\u5C3E\u884C\u3001\u540C\u6B65\u5DEE\u5F02\u9884\u89C8\uFF09\u4E0D\u53D7\u6B64\u5F00\u5173\u9650\u5236\u3002"
+        },
+        "kaggleConnector.ai.maxReadBytes": {
+          order: 204,
           type: "number",
           default: 262144,
           minimum: 16384,
@@ -38049,7 +38056,7 @@ var package_default = {
     build: "node esbuild.mjs",
     watch: "node esbuild.mjs --watch",
     typecheck: "tsc --noEmit",
-    test: "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts test/aiPolicy.test.ts test/mcpProtocol.test.ts test/aiRemoteOps.test.ts test/aiBridgeServer.test.ts",
+    test: "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts test/aiPolicy.test.ts test/aiNotebook.test.ts test/aiKernelOps.test.ts test/mcpProtocol.test.ts test/aiRemoteOps.test.ts test/aiBridgeServer.test.ts",
     package: "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository"
   },
   dependencies: {
@@ -39801,22 +39808,35 @@ function isConnectionError(error62) {
 }
 
 // src/core/mcpProtocol.ts
-var KAGGLE_MCP_INSTRUCTIONS = "Kaggle Connector MCP \u5DE5\u5177\u76F4\u63A5\u64CD\u4F5C\u5F53\u524D VS Code \u4E2D\u5DF2\u8FDE\u63A5\u7684 Kaggle Jupyter \u4F1A\u8BDD\uFF08/kaggle/working\uFF09\u3002\u5EFA\u8BAE\u5148\u8C03\u7528 kaggle_status \u68C0\u67E5\u8FDE\u63A5\u4E0E\u5DE5\u4F5C\u76EE\u5F55\uFF1B\u4FEE\u6539\u5DF2\u6709\u4EE3\u7801\u4F18\u5148\u7528 kaggle_edit_file\uFF1B\u6536\u5230 SESSION_EXPIRED \u65F6\u8BF7\u63D0\u793A\u7528\u6237\u5728\u4FA7\u680F\u66F4\u65B0 Jupyter URL\u3002";
-var pathRootSchema = external_exports.enum(["remoteDir", "jupyterRoot"]).optional().describe(
-  "\u8DEF\u5F84\u89E3\u6790\u57FA\u51C6\uFF08\u9ED8\u8BA4 remoteDir\uFF1B\u4EC5\u5728\u8BBE\u7F6E\u5F00\u542F allowOutsideRemoteDir \u65F6\u5141\u8BB8 jupyterRoot\uFF09\u3002"
-);
+var KAGGLE_MCP_INSTRUCTIONS = 'Kaggle Connector MCP \u64CD\u4F5C\u5DF2\u8FDE\u63A5\u7684 Kaggle \u4F1A\u8BDD\uFF08/kaggle/working \u4E0E\u53EA\u8BFB /kaggle/input\uFF09\u3002\u5148\u7528 kaggle_status(includeMetrics:true) \u67E5\u8FDE\u63A5\u4E0E\u786C\u4EF6\uFF1B\u5217\u6570\u636E\u96C6\u7528 kaggle_list_dir(pathRoot:"kaggleInput") \u4E0E kaggle_inspect_data\uFF1B\u8BFB\u5C3E\u884C\u65E5\u5FD7\u7528 kaggle_read_file(tailLines)\uFF1B\u4E0A\u4F20\u524D\u7528 kaggle_upload(dryRun:true) \u9884\u89C8\u5DEE\u5F02\uFF1B\u6539\u4EE3\u7801\u7528 kaggle_edit_file\uFF1B\u64CD\u4F5C .ipynb \u7528 kaggle_notebook\uFF1B\u4EE3\u7801/\u540E\u53F0\u4EFB\u52A1/\u5185\u6838\u63A7\u5236\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\u3002\u6536\u5230 SESSION_EXPIRED \u8BF7\u63D0\u793A\u7528\u6237\u5728\u4FA7\u680F\u66F4\u65B0 Jupyter URL\u3002';
+var pathRootSchema = external_exports.enum(["remoteDir", "jupyterRoot"]).optional().describe("\u8DEF\u5F84\u57FA\u51C6\uFF08\u9ED8\u8BA4 remoteDir\uFF09");
+var kernelTargetSchema = external_exports.enum(["ai", "primary", "kernel"]).optional().describe("\u76EE\u6807\u5185\u6838\uFF1Aai\uFF08\u9ED8\u8BA4\u6258\u7BA1\u6301\u4E45\u5185\u6838\uFF09/ primary\uFF08\u4E3B Notebook\uFF09/ kernel\uFF08\u914D\u5408 kernelId\uFF09");
 var editItemSchema = external_exports.strictObject({
-  oldText: external_exports.string().min(1).describe("\u8981\u5339\u914D\u7684\u7CBE\u786E\u539F\u6587\u672C\u3002"),
-  newText: external_exports.string().describe("\u66FF\u6362\u540E\u7684\u65B0\u6587\u672C\u3002"),
-  expectedMatches: external_exports.number().int().min(1).optional().describe("\u671F\u671B\u7684\u5339\u914D\u6B21\u6570\u3002"),
-  replaceAll: external_exports.boolean().optional().describe("\u662F\u5426\u66FF\u6362\u5168\u90E8\u5339\u914D\u9879\u3002")
+  oldText: external_exports.string().min(1).describe("\u539F\u6587\u672C"),
+  newText: external_exports.string().describe("\u66FF\u6362\u6587\u672C"),
+  expectedMatches: external_exports.number().int().min(1).optional(),
+  replaceAll: external_exports.boolean().optional()
+});
+var notebookCellTypeSchema = external_exports.enum(["code", "markdown", "raw"]);
+var notebookCellOpSchema = external_exports.strictObject({
+  action: external_exports.enum(["replace", "insert", "delete", "move", "clearOutputs"]),
+  index: external_exports.number().int().min(0).optional().describe("0-based \u7D22\u5F15"),
+  fromIndex: external_exports.number().int().min(0).optional().describe("move \u6E90\u7D22\u5F15"),
+  toIndex: external_exports.number().int().min(0).optional().describe("move \u76EE\u6807\u7D22\u5F15"),
+  cellId: external_exports.string().min(1).optional().describe("\u6309 Cell ID \u5B9A\u4F4D"),
+  cellType: notebookCellTypeSchema.optional(),
+  source: external_exports.string().optional().describe("replace/insert \u6E90\u7801"),
+  clearOutputs: external_exports.boolean().optional(),
+  all: external_exports.boolean().optional().describe("clearOutputs \u6E05\u7A7A\u5168\u90E8")
 });
 var KAGGLE_MCP_TOOL_SPECS = [
   {
     name: "kaggle_status",
-    description: "\u67E5\u8BE2 Kaggle Connector \u5F53\u524D\u8FDE\u63A5\u72B6\u6001\u3001\u5DE5\u4F5C\u76EE\u5F55\uFF08REMOTE_DIR\uFF09\u3001AI \u6743\u9650\u6A21\u5F0F\u53CA\u8131\u654F\u540E\u7684\u670D\u52A1\u5668\u4FE1\u606F\u3002\u5EFA\u8BAE\u5728\u6267\u884C\u5176\u4ED6\u4E91\u7AEF\u64CD\u4F5C\u524D\u5148\u8C03\u7528\u786E\u8BA4\u4F1A\u8BDD\u5B58\u6D3B\u3002",
+    description: "\u67E5\u8BE2\u8FDE\u63A5\u72B6\u6001\u3001\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u6743\u9650\uFF1B\u8BBE includeMetrics=true \u53EF\u540C\u65F6\u83B7\u53D6 CPU/RAM/GPU \u663E\u5B58/\u78C1\u76D8\u53CA\u8DDD 12h \u4E0A\u9650\u9884\u4F30\u5269\u4F59\u65F6\u95F4\u3002",
     inputSchema: external_exports.strictObject({
-      freshProbe: external_exports.boolean().optional().describe("\u662F\u5426\u8DF3\u8FC7\u7F13\u5B58\u5E76\u7ACB\u5373\u5411 Kaggle \u53D1\u9001\u5B9E\u65F6\u63A2\u6D3B\u8BF7\u6C42\uFF08\u9ED8\u8BA4 false\uFF09\u3002")
+      freshProbe: external_exports.boolean().optional().describe("\u8DF3\u8FC7\u7F13\u5B58\u5B9E\u65F6\u63A2\u6D3B"),
+      includeMetrics: external_exports.boolean().optional().describe("\u662F\u5426\u9644\u5E26\u786C\u4EF6\u4E0E\u8FD0\u884C\u72B6\u6001\u6307\u6807"),
+      refreshMetrics: external_exports.boolean().optional().describe("\u5F3A\u5236\u91CD\u65B0\u91C7\u96C6\u786C\u4EF6\u6307\u6807\uFF08\u9690\u542B includeMetrics=true\uFF09")
     }),
     annotations: {
       readOnlyHint: true,
@@ -39827,16 +39847,14 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_list_dir",
-    description: "\u5217\u51FA Kaggle \u4E91\u7AEF\u76EE\u5F55\u5185\u5BB9\uFF08\u9ED8\u8BA4\u5217\u51FA\u5F53\u524D\u914D\u7F6E\u7684 REMOTE_DIR\uFF09\u3002\u652F\u6301\u53EF\u9009\u9012\u5F52\u53CA\u6700\u5927\u6761\u76EE/\u6DF1\u5EA6\u9650\u5236\uFF0C\u9ED8\u8BA4\u8FC7\u6EE4 .ipynb_checkpoints \u7B49\u7CFB\u7EDF\u76EE\u5F55\u3002",
+    description: '\u5217\u51FA\u8FDC\u7AEF\u76EE\u5F55\u5185\u5BB9\uFF1BpathRoot="kaggleInput" \u53EF\u53EA\u8BFB\u5217\u51FA /kaggle/input \u6302\u8F7D\u6570\u636E\u96C6\u3002',
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().optional().describe(
-        "\u8FDC\u7AEF\u76EE\u5F55\u8DEF\u5F84\uFF08\u9ED8\u8BA4\u76F8\u5BF9 REMOTE_DIR\uFF1B\u7559\u7A7A\u5219\u5217\u51FA REMOTE_DIR \u6839\u76EE\u5F55\uFF1B\u82E5\u5DF2\u5305\u542B REMOTE_DIR \u524D\u7F00\u4F1A\u81EA\u52A8\u8BC6\u522B\uFF09\u3002"
-      ),
-      recursive: external_exports.boolean().optional().describe("\u662F\u5426\u9012\u5F52\u5217\u51FA\u5B50\u76EE\u5F55\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      maxDepth: external_exports.number().int().min(1).max(5).optional().describe("\u9012\u5F52\u65F6\u7684\u6700\u5927\u6DF1\u5EA6\uFF08\u9ED8\u8BA4 2\uFF0C\u6700\u5927 5\uFF1B\u4EC5 recursive=true \u65F6\u751F\u6548\uFF09\u3002"),
-      maxEntries: external_exports.number().int().min(1).max(1e3).optional().describe("\u6700\u591A\u8FD4\u56DE\u7684\u6761\u76EE\u6570\uFF0C\u8D85\u51FA\u4F1A\u6807\u8BB0 truncated=true\uFF08\u9ED8\u8BA4 200\uFF0C\u6700\u5927 1000\uFF09\u3002"),
-      includeSystem: external_exports.boolean().optional().describe("\u662F\u5426\u5305\u542B .ipynb_checkpoints \u548C .virtual_documents\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      pathRoot: pathRootSchema
+      path: external_exports.string().optional().describe("\u5B50\u8DEF\u5F84\uFF08\u7559\u7A7A\u4E3A\u57FA\u51C6\u6839\u76EE\u5F55\uFF09"),
+      pathRoot: external_exports.enum(["remoteDir", "jupyterRoot", "kaggleInput"]).optional().describe("\u8DEF\u5F84\u57FA\u51C6\uFF08\u9ED8\u8BA4 remoteDir\uFF1BkaggleInput \u4E3A\u53EA\u8BFB /kaggle/input\uFF09"),
+      recursive: external_exports.boolean().optional(),
+      maxDepth: external_exports.number().int().min(1).max(5).optional(),
+      maxEntries: external_exports.number().int().min(1).max(1e3).optional(),
+      includeSystem: external_exports.boolean().optional()
     }),
     annotations: {
       readOnlyHint: true,
@@ -39847,9 +39865,9 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_stat",
-    description: "\u83B7\u53D6 Kaggle \u4E91\u7AEF\u5355\u4E2A\u6587\u4EF6\u6216\u76EE\u5F55\u7684\u5143\u4FE1\u606F\uFF08\u662F\u5426\u5B58\u5728\u3001\u7C7B\u578B\u3001\u5B57\u8282\u5927\u5C0F\u3001\u4FEE\u6539\u65F6\u95F4\u3001\u662F\u5426\u53EF\u5199\uFF09\u3002",
+    description: "\u83B7\u53D6\u8FDC\u7AEF\u5355\u4E2A\u6587\u4EF6\u6216\u76EE\u5F55\u5143\u4FE1\u606F\uFF08\u5B58\u5728\u6027\u3001\u7C7B\u578B\u3001\u5927\u5C0F\u3001\u4FEE\u6539\u65F6\u95F4\u3001\u53EF\u5199\u6027\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84\uFF08\u76F8\u5BF9 REMOTE_DIR \u6216\u5DF2\u5E26 REMOTE_DIR \u524D\u7F00\uFF09\u3002"),
+      path: external_exports.string().min(1),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -39861,13 +39879,14 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_read_file",
-    description: "\u8BFB\u53D6 Kaggle \u4E91\u7AEF\u6587\u672C\u6587\u4EF6\u6216 Notebook\uFF08.ipynb\uFF09\u3002\u652F\u6301\u6309\u884C\u5206\u9875\uFF08startLine/endLine\uFF09\u4E0E\u5B57\u8282\u4E0A\u9650\u622A\u65AD\uFF1B\u81EA\u52A8\u62D2\u7EDD\u4E8C\u8FDB\u5236\u6587\u4EF6\u5E76\u63D0\u793A\u6539\u7528 kaggle_download\uFF1B\u8BFB\u53D6 .ipynb \u65F6\u9ED8\u8BA4\u5F00\u542F stripOutputs=true \u4EE5\u5254\u9664\u5927\u4F53\u79EF Base64 \u56FE\u7247\u8F93\u51FA\u3002",
+    description: "\u8BFB\u53D6\u8FDC\u7AEF\u6587\u672C\u6216 .ipynb\uFF08\u9ED8\u8BA4 stripOutputs=true\uFF09\uFF1B\u4F20 tailLines \u53EF\u76F4\u63A5 O(tail) \u8BFB\u5927\u65E5\u5FD7\u672B\u5C3E\u884C\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u6587\u4EF6\u8DEF\u5F84\uFF08\u76F8\u5BF9 REMOTE_DIR \u6216\u5DF2\u5E26 REMOTE_DIR \u524D\u7F00\uFF09\u3002"),
-      startLine: external_exports.number().int().min(1).optional().describe("\u8D77\u59CB\u884C\u53F7\uFF081-based\uFF0C\u9ED8\u8BA4 1\uFF09\u3002"),
-      endLine: external_exports.number().int().min(1).optional().describe("\u7ED3\u675F\u884C\u53F7\uFF081-based\uFF0C\u5305\u542B\u8BE5\u884C\uFF09\u3002"),
-      maxBytes: external_exports.number().int().min(1024).optional().describe("\u672C\u6B21\u6700\u591A\u8FD4\u56DE\u7684 UTF-8 \u5B57\u8282\u6570\uFF08\u53D7\u63D2\u4EF6 kaggleConnector.ai.maxReadBytes \u4E0A\u9650\u7EA6\u675F\uFF09\u3002"),
-      stripOutputs: external_exports.boolean().optional().describe("\u8BFB\u53D6 .ipynb \u65F6\u662F\u5426\u5265\u79BB\u5927\u4F53\u79EF\u56FE\u7247/\u957F\u6D41\u5F0F\u8F93\u51FA\u4EE5\u8282\u7701\u4E0A\u4E0B\u6587\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
+      path: external_exports.string().min(1),
+      startLine: external_exports.number().int().min(1).optional(),
+      endLine: external_exports.number().int().min(1).optional(),
+      tailLines: external_exports.number().int().min(1).max(500).optional().describe("\u8BFB\u53D6\u672B\u5C3E N \u884C\uFF08\u5FFD\u7565 startLine/endLine\uFF09"),
+      maxBytes: external_exports.number().int().min(1024).optional(),
+      stripOutputs: external_exports.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -39879,13 +39898,13 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_write_file",
-    description: "\u5728 Kaggle \u4E91\u7AEF\u65B0\u5EFA\u6216\u8986\u5199\u6587\u672C\u6587\u4EF6\u3002\u9ED8\u8BA4 overwrite=false \u9632\u6B62\u8BEF\u8986\u76D6\uFF1B\u4FEE\u6539\u5DF2\u6709\u5927\u6587\u4EF6\u5EFA\u8BAE\u4F18\u5148\u4F7F\u7528 kaggle_edit_file\u3002",
+    description: "\u65B0\u5EFA\u6216\u8986\u5199\u8FDC\u7AEF\u6587\u672C\u6587\u4EF6\uFF08\u9ED8\u8BA4 overwrite=false\uFF1B\u7A7A .ipynb \u81EA\u52A8\u751F\u6210 nbformat v4\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u76EE\u6807\u6587\u4EF6\u8DEF\u5F84\u3002"),
-      content: external_exports.string().describe("\u8981\u5199\u5165\u7684\u5B8C\u6574 UTF-8 \u6587\u672C\u5185\u5BB9\u3002\u65B0\u5EFA\u7A7A .ipynb \u65F6\u53EF\u4F20\u7A7A\u5B57\u7B26\u4E32\u81EA\u52A8\u751F\u6210\u5408\u6CD5 nbformat v4 \u9AA8\u67B6\u3002"),
-      overwrite: external_exports.boolean().optional().describe("\u76EE\u6807\u6587\u4EF6\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u5141\u8BB8\u8986\u76D6\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      createParents: external_exports.boolean().optional().describe("\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u65F6\u662F\u5426\u81EA\u52A8\u9010\u7EA7\u521B\u5EFA\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
-      expectedMtime: external_exports.number().optional().describe("\u53EF\u9009\u4E50\u89C2\u9501\uFF1A\u4EC5\u5F53\u8FDC\u7AEF\u5F53\u524D\u4FEE\u6539\u65F6\u95F4\u6233\uFF08epoch ms\uFF09\u4E0E\u8BE5\u503C\u4E00\u81F4\u65F6\u624D\u8986\u76D6\u3002"),
+      path: external_exports.string().min(1),
+      content: external_exports.string(),
+      overwrite: external_exports.boolean().optional(),
+      createParents: external_exports.boolean().optional(),
+      expectedMtime: external_exports.number().optional().describe("\u4E50\u89C2\u9501 epoch ms"),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -39897,15 +39916,15 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_edit_file",
-    description: "\u5BF9 Kaggle \u4E91\u7AEF\u5DF2\u6709\u6587\u672C\u6587\u4EF6\u6267\u884C\u7CBE\u51C6\u641C\u7D22\u66FF\u6362\uFF08search-and-replace\uFF09\uFF0C\u907F\u514D\u91CD\u5199\u6574\u6587\u4EF6\u3002\u53EF\u4F20\u5355\u4E2A oldText/newText \u6216\u6279\u91CF edits \u6570\u7EC4\uFF1B\u5339\u914D\u6570\u4E0D\u7B26\u671F\u671B\u65F6\u76F4\u63A5\u62A5\u9519\u800C\u4E0D\u5199\u5165\u3002",
+    description: "\u5BF9\u8FDC\u7AEF\u6587\u672C\u6587\u4EF6\u6267\u884C\u7CBE\u51C6\u641C\u7D22\u66FF\u6362\uFF08\u5355\u5904 oldText/newText \u6216\u6279\u91CF edits\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u6587\u4EF6\u8DEF\u5F84\u3002"),
-      oldText: external_exports.string().optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u8981\u5339\u914D\u7684\u7CBE\u786E\u539F\u6587\u672C\uFF08\u4E0E edits \u4E8C\u9009\u4E00\uFF09\u3002"),
-      newText: external_exports.string().optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u7684\u65B0\u6587\u672C\uFF08\u4E0E oldText \u642D\u914D\u4F7F\u7528\uFF09\u3002"),
-      expectedMatches: external_exports.number().int().min(1).optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u671F\u671B\u7684\u5339\u914D\u6B21\u6570\uFF08\u9ED8\u8BA4 1\uFF0C\u5F53 replaceAll=true \u4E14\u672A\u6307\u5B9A\u65F6\u66FF\u6362\u5168\u90E8\uFF09\u3002"),
-      replaceAll: external_exports.boolean().optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u662F\u5426\u66FF\u6362\u5168\u90E8\u5339\u914D\u9879\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      edits: external_exports.array(editItemSchema).min(1).optional().describe("\u6309\u987A\u5E8F\u6267\u884C\u7684\u6279\u91CF\u66FF\u6362\u5217\u8868\u3002"),
-      expectedMtime: external_exports.number().optional().describe("\u53EF\u9009\u4E50\u89C2\u9501\uFF1A\u8FDC\u7AEF\u6587\u4EF6\u5F53\u524D lastModified\uFF08epoch ms\uFF09\u4E0E\u8BE5\u503C\u4E0D\u7B26\u65F6\u4E2D\u6B62\u5199\u5165\u3002"),
+      path: external_exports.string().min(1),
+      oldText: external_exports.string().optional(),
+      newText: external_exports.string().optional(),
+      expectedMatches: external_exports.number().int().min(1).optional(),
+      replaceAll: external_exports.boolean().optional(),
+      edits: external_exports.array(editItemSchema).min(1).optional(),
+      expectedMtime: external_exports.number().optional().describe("\u4E50\u89C2\u9501 epoch ms"),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -39916,59 +39935,16 @@ var KAGGLE_MCP_TOOL_SPECS = [
     }
   },
   {
-    name: "kaggle_mkdir",
-    description: "\u5728 Kaggle \u4E91\u7AEF\u9012\u5F52\u521B\u5EFA\u76EE\u5F55\uFF08\u5DF2\u5B58\u5728\u65F6\u5E42\u7B49\u6210\u529F\uFF09\u3002",
+    name: "kaggle_fs_op",
+    description: "\u8FDC\u7AEF\u6587\u4EF6\u7CFB\u7EDF\u7BA1\u7406\uFF1Amkdir\uFF08\u9700 path\uFF09\u3001move/copy\uFF08\u9700 from/to\uFF0C\u8986\u76D6\u9700 full\uFF09\u3001delete\uFF08\u9700 path \u4E14\u9700 full\uFF0C\u5220\u975E\u7A7A\u76EE\u5F55\u9700 recursive=true\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8981\u521B\u5EFA\u7684\u8FDC\u7AEF\u76EE\u5F55\u8DEF\u5F84\u3002"),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true
-    }
-  },
-  {
-    name: "kaggle_move",
-    description: "\u79FB\u52A8\u6216\u91CD\u547D\u540D Kaggle \u4E91\u7AEF\u6587\u4EF6/\u76EE\u5F55\u3002\u9ED8\u8BA4\u7981\u6B62\u8986\u76D6\u5DF2\u6709\u76EE\u6807\u3002",
-    inputSchema: external_exports.strictObject({
-      from: external_exports.string().min(1).describe("\u6E90\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      to: external_exports.string().min(1).describe("\u76EE\u6807\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      overwrite: external_exports.boolean().optional().describe("\u76EE\u6807\u8DEF\u5F84\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u5148\u5220\u9664\u76EE\u6807\u518D\u79FB\u52A8\uFF08\u9ED8\u8BA4 false\uFF1B\u8986\u76D6\u5220\u9664\u9700\u8981 full \u6743\u9650\uFF09\u3002"),
-      createParents: external_exports.boolean().optional().describe("\u76EE\u6807\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u65F6\u662F\u5426\u81EA\u52A8\u521B\u5EFA\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true
-    }
-  },
-  {
-    name: "kaggle_copy",
-    description: "\u590D\u5236 Kaggle \u4E91\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u5230\u65B0\u8DEF\u5F84\u3002\u53D7\u5355\u6B21\u6700\u5927\u6587\u4EF6\u6570\uFF08\u9ED8\u8BA4 100\uFF09\u548C\u603B\u5927\u5C0F\uFF08\u9ED8\u8BA4 100 MB\uFF09\u4FDD\u62A4\u4EE5\u9632\u957F\u8017\u65F6\u963B\u585E\u3002",
-    inputSchema: external_exports.strictObject({
-      from: external_exports.string().min(1).describe("\u6E90\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      to: external_exports.string().min(1).describe("\u76EE\u6807\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      overwrite: external_exports.boolean().optional().describe("\u76EE\u6807\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u8986\u76D6\uFF08\u9ED8\u8BA4 false\uFF1B\u8986\u76D6\u5DF2\u6709\u76EE\u6807\u9700\u8981 full \u6743\u9650\uFF09\u3002"),
-      createParents: external_exports.boolean().optional().describe("\u76EE\u6807\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u65F6\u662F\u5426\u81EA\u52A8\u521B\u5EFA\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true
-    }
-  },
-  {
-    name: "kaggle_delete",
-    description: "\u5220\u9664 Kaggle \u4E91\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\uFF08\u4E0D\u53EF\u6062\u590D\uFF09\u3002\u4EC5\u5728\u63D2\u4EF6\u6743\u9650\u6A21\u5F0F\u4E3A full \u65F6\u53EF\u7528\uFF1B\u7981\u6B62\u5220\u9664 Jupyter \u6839\u76EE\u5F55\u4E0E REMOTE_DIR \u6839\u76EE\u5F55\uFF1B\u5220\u9664\u975E\u7A7A\u76EE\u5F55\u5FC5\u987B\u663E\u5F0F\u8BBE\u7F6E recursive=true\u3002",
-    inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8981\u5220\u9664\u7684\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84\u3002"),
-      recursive: external_exports.boolean().optional().describe("\u5220\u9664\u76EE\u5F55\u65F6\u662F\u5426\u9012\u5F52\u5220\u9664\u5176\u5185\u5BB9\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
+      action: external_exports.enum(["mkdir", "move", "copy", "delete"]),
+      path: external_exports.string().min(1).optional().describe("mkdir/delete \u76EE\u6807\u8DEF\u5F84"),
+      from: external_exports.string().min(1).optional().describe("move/copy \u6E90\u8DEF\u5F84"),
+      to: external_exports.string().min(1).optional().describe("move/copy \u76EE\u6807\u8DEF\u5F84"),
+      overwrite: external_exports.boolean().optional(),
+      createParents: external_exports.boolean().optional(),
+      recursive: external_exports.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -39979,14 +39955,55 @@ var KAGGLE_MCP_TOOL_SPECS = [
     }
   },
   {
-    name: "kaggle_upload",
-    description: "\u5C06\u672C\u5730 VS Code \u5DE5\u4F5C\u533A\u5185\u7684\u6587\u4EF6\u6216\u6587\u4EF6\u5939\u589E\u91CF\u4E0A\u4F20\u5230 Kaggle \u4E91\u7AEF\u3002\u81EA\u52A8\u5E94\u7528\u63D2\u4EF6\u6392\u9664\u89C4\u5219\u3001\u8DF3\u8FC7\u7B26\u53F7\u94FE\u63A5\u4E0E\u5927\u5C0F\u4E0A\u9650\uFF0C\u652F\u6301\u589E\u91CF\u8DF3\u8FC7\u672A\u4FEE\u6539\u6587\u4EF6\u4E0E\u51B2\u7A81\u7B56\u7565\u3002",
+    name: "kaggle_search_files",
+    description: "\u5728\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u5185\u6309\u6587\u4EF6\u540D glob\uFF08namePattern\uFF09\u6216\u5185\u5BB9\u5B57\u9762/\u6B63\u5219\uFF08query\uFF09\u641C\u7D22\u6587\u4EF6\u3002",
     inputSchema: external_exports.strictObject({
-      localPaths: external_exports.array(external_exports.string().min(1)).min(1).describe("\u8981\u4E0A\u4F20\u7684\u672C\u5730\u6587\u4EF6\u6216\u6587\u4EF6\u5939\u8DEF\u5F84\u5217\u8868\uFF08\u76F8\u5BF9\u5F53\u524D\u5DE5\u4F5C\u533A\u6839\u6216\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u5FC5\u987B\u4F4D\u4E8E\u5F53\u524D\u6253\u5F00\u7684 VS Code \u5DE5\u4F5C\u533A\u5185\uFF09\u3002"),
-      remoteTargetDir: external_exports.string().optional().describe("\u53EF\u9009\u8FDC\u7AEF\u76EE\u6807\u76EE\u5F55\uFF08\u9ED8\u8BA4\u4F7F\u7528\u5F53\u524D REMOTE_DIR\uFF09\u3002"),
-      pathMode: external_exports.enum(["workspaceRelative", "basename"]).optional().describe("\u8FDC\u7AEF\u8DEF\u5F84\u8BA1\u7B97\u65B9\u5F0F\uFF08\u9ED8\u8BA4\u9075\u5FAA\u63D2\u4EF6\u8BBE\u7F6E kaggleConnector.pathMode\uFF09\u3002"),
-      skipUnchanged: external_exports.boolean().optional().describe("\u662F\u5426\u8DF3\u8FC7\u8FDC\u7AEF\u672A\u4FEE\u6539\u6587\u4EF6\uFF08\u9ED8\u8BA4\u9075\u5FAA\u63D2\u4EF6\u8BBE\u7F6E\uFF09\u3002"),
-      conflictPolicy: external_exports.enum(["skipNewer", "overwrite", "fail"]).optional().describe("\u8FDC\u7AEF\u6587\u4EF6\u6BD4\u672C\u5730\u65B0\u65F6\u7684\u5904\u7406\u7B56\u7565\uFF08\u9ED8\u8BA4 skipNewer\uFF1B\u4E0D\u4F1A\u5F39\u963B\u585E\u5F39\u7A97\uFF09\u3002"),
+      path: external_exports.string().optional(),
+      namePattern: external_exports.string().optional(),
+      query: external_exports.string().optional(),
+      isRegex: external_exports.boolean().optional(),
+      caseSensitive: external_exports.boolean().optional(),
+      includeGlobs: external_exports.array(external_exports.string().min(1)).max(20).optional(),
+      excludeGlobs: external_exports.array(external_exports.string().min(1)).max(20).optional(),
+      maxResults: external_exports.number().int().min(1).max(200).optional(),
+      contextLines: external_exports.number().int().min(0).max(3).optional(),
+      pathRoot: pathRootSchema
+    }),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_inspect_data",
+    description: '\u53EA\u8BFB\u9884\u89C8\u6570\u636E\u6587\u4EF6\u6216\u76EE\u5F55\uFF08CSV/TSV/Parquet/Feather/JSON/JSONL/NPY/NPZ/\u56FE\u7247/\u76EE\u5F55\u7EDF\u8BA1\uFF09\uFF0C\u9ED8\u8BA4 root="kaggleInput"\uFF1B\u56FE\u7247\u53EF\u8BBE returnImage=true \u770B\u7F29\u7565\u56FE\u3002',
+    inputSchema: external_exports.strictObject({
+      path: external_exports.string().min(1),
+      root: external_exports.enum(["kaggleInput", "remoteDir", "jupyterRoot"]).optional(),
+      sampleRows: external_exports.number().int().min(1).max(20).optional(),
+      delimiter: external_exports.string().max(4).optional(),
+      returnImage: external_exports.boolean().optional()
+    }),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_upload",
+    description: "\u589E\u91CF\u4E0A\u4F20\u672C\u5730\u5DE5\u4F5C\u533A\u6587\u4EF6/\u76EE\u5F55\u5230 Kaggle\uFF1B\u8BBE dryRun=true \u4EC5\u6267\u884C\u53EA\u8BFB\u5DEE\u5F02\u9884\u89C8\uFF08\u8FD4\u56DE\u65B0\u589E/\u4FEE\u6539/\u672A\u53D8/\u51B2\u7A81\u53CA\u53EF\u9009 remoteOnly\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      localPaths: external_exports.array(external_exports.string().min(1)).min(1).describe("\u672C\u5730\u5DE5\u4F5C\u533A\u5185\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84"),
+      remoteTargetDir: external_exports.string().optional(),
+      pathMode: external_exports.enum(["workspaceRelative", "basename"]).optional(),
+      skipUnchanged: external_exports.boolean().optional(),
+      conflictPolicy: external_exports.enum(["skipNewer", "overwrite", "fail"]).optional(),
+      dryRun: external_exports.boolean().optional().describe("\u4E3A true \u65F6\u4EC5\u9884\u89C8\u5DEE\u5F02\u4E0D\u5199\u5165"),
+      includeRemoteOnly: external_exports.boolean().optional().describe("dryRun \u65F6\u5217\u51FA\u8FDC\u7AEF\u72EC\u6709\u6587\u4EF6"),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -39998,18 +40015,123 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_download",
-    description: "\u5C06 Kaggle \u4E91\u7AEF\u7684\u6587\u4EF6\u6216\u76EE\u5F55\u4E0B\u8F7D\u5230\u672C\u5730 VS Code \u5DE5\u4F5C\u533A\u6307\u5B9A\u76EE\u5F55\uFF08\u81EA\u52A8\u542F\u7528\u5927\u6587\u4EF6 /files \u539F\u59CB\u6D41\u4F18\u5316\u4E0E\u5E76\u53D1\u91CD\u8BD5\uFF09\u3002\u672C\u5730\u76EE\u6807\u5FC5\u987B\u4F4D\u4E8E\u5F53\u524D\u5DE5\u4F5C\u533A\u5185\u3002",
+    description: "\u5C06\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u4E0B\u8F7D\u5230\u672C\u5730 VS Code \u5DE5\u4F5C\u533A\u8DEF\u5F84\u3002",
     inputSchema: external_exports.strictObject({
-      remotePath: external_exports.string().min(1).describe("\u8981\u4E0B\u8F7D\u7684\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84\u3002"),
-      localPath: external_exports.string().min(1).describe(
-        "\u672C\u5730\u4FDD\u5B58\u8DEF\u5F84\uFF08\u76F8\u5BF9\u5F53\u524D\u5DE5\u4F5C\u533A\u6839\u6216\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u5FC5\u987B\u4F4D\u4E8E\u5F53\u524D\u6253\u5F00\u7684 VS Code \u5DE5\u4F5C\u533A\u5185\uFF09\u3002\u4E0B\u8F7D\u5355\u4E2A\u6587\u4EF6\u65F6\u53EF\u4F20\u76EE\u6807\u6587\u4EF6\u8DEF\u5F84\u6216\u5DF2\u6709\u76EE\u5F55\u8DEF\u5F84\uFF1B\u4E0B\u8F7D\u76EE\u5F55\u65F6\u4E3A\u672C\u5730\u76EE\u6807\u76EE\u5F55\u3002"
-      ),
-      overwrite: external_exports.boolean().optional().describe("\u672C\u5730\u76EE\u6807\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u5141\u8BB8\u8986\u76D6\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
+      remotePath: external_exports.string().min(1),
+      localPath: external_exports.string().min(1),
+      overwrite: external_exports.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_notebook",
+    description: "\u7ED3\u6784\u5316\u64CD\u4F5C .ipynb\uFF1Aget\uFF08\u8BFB Cell \u4E0E\u5DF2\u6709\u56FE\u7247\uFF09\u3001edit\uFF08\u4F20 operations \u589E\u5220\u6539\u79FB/\u6E05\u8F93\u51FA\uFF09\u3001run\uFF08\u6267\u884C Cell\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF0C\u9ED8\u8BA4\u5199\u56DE\u8F93\u51FA\u5E76\u8FD4\u56DE\u56FE\u8868\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      action: external_exports.enum(["get", "edit", "run"]),
+      path: external_exports.string().min(1),
+      startIndex: external_exports.number().int().min(0).optional(),
+      endIndex: external_exports.number().int().min(0).optional(),
+      cellTypes: external_exports.array(notebookCellTypeSchema).min(1).optional(),
+      includeOutputs: external_exports.boolean().optional(),
+      includeImages: external_exports.boolean().optional().describe("get \u65F6\u63D0\u53D6\u5DF2\u6709\u56FE\u7247"),
+      operations: external_exports.array(notebookCellOpSchema).min(1).optional().describe("edit \u64CD\u4F5C\u5217\u8868"),
+      expectedMtime: external_exports.number().optional(),
+      cellIndex: external_exports.number().int().min(0).optional().describe("run \u5355\u4E2A\u7D22\u5F15"),
+      cellIndices: external_exports.array(external_exports.number().int().min(0)).min(1).max(20).optional().describe("run \u591A\u4E2A\u7D22\u5F15"),
+      cellId: external_exports.string().min(1).optional().describe("run \u6307\u5B9A Cell ID"),
+      target: kernelTargetSchema,
+      kernelId: external_exports.string().min(1).optional(),
+      timeoutSeconds: external_exports.number().int().min(1).max(150).optional(),
+      saveOutputs: external_exports.boolean().optional().describe("run \u662F\u5426\u5199\u56DE .ipynb\uFF08\u9ED8\u8BA4 true\uFF09"),
+      returnImages: external_exports.boolean().optional().describe("run \u662F\u5426\u8FD4\u56DE\u56FE\u7247\u5757\uFF08\u9ED8\u8BA4 true\uFF09"),
+      maxImages: external_exports.number().int().min(1).max(5).optional(),
+      stopOnError: external_exports.boolean().optional(),
+      pathRoot: pathRootSchema
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_run_code",
+    description: "\u5728\u8FDC\u7AEF Python \u5185\u6838\u6267\u884C\u4EE3\u7801\u5E76\u8FD4\u56DE stdout/stderr/result/traceback \u53CA\u56FE\u8868\uFF08\u9ED8\u8BA4\u6301\u4E45 AI \u5185\u6838\u3001\u8D85\u65F6\u4E0A\u9650 150s\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      code: external_exports.string().min(1),
+      target: kernelTargetSchema,
+      kernelId: external_exports.string().min(1).optional(),
+      timeoutSeconds: external_exports.number().int().min(1).max(150).optional(),
+      returnImages: external_exports.boolean().optional(),
+      maxImages: external_exports.number().int().min(1).max(5).optional(),
+      maxOutputChars: external_exports.number().int().min(1e3).max(2e5).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_run_shell",
+    description: "\u5728\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u6267\u884C\u77ED\u8017\u65F6 bash \u547D\u4EE4\u5E76\u8FD4\u56DE exitCode/stdout/stderr\uFF08\u4E0A\u9650 150s\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF1B\u957F\u4EFB\u52A1\u7528 kaggle_job\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      command: external_exports.string().min(1),
+      cwd: external_exports.string().optional(),
+      pathRoot: pathRootSchema,
+      timeoutSeconds: external_exports.number().int().min(1).max(150).optional(),
+      maxOutputChars: external_exports.number().int().min(1e3).max(2e5).optional(),
+      env: external_exports.record(external_exports.string(), external_exports.string()).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_job",
+    description: "\u540E\u53F0\u957F\u4EFB\u52A1\u7BA1\u7406\uFF1Astart\uFF08\u542F\u52A8\u72EC\u7ACB\u8FDB\u7A0B\u7EC4\uFF0C\u9700\u6267\u884C\u5F00\u5173\uFF09\u3001list\uFF08\u5217\u5168\u90E8\u4EFB\u52A1\uFF09\u3001logs\uFF08\u8BFB\u6307\u5B9A jobId \u72B6\u6001\u4E0E\u5C3E\u65E5\u5FD7\uFF09\u3001stop\uFF08\u7EC8\u6B62\u8FDB\u7A0B\u7EC4\uFF0C\u9700\u6267\u884C\u5F00\u5173\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      action: external_exports.enum(["start", "list", "logs", "stop"]),
+      jobId: external_exports.string().min(1).optional(),
+      command: external_exports.string().min(1).optional().describe("start \u547D\u4EE4"),
+      name: external_exports.string().max(120).optional(),
+      cwd: external_exports.string().optional(),
+      pathRoot: pathRootSchema,
+      logPath: external_exports.string().optional(),
+      env: external_exports.record(external_exports.string(), external_exports.string()).optional(),
+      tailLines: external_exports.number().int().min(1).max(500).optional(),
+      maxBytes: external_exports.number().int().min(1024).optional(),
+      force: external_exports.boolean().optional().describe("stop \u76F4\u63A5 SIGKILL")
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_kernel",
+    description: "Jupyter \u5185\u6838\u7BA1\u7406\uFF1Alist\uFF08\u5217\u6D3B\u8DC3\u5185\u6838\u4E0E\u89D2\u8272\uFF09\u3001interrupt/restart/shutdown\uFF08\u63A7\u5236\u5185\u6838\u751F\u547D\u5468\u671F\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF1B\u5173\u4E3B\u5185\u6838\u9700\u663E\u5F0F\u4F20 kernelId\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      action: external_exports.enum(["list", "interrupt", "restart", "shutdown"]),
+      target: kernelTargetSchema,
+      kernelId: external_exports.string().min(1).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: true
     }
@@ -40070,6 +40192,13 @@ function classifyAiToolError(error62) {
         hint: error62.hint ? redactSensitiveUrls(error62.hint) : void 0
       };
     }
+    if (error62.kind === "timeout") {
+      return {
+        code: "TIMEOUT",
+        message: redactSensitiveUrls(error62.message),
+        hint: error62.hint ? redactSensitiveUrls(error62.hint) : void 0
+      };
+    }
     if (isConnectionError(error62)) {
       return {
         code: "NETWORK_ERROR",
@@ -40089,7 +40218,32 @@ function classifyAiToolError(error62) {
     message: redactSensitiveUrls(message || "\u672A\u77E5\u9519\u8BEF")
   };
 }
+function isRichToolResult(value) {
+  return Boolean(value) && typeof value === "object" && value.__kcRichResult === true && typeof value.data === "object" && value.data !== null;
+}
 function formatToolSuccessResult(data) {
+  if (isRichToolResult(data)) {
+    const content = [
+      {
+        type: "text",
+        text: JSON.stringify(data.data, null, 2)
+      }
+    ];
+    if (data.images && data.images.length > 0) {
+      for (const image of data.images) {
+        content.push({
+          type: "image",
+          data: image.data,
+          mimeType: image.mimeType
+        });
+      }
+    }
+    return {
+      content,
+      structuredContent: data.data,
+      isError: false
+    };
+  }
   const structuredContent = data && typeof data === "object" && !Array.isArray(data) ? data : { result: data };
   return {
     content: [
@@ -40154,7 +40308,7 @@ function createKaggleMcpServer(options) {
 // src/bin/mcpStdio.ts
 var SERVER_INFO = {
   name: "kaggle-connector",
-  version: typeof package_default.version === "string" ? package_default.version : "0.6.35"
+  version: typeof package_default.version === "string" ? package_default.version : "0.6.39"
 };
 var BRIDGE_CALL_TIMEOUT_MS = 18e4;
 function parseArgs(argv) {

@@ -46,7 +46,7 @@ interface ResolveFileIconMessage {
 }
 
 interface UiCommandMessage {
-  type: 'openUrlSettings' | 'focusConnection';
+  type: 'openUrlSettings' | 'focusConnection' | 'reconnect';
 }
 
 interface InlineCreateCommandMessage {
@@ -202,6 +202,13 @@ export class WorkspaceViewController implements vscode.Disposable {
       return;
     }
 
+    if (this.options.connectionState.manuallyDisconnected) {
+      if (generation === this.contentsGeneration) {
+        await this.post({ type: 'contentsEmpty', reason: 'disconnected' });
+      }
+      return;
+    }
+
     const remoteDir = getRemoteDir();
     const client = this.options.clientFactory(url);
 
@@ -291,6 +298,7 @@ export class WorkspaceViewController implements vscode.Disposable {
       message.type !== 'resolveFileIcon' &&
       message.type !== 'openUrlSettings' &&
       message.type !== 'focusConnection' &&
+      message.type !== 'reconnect' &&
       message.type !== 'workspaceNewFile' &&
       message.type !== 'workspaceNewFolder' &&
       message.type !== 'remoteAction'
@@ -322,6 +330,11 @@ export class WorkspaceViewController implements vscode.Disposable {
 
       if (message.type === 'focusConnection') {
         await vscode.commands.executeCommand('kaggleConnector.connection.focus');
+        return true;
+      }
+
+      if (message.type === 'reconnect') {
+        await vscode.commands.executeCommand('kaggleConnector.saveAndConnect');
         return true;
       }
 
@@ -435,6 +448,11 @@ export class WorkspaceViewController implements vscode.Disposable {
     if (!url) {
       this.options.connectionState.syncUrl('');
       await this.post({ type: 'contentsEmpty', reason: 'no-url' });
+      return;
+    }
+
+    if (this.options.connectionState.manuallyDisconnected) {
+      await this.post({ type: 'contentsEmpty', reason: 'disconnected' });
       return;
     }
 

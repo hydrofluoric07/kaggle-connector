@@ -12,12 +12,16 @@ export type AiToolName =
   | 'kaggle_read_file'
   | 'kaggle_write_file'
   | 'kaggle_edit_file'
-  | 'kaggle_mkdir'
-  | 'kaggle_move'
-  | 'kaggle_copy'
-  | 'kaggle_delete'
+  | 'kaggle_fs_op'
+  | 'kaggle_search_files'
+  | 'kaggle_inspect_data'
   | 'kaggle_upload'
-  | 'kaggle_download';
+  | 'kaggle_download'
+  | 'kaggle_notebook'
+  | 'kaggle_run_code'
+  | 'kaggle_run_shell'
+  | 'kaggle_job'
+  | 'kaggle_kernel';
 
 export type AiErrorCode =
   | 'SESSION_EXPIRED'
@@ -30,6 +34,7 @@ export type AiErrorCode =
   | 'BINARY_FILE'
   | 'TOO_LARGE'
   | 'INVALID_ARGS'
+  | 'TIMEOUT'
   | 'NETWORK_ERROR'
   | 'CANCELLED'
   | 'INTERNAL_ERROR';
@@ -39,6 +44,10 @@ export type McpConfigFormat = 'mcpServers' | 'vscode' | 'claudeCli' | 'codexToml
 export const DEFAULT_AI_MAX_READ_BYTES = 256 * 1024;
 export const MIN_AI_MAX_READ_BYTES = 16 * 1024;
 export const MAX_AI_MAX_READ_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_AI_EXECUTION_TIMEOUT_SECONDS = 60;
+export const MIN_AI_EXECUTION_TIMEOUT_SECONDS = 1;
+export const MAX_AI_EXECUTION_TIMEOUT_SECONDS = 150;
+export const KAGGLE_INPUT_ROOT = '/kaggle/input';
 
 export class AiToolError extends Error {
   readonly code: AiErrorCode;
@@ -61,24 +70,25 @@ export class AiToolError extends Error {
   }
 }
 
-const READ_ONLY_TOOLS = new Set<AiToolName>([
+const ALWAYS_READ_ONLY_TOOLS = new Set<AiToolName>([
   'kaggle_status',
   'kaggle_list_dir',
   'kaggle_stat',
   'kaggle_read_file',
-  'kaggle_download'
+  'kaggle_search_files',
+  'kaggle_inspect_data',
+  'kaggle_download',
+  // Code execution & kernel/job control are gated independently by `allowCodeExecution`.
+  'kaggle_run_code',
+  'kaggle_run_shell',
+  'kaggle_job',
+  'kaggle_kernel'
 ]);
 
-const WRITE_TOOLS = new Set<AiToolName>([
+const ALWAYS_WRITE_TOOLS = new Set<AiToolName>([
   'kaggle_write_file',
-  'kaggle_edit_file',
-  'kaggle_mkdir',
-  'kaggle_move',
-  'kaggle_copy',
-  'kaggle_upload'
+  'kaggle_edit_file'
 ]);
-
-const DELETE_TOOLS = new Set<AiToolName>(['kaggle_delete']);
 
 const BINARY_EXTENSIONS = new Set([
   '.png',
@@ -158,32 +168,187 @@ export function clampAiMaxReadBytes(value: unknown): number {
   return Math.min(MAX_AI_MAX_READ_BYTES, Math.max(MIN_AI_MAX_READ_BYTES, Math.floor(value)));
 }
 
-export function isToolAllowed(tool: AiToolName, mode: AiPermissionMode): boolean {
-  if (READ_ONLY_TOOLS.has(tool)) {
+function requiredPermissionLevel(
+  tool: AiToolName,
+  args?: Record<string, unknown>
+): 'readOnly' | 'readWrite' | 'full' {
+  if (ALWAYS_READ_ONLY_TOOLS.has(tool)) {
+    return 'readOnly';
+  }
+  if (ALWAYS_WRITE_TOOLS.has(tool)) {
+    return 'readWrite';
+  }
+  if (tool === 'kaggle_upload') {
+    return args?.dryRun === true ? 'readOnly' : 'readWrite';
+  }
+  if (tool === 'kaggle_fs_op') {
+    const action = typeof args?.action === 'string' ? args.action : '';
+    if (action === 'delete') {
+      return 'full';
+    }
+    if ((action === 'move' || action === 'copy') && args?.overwrite === true) {
+      return 'full';
+    }
+    return 'readWrite';
+  }
+  if (tool === 'kaggle_notebook') {
+    const action = typeof args?.action === 'string' ? args.action : '';
+    if (action === 'get') {
+      return 'readOnly';
+    }
+    if (action === 'run') {
+      return args?.saveOutputs === false ? 'readOnly' : 'readWrite';
+    }
+    return 'readWrite';
+  }
+  return 'full';
+}
+
+export function isToolAllowed(
+  tool: AiToolName,
+  mode: AiPermissionMode,
+  args?: Record<string, unknown>
+): boolean {
+  const required = requiredPermissionLevel(tool, args);
+  if (required === 'readOnly') {
     return true;
   }
-  if (WRITE_TOOLS.has(tool)) {
+  if (required === 'readWrite') {
     return mode === 'readWrite' || mode === 'full';
   }
-  if (DELETE_TOOLS.has(tool)) {
-    return mode === 'full';
+  return mode === 'full';
+}
+
+export function assertToolAllowed(
+  tool: AiToolName,
+  mode: AiPermissionMode,
+  args?: Record<string, unknown>
+): void {
+  if (isToolAllowed(tool, mode, args)) {
+    return;
+  }
+  const required = requiredPermissionLevel(tool, args);
+  const requiredLabel = required === 'full' ? 'full' : 'readWrite 或 full';
+  const actionSuffix = typeof args?.action === 'string' ? ` (action=${args.action})` : '';
+  throw new AiToolError(
+    'PERMISSION_DENIED',
+    `当前 AI 权限模式为 "${mode}"，不允许执行 ${tool}${actionSuffix}。`,
+    {
+      hint: `如需允许该操作，请在插件设置中将 kaggleConnector.ai.permissionMode 调整为 ${requiredLabel}。`,
+      details: { tool, action: args?.action, permissionMode: mode }
+    }
+  );
+}
+
+export function isCodeExecutionTool(
+  tool: AiToolName,
+  args?: Record<string, unknown>
+): boolean {
+  if (tool === 'kaggle_run_code' || tool === 'kaggle_run_shell') {
+    return true;
+  }
+  const action = typeof args?.action === 'string' ? args.action : undefined;
+  if (tool === 'kaggle_notebook') {
+    return action === 'run';
+  }
+  if (tool === 'kaggle_job') {
+    return action === 'start' || action === 'stop';
+  }
+  if (tool === 'kaggle_kernel') {
+    return action === 'interrupt' || action === 'restart' || action === 'shutdown';
   }
   return false;
 }
 
-export function assertToolAllowed(tool: AiToolName, mode: AiPermissionMode): void {
-  if (isToolAllowed(tool, mode)) {
+export function assertCodeExecutionAllowed(
+  tool: AiToolName,
+  allowCodeExecution: boolean,
+  args?: Record<string, unknown>
+): void {
+  if (!isCodeExecutionTool(tool, args) || allowCodeExecution) {
     return;
   }
-  const required = DELETE_TOOLS.has(tool) ? 'full' : 'readWrite 或 full';
+  const actionSuffix = typeof args?.action === 'string' ? ` (action=${args.action})` : '';
   throw new AiToolError(
     'PERMISSION_DENIED',
-    `当前 AI 权限模式为 "${mode}"，不允许执行 ${tool}。`,
+    `当前未开启“允许执行云端代码与控制内核”，已禁止执行 ${tool}${actionSuffix}。`,
     {
-      hint: `如需允许该操作，请在插件设置中将 kaggleConnector.ai.permissionMode 调整为 ${required}。`,
-      details: { tool, permissionMode: mode }
+      hint: '请在 VS Code 的 Kaggle Connector 侧栏设置抽屉中开启“允许执行云端代码与控制内核”（kaggleConnector.ai.allowCodeExecution）后再重试。',
+      details: { tool, action: args?.action, allowCodeExecution: false }
     }
   );
+}
+
+export function clampExecutionTimeoutSeconds(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_AI_EXECUTION_TIMEOUT_SECONDS;
+  }
+  return Math.min(
+    MAX_AI_EXECUTION_TIMEOUT_SECONDS,
+    Math.max(MIN_AI_EXECUTION_TIMEOUT_SECONDS, Math.floor(value))
+  );
+}
+
+export interface KaggleInputPathResolution {
+  /** Normalized relative path under `/kaggle/input` ("" means root `/kaggle/input`). */
+  relativePath: string;
+  /** Canonical POSIX absolute path under `/kaggle/input`. */
+  absolutePath: string;
+}
+
+/**
+ * Resolve and validate a read-only path strictly within `/kaggle/input`.
+ */
+export function resolveKaggleInputPath(inputPath?: string): KaggleInputPathResolution {
+  const raw = (inputPath ?? '').trim().replace(/\\/g, '/');
+  if (!raw || raw === '.' || raw === '/') {
+    return { relativePath: '', absolutePath: KAGGLE_INPUT_ROOT };
+  }
+
+  let candidate = raw;
+  if (candidate === KAGGLE_INPUT_ROOT || candidate === `${KAGGLE_INPUT_ROOT}/`) {
+    return { relativePath: '', absolutePath: KAGGLE_INPUT_ROOT };
+  }
+  if (candidate.startsWith(`${KAGGLE_INPUT_ROOT}/`)) {
+    candidate = candidate.slice(KAGGLE_INPUT_ROOT.length + 1);
+  } else if (candidate.startsWith('/')) {
+    throw new AiToolError(
+      'OUT_OF_SCOPE',
+      `路径 "${raw}" 不在只读数据集目录 ${KAGGLE_INPUT_ROOT} 内，已被安全拦截。`,
+      {
+        hint: `请传入相对于 ${KAGGLE_INPUT_ROOT} 的路径，或以 ${KAGGLE_INPUT_ROOT}/ 开头的路径。`
+      }
+    );
+  }
+
+  let normalized: string;
+  try {
+    normalized = normalizeRemotePath(candidate);
+  } catch (error) {
+    throw new AiToolError(
+      'OUT_OF_SCOPE',
+      error instanceof Error ? error.message : '数据集路径无效',
+      { cause: error }
+    );
+  }
+
+  return {
+    relativePath: normalized,
+    absolutePath: normalized ? `${KAGGLE_INPUT_ROOT}/${normalized}` : KAGGLE_INPUT_ROOT
+  };
+}
+
+const JOB_ID_PATTERN = /^[a-zA-Z0-9_-]{4,64}$/;
+
+export function validateJobId(jobId: string): string {
+  const trimmed = (jobId ?? '').trim();
+  if (!JOB_ID_PATTERN.test(trimmed)) {
+    throw new AiToolError(
+      'INVALID_ARGS',
+      `无效的任务 ID "${trimmed}"（仅允许 4~64 位字母、数字、下划线或连字符）。`
+    );
+  }
+  return trimmed;
 }
 
 /**

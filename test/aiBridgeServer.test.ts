@@ -53,7 +53,7 @@ function rawHttpRequest(options: {
 test('AiBridgeServer enforces Bearer auth, Host validation, Origin rejection and official Streamable HTTP MCP', async () => {
   const registryDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kc-bridge-sec-'));
   const server = new AiBridgeServer({
-    serverInfo: { name: 'kaggle-connector', version: '0.6.35' },
+    serverInfo: { name: 'kaggle-connector', version: '0.6.39' },
     registryDir,
     getMetadata: () => ({
       workspaceFolders: ['/tmp/project-a'],
@@ -138,7 +138,7 @@ test('AiBridgeServer enforces Bearer auth, Host validation, Origin rejection and
     try {
       await client.connect(transport);
       const tools = await client.listTools();
-      assert.equal(tools.tools.length, 12);
+      assert.equal(tools.tools.length, 16);
 
       const res1 = await client.callTool({
         name: 'kaggle_status',
@@ -251,7 +251,7 @@ test('mcp-stdio.js proxies official SDK StdioClientTransport <-> AiBridgeServer 
   const scriptPath = path.resolve(process.cwd(), 'dist', 'mcp-stdio.js');
 
   const server = new AiBridgeServer({
-    serverInfo: { name: 'kaggle-connector', version: '0.6.35' },
+    serverInfo: { name: 'kaggle-connector', version: '0.6.39' },
     registryDir,
     getMetadata: () => ({
       workspaceFolders: [process.cwd()],
@@ -281,7 +281,7 @@ test('mcp-stdio.js proxies official SDK StdioClientTransport <-> AiBridgeServer 
     try {
       await client.connect(transport);
       const list = await client.listTools();
-      assert.equal(list.tools.length, 12);
+      assert.equal(list.tools.length, 16);
 
       // Forwarded tool call hits live AiBridgeServer over official Streamable HTTP
       const callResult = await client.callTool({

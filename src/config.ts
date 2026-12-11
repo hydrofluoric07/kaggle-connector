@@ -261,6 +261,11 @@ export function getAiAllowOutsideRemoteDir(): boolean {
   return typeof value === 'boolean' ? value : false;
 }
 
+export function getAiAllowCodeExecution(): boolean {
+  const value = configuration().get<boolean>('ai.allowCodeExecution', false);
+  return typeof value === 'boolean' ? value : false;
+}
+
 export function getAiMaxReadBytes(): number {
   return clampAiMaxReadBytes(
     configuration().get<number>('ai.maxReadBytes', DEFAULT_AI_MAX_READ_BYTES)
@@ -286,4 +291,8 @@ export async function setAiPermissionMode(mode: AiPermissionMode): Promise<void>
 
 export async function setAiAllowOutsideRemoteDir(allow: boolean): Promise<void> {
   await updateWindowSetting('ai.allowOutsideRemoteDir', Boolean(allow));
+}
+
+export async function setAiAllowCodeExecution(allow: boolean): Promise<void> {
+  await updateWindowSetting('ai.allowCodeExecution', Boolean(allow));
 }

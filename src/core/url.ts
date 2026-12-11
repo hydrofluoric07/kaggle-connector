@@ -149,6 +149,20 @@ export function kernelChannelsUrl(serverUrl: string, kernelId: string): string {
   return apiEndpointUrl(serverUrl, `/api/kernels/${encodeURIComponent(kernelId)}/channels`);
 }
 
+/**
+ * Build `<server>/api/kernels/<id>/interrupt` without losing `?token=...`.
+ */
+export function kernelInterruptUrl(serverUrl: string, kernelId: string): string {
+  return apiEndpointUrl(serverUrl, `/api/kernels/${encodeURIComponent(kernelId)}/interrupt`);
+}
+
+/**
+ * Build `<server>/api/kernels/<id>/restart` without losing `?token=...`.
+ */
+export function kernelRestartUrl(serverUrl: string, kernelId: string): string {
+  return apiEndpointUrl(serverUrl, `/api/kernels/${encodeURIComponent(kernelId)}/restart`);
+}
+
 export interface JupyterConnectionParts {
   /** `protocol//host+path`, no query: Jupyter appends `/api/...` to this. */
   baseUrl: string;

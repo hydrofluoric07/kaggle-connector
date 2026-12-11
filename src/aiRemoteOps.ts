@@ -2,9 +2,19 @@ import { createHash, getHashes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { JupyterClient, JupyterContentsEntry, SessionProbeResult } from './client';
+import { AiKernelOps } from './aiKernelOps';
+import {
+  applyNotebookCellEdits,
+  parseNotebookJson,
+  serializeNotebookJson,
+  summarizeNotebookCells,
+  type NotebookCellEditOp,
+  type NotebookCellType
+} from './core/aiNotebook';
 import {
   AiToolError,
   applySearchReplaceEdits,
+  assertCodeExecutionAllowed,
   assertDeletableRemotePath,
   assertToolAllowed,
   clampAiMaxReadBytes,
@@ -19,6 +29,11 @@ import {
 } from './core/aiPolicy';
 import { isConnectionError, isSessionError, KaggleError, shortError } from './core/errors';
 import { isExcluded } from './core/exclude';
+import { createRichToolResult } from './core/mcpProtocol';
+import type {
+  MetricsMonitorState,
+  NotebookMetricsSnapshot
+} from './core/notebookMetrics';
 import {
   childRemoteBase,
   isInsideOrEqual,
@@ -45,6 +60,7 @@ export interface AiRuntimeSettings {
   remoteDir: string;
   permissionMode: AiPermissionMode;
   allowOutsideRemoteDir: boolean;
+  allowCodeExecution?: boolean;
   maxReadBytes: number;
   pathMode: PathMode;
   exclude: string[];
@@ -69,8 +85,18 @@ export interface AiRemoteOpsDeps {
   createClient: (serverUrl: string) => JupyterClient;
   probeSession: (serverUrl: string, options?: { fresh?: boolean }) => Promise<SessionProbeResult>;
   isConnected: () => boolean;
+  isManuallyDisconnected?: () => boolean;
   getSettings: () => AiRuntimeSettings;
   getWorkspaceRoots: () => readonly string[];
+  /**
+   * Optional hooks exposing hardware & session metrics collected by
+   * `NotebookMetricsManager` to `kaggle_get_metrics` / `kaggle_status`.
+   */
+  getMetricsState?: () => MetricsMonitorState;
+  getMetricsSnapshot?: (options?: {
+    refresh?: boolean;
+    signal?: AbortSignal;
+  }) => Promise<NotebookMetricsSnapshot | undefined>;
   /**
    * Optional hook returning a human-readable reason when the remote path has
    * unsaved edits or pending debounced uploads in an open VS Code editor.
@@ -120,7 +146,29 @@ interface LocalPlannedUpload {
  * Contains no `vscode` dependency so every tool can be fully unit tested.
  */
 export class AiRemoteFileOps {
-  constructor(private readonly deps: AiRemoteOpsDeps) {}
+  private readonly kernelOps: AiKernelOps;
+
+  constructor(private readonly deps: AiRemoteOpsDeps) {
+    this.kernelOps = new AiKernelOps({
+      loadServerUrl: deps.loadServerUrl,
+      createClient: deps.createClient,
+      isManuallyDisconnected: deps.isManuallyDisconnected,
+      checkRemoteEditorConflict: deps.checkRemoteEditorConflict,
+      onMutated: (event) => {
+        deps.onMutated?.(event);
+      },
+      onConnectionError: deps.onConnectionError,
+      log: deps.log
+    });
+  }
+
+  async resetKernelSessions(): Promise<void> {
+    await this.kernelOps.resetForSessionChange();
+  }
+
+  async dispose(): Promise<void> {
+    await this.kernelOps.dispose();
+  }
 
   async execute(
     toolName: AiToolName,
@@ -128,40 +176,170 @@ export class AiRemoteFileOps {
     signal?: AbortSignal
   ): Promise<unknown> {
     const settings = this.deps.getSettings();
-    assertToolAllowed(toolName, settings.permissionMode);
+    const allowCodeExecution = Boolean(settings.allowCodeExecution);
+    assertToolAllowed(toolName, settings.permissionMode, args);
+    assertCodeExecutionAllowed(toolName, allowCodeExecution, args);
+
+    const kernelSettings = {
+      remoteDir: settings.remoteDir,
+      permissionMode: settings.permissionMode,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowCodeExecution,
+      maxReadBytes: settings.maxReadBytes
+    };
 
     switch (toolName) {
       case 'kaggle_status':
-        return this.status(args);
+        return this.status(args, signal);
       case 'kaggle_list_dir':
+        if (args.pathRoot === 'kaggleInput') {
+          return this.kernelOps.listInput(args, signal);
+        }
         return this.listDir(args, settings, signal);
       case 'kaggle_stat':
         return this.stat(args, settings, signal);
       case 'kaggle_read_file':
+        if (args.tailLines !== undefined) {
+          return this.kernelOps.tailFile(
+            { ...args, lines: args.tailLines },
+            kernelSettings,
+            signal
+          );
+        }
         return this.readFile(args, settings, signal);
       case 'kaggle_write_file':
         return this.writeFile(args, settings, signal);
       case 'kaggle_edit_file':
         return this.editFile(args, settings, signal);
-      case 'kaggle_mkdir':
-        return this.mkdir(args, settings, signal);
-      case 'kaggle_move':
-        return this.move(args, settings, signal);
-      case 'kaggle_copy':
-        return this.copy(args, settings, signal);
-      case 'kaggle_delete':
-        return this.deletePath(args, settings, signal);
+      case 'kaggle_fs_op':
+        return this.fsOp(args, settings, signal);
+      case 'kaggle_search_files':
+        return this.kernelOps.searchFiles(args, kernelSettings, signal);
+      case 'kaggle_inspect_data':
+        return this.kernelOps.inspectData(args, kernelSettings, signal);
       case 'kaggle_upload':
+        if (args.dryRun === true) {
+          return this.diffSync(args, settings, signal);
+        }
         return this.upload(args, settings, signal);
       case 'kaggle_download':
         return this.download(args, settings, signal);
+      case 'kaggle_notebook':
+        return this.notebookOp(args, settings, kernelSettings, signal);
+      case 'kaggle_run_code':
+        return this.kernelOps.runCode(args, kernelSettings, signal);
+      case 'kaggle_run_shell':
+        return this.kernelOps.runShell(args, kernelSettings, signal);
+      case 'kaggle_job':
+        return this.jobOp(args, kernelSettings, signal);
+      case 'kaggle_kernel':
+        return this.kernelOp(args, kernelSettings, signal);
     }
   }
 
-  private async status(args: Record<string, unknown>): Promise<unknown> {
+  private async fsOp(
+    args: Record<string, unknown>,
+    settings: AiRuntimeSettings,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const action = requireString(args.action, 'action');
+    switch (action) {
+      case 'mkdir':
+        return this.mkdir(args, settings, signal);
+      case 'move':
+        return this.move(args, settings, signal);
+      case 'copy':
+        return this.copy(args, settings, signal);
+      case 'delete':
+        return this.deletePath(args, settings, signal);
+      default:
+        throw new AiToolError('INVALID_ARGS', `不支持的 fs_op action "${action}"。`);
+    }
+  }
+
+  private async notebookOp(
+    args: Record<string, unknown>,
+    settings: AiRuntimeSettings,
+    kernelSettings: {
+      remoteDir: string;
+      permissionMode: AiPermissionMode;
+      allowOutsideRemoteDir: boolean;
+      allowCodeExecution: boolean;
+      maxReadBytes: number;
+    },
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const action = requireString(args.action, 'action');
+    switch (action) {
+      case 'get':
+        return this.notebookGetCells(args, settings, signal);
+      case 'edit':
+        return this.notebookEditCell(args, settings, signal);
+      case 'run':
+        return this.kernelOps.runNotebookCells(args, kernelSettings, signal);
+      default:
+        throw new AiToolError('INVALID_ARGS', `不支持的 notebook action "${action}"。`);
+    }
+  }
+
+  private async jobOp(
+    args: Record<string, unknown>,
+    kernelSettings: {
+      remoteDir: string;
+      permissionMode: AiPermissionMode;
+      allowOutsideRemoteDir: boolean;
+      allowCodeExecution: boolean;
+      maxReadBytes: number;
+    },
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const action = requireString(args.action, 'action');
+    switch (action) {
+      case 'start':
+        return this.kernelOps.startJob(args, kernelSettings, signal);
+      case 'list':
+        return this.kernelOps.jobLogs({ ...args, jobId: undefined }, kernelSettings, signal);
+      case 'logs':
+        requireString(args.jobId, 'jobId');
+        return this.kernelOps.jobLogs(args, kernelSettings, signal);
+      case 'stop':
+        return this.kernelOps.stopJob(args, signal);
+      default:
+        throw new AiToolError('INVALID_ARGS', `不支持的 job action "${action}"。`);
+    }
+  }
+
+  private async kernelOp(
+    args: Record<string, unknown>,
+    kernelSettings: {
+      remoteDir: string;
+      permissionMode: AiPermissionMode;
+      allowOutsideRemoteDir: boolean;
+      allowCodeExecution: boolean;
+      maxReadBytes: number;
+    },
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const action = requireString(args.action, 'action');
+    if (action === 'list') {
+      return this.kernelOps.listKernels(signal);
+    }
+    if (action === 'interrupt' || action === 'restart' || action === 'shutdown') {
+      return this.kernelOps.controlKernel(args, kernelSettings, signal);
+    }
+    throw new AiToolError('INVALID_ARGS', `不支持的 kernel action "${action}"。`);
+  }
+
+  private async status(args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const settings = this.deps.getSettings();
+    const allowCodeExecution = Boolean(settings.allowCodeExecution);
+    const activeAiKernelId = this.kernelOps.getActiveAiKernelId();
+    const metricsAvailable = Boolean(this.deps.getMetricsState?.().snapshot);
     const url = (await this.deps.loadServerUrl()) ?? '';
     const freshProbe = optionalBoolean(args.freshProbe, 'freshProbe') ?? false;
+    const refreshMetrics = optionalBoolean(args.refreshMetrics, 'refreshMetrics') ?? false;
+    const includeMetrics =
+      (optionalBoolean(args.includeMetrics, 'includeMetrics') ?? false) || refreshMetrics;
     const workspaceRoots = [...this.deps.getWorkspaceRoots()];
 
     if (!url) {
@@ -171,25 +349,151 @@ export class AiRemoteFileOps {
         remoteDir: settings.remoteDir,
         permissionMode: settings.permissionMode,
         allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+        allowCodeExecution,
         maxReadBytes: clampAiMaxReadBytes(settings.maxReadBytes),
         workspaceRoots,
+        activeAiKernelId,
+        metricsAvailable,
         hint: '尚未在 VS Code 侧栏配置 Kaggle Jupyter URL。'
+      };
+    }
+
+    if (this.deps.isManuallyDisconnected?.()) {
+      return {
+        connected: false,
+        urlConfigured: true,
+        serverUrl: displayServerUrl(url),
+        remoteDir: settings.remoteDir,
+        permissionMode: settings.permissionMode,
+        allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+        allowCodeExecution,
+        maxReadBytes: clampAiMaxReadBytes(settings.maxReadBytes),
+        workspaceRoots,
+        activeAiKernelId,
+        metricsAvailable: false,
+        likelyExpired: false,
+        error: '已手动断开 Kaggle 连接，请在 VS Code 侧栏重新连接。'
       };
     }
 
     const probe = await this.deps.probeSession(url, { fresh: freshProbe });
     this.deps.log(`[AI] status freshProbe=${freshProbe} alive=${probe.alive}`);
-    return {
+    const base: Record<string, unknown> = {
       connected: probe.alive,
       urlConfigured: true,
       serverUrl: displayServerUrl(url),
       remoteDir: settings.remoteDir,
       permissionMode: settings.permissionMode,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowCodeExecution,
       maxReadBytes: clampAiMaxReadBytes(settings.maxReadBytes),
       workspaceRoots,
+      activeAiKernelId,
+      metricsAvailable,
       likelyExpired: probe.alive ? false : probe.likelyExpired,
       error: probe.alive ? undefined : probe.error ? shortError(probe.error) : '连接不可用'
+    };
+
+    if (includeMetrics && probe.alive) {
+      base.metrics = await this.getMetrics({ refresh: refreshMetrics }, signal);
+    }
+    return base;
+  }
+
+  private async getMetrics(
+    args: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    if (this.deps.isManuallyDisconnected?.()) {
+      throw new AiToolError('NOT_CONNECTED', '已手动断开 Kaggle 连接。', {
+        hint: '请在 VS Code 的 Kaggle Connector 侧栏点击“连接”恢复会话后再重试。'
+      });
+    }
+    const url = (await this.deps.loadServerUrl()) ?? '';
+    if (!url) {
+      throw new AiToolError('NOT_CONNECTED', '尚未设置 Kaggle Jupyter URL。', {
+        hint: '请先在 VS Code 的 Kaggle Connector 侧栏粘贴运行中的 Jupyter URL 并连接。'
+      });
+    }
+    const refresh = optionalBoolean(args.refresh, 'refresh') ?? false;
+    const snap = this.deps.getMetricsSnapshot
+      ? await this.deps.getMetricsSnapshot({ refresh, signal })
+      : this.deps.getMetricsState?.().snapshot;
+    const monitorState = this.deps.getMetricsState?.();
+
+    if (!snap) {
+      return {
+        connected: this.deps.isConnected(),
+        available: false,
+        status: monitorState?.status ?? 'idle',
+        lastError: monitorState?.lastError,
+        hint: '暂未采集到运行状态快照，请确认 Kaggle 会话已连接后传 refresh: true 重试。'
+      };
+    }
+
+    const KAGGLE_MAX_SESSION_MS = 12 * 60 * 60 * 1000;
+    const sessionDurationMs = snap.sessionDurationMs;
+    const estimatedRemainingMs =
+      typeof sessionDurationMs === 'number'
+        ? Math.max(0, KAGGLE_MAX_SESSION_MS - sessionDurationMs)
+        : undefined;
+
+    this.deps.log(`[AI] get_metrics refresh=${refresh} source=${snap.source} gpus=${snap.gpus.length}`);
+
+    return {
+      connected: this.deps.isConnected(),
+      available: true,
+      collectedAt: snap.collectedAt,
+      source: snap.source,
+      startedAt: snap.startedAt,
+      sessionDurationMs,
+      estimatedRemainingMs,
+      kernelsCount: snap.kernelsCount,
+      cpu: snap.cpu
+        ? {
+            percent: snap.cpu.percent,
+            coresUsed: snap.cpu.coresUsed,
+            limitCores: snap.cpu.limitCores,
+            source: snap.cpu.source
+          }
+        : undefined,
+      ram: snap.ram
+        ? {
+            workingSetBytes: snap.ram.workingSetBytes,
+            limitBytes: snap.ram.limitBytes,
+            freeBytes: Math.max(0, snap.ram.limitBytes - snap.ram.workingSetBytes),
+            usedPercent:
+              snap.ram.limitBytes > 0
+                ? Number(((snap.ram.workingSetBytes / snap.ram.limitBytes) * 100).toFixed(1))
+                : undefined,
+            source: snap.ram.source
+          }
+        : undefined,
+      disk: snap.disk
+        ? {
+            path: snap.disk.path,
+            usedBytes: snap.disk.usedBytes,
+            totalBytes: snap.disk.totalBytes,
+            freeBytes: Math.max(0, snap.disk.totalBytes - snap.disk.usedBytes),
+            usedPercent:
+              snap.disk.totalBytes > 0
+                ? Number(((snap.disk.usedBytes / snap.disk.totalBytes) * 100).toFixed(1))
+                : undefined
+          }
+        : undefined,
+      gpus: snap.gpus.map((gpu) => ({
+        index: gpu.index,
+        name: gpu.name,
+        utilPercent: gpu.utilPercent,
+        memUsedMiB: gpu.memUsedMiB,
+        memTotalMiB: gpu.memTotalMiB,
+        memFreeMiB:
+          typeof gpu.memTotalMiB === 'number' && typeof gpu.memUsedMiB === 'number'
+            ? Math.max(0, gpu.memTotalMiB - gpu.memUsedMiB)
+            : undefined,
+        tempC: gpu.tempC
+      })),
+      tpuDetected: Boolean(snap.tpuDetected)
     };
   }
 
@@ -678,7 +982,7 @@ export class AiRemoteFileOps {
         if (!overwrite) {
           throw new AiToolError('CONFLICT', `目标路径 "${to}" 已存在，且 overwrite 为 false。`);
         }
-        assertToolAllowed('kaggle_delete', settings.permissionMode);
+        assertToolAllowed('kaggle_fs_op', settings.permissionMode, { action: 'delete' });
         assertDeletableRemotePath(to, settings.remoteDir);
         await deleteRemotePath(
           client,
@@ -767,7 +1071,7 @@ export class AiRemoteFileOps {
         if (!overwrite) {
           throw new AiToolError('CONFLICT', `目标路径 "${to}" 已存在，且 overwrite 为 false。`);
         }
-        assertToolAllowed('kaggle_delete', settings.permissionMode);
+        assertToolAllowed('kaggle_fs_op', settings.permissionMode, { action: 'delete' });
         assertDeletableRemotePath(to, settings.remoteDir);
         await deleteRemotePath(
           client,
@@ -1493,6 +1797,529 @@ export class AiRemoteFileOps {
     });
   }
 
+  private async diffSync(
+    args: Record<string, unknown>,
+    settings: AiRuntimeSettings,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const localPathsRaw = args.localPaths;
+    if (!Array.isArray(localPathsRaw) || localPathsRaw.length === 0) {
+      throw new AiToolError('INVALID_ARGS', 'localPaths 必须是非空字符串数组。');
+    }
+    const localInputs = localPathsRaw.map((item, idx) =>
+      requireString(item, `localPaths[${idx}]`)
+    );
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const remoteTargetRaw = optionalString(args.remoteTargetDir, 'remoteTargetDir');
+    const pathModeRaw = optionalString(args.pathMode, 'pathMode');
+    const pathMode: PathMode =
+      pathModeRaw === 'basename' || pathModeRaw === 'workspaceRelative'
+        ? pathModeRaw
+        : settings.pathMode;
+    const includeRemoteOnly = optionalBoolean(args.includeRemoteOnly, 'includeRemoteOnly') ?? false;
+
+    const targetRemoteDir = resolveScopedRemotePath(remoteTargetRaw, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: true,
+      pathRoot
+    });
+
+    const workspaceRoots = this.deps.getWorkspaceRoots();
+    const resolvedSelections: Array<{
+      localPath: string;
+      workspaceRoot: string;
+      isDirectory: boolean;
+    }> = [];
+    const failures: Array<{ localPath: string; remotePath?: string; error: string }> = [];
+    let skipped = 0;
+
+    for (const input of localInputs) {
+      const scoped = await resolveScopedLocalPath(input, workspaceRoots, (p) => fs.realpath(p));
+      let stat: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        stat = await fs.lstat(scoped.resolvedPath);
+      } catch (error) {
+        failures.push({
+          localPath: scoped.resolvedPath,
+          error: `读取本地路径失败：${error instanceof Error ? error.message : String(error)}`
+        });
+        continue;
+      }
+      if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
+        skipped += 1;
+        continue;
+      }
+      resolvedSelections.push({
+        localPath: scoped.resolvedPath,
+        workspaceRoot: scoped.workspaceRoot,
+        isDirectory: stat.isDirectory()
+      });
+    }
+
+    resolvedSelections.sort((a, b) => {
+      const order = Number(a.isDirectory) - Number(b.isDirectory);
+      return order !== 0 ? order : a.localPath.localeCompare(b.localPath);
+    });
+
+    const collectedFiles: LocalCollectedFile[] = [];
+    for (const sel of resolvedSelections) {
+      if (!sel.isDirectory) {
+        const stat = await fs.stat(sel.localPath);
+        collectedFiles.push({
+          localPath: sel.localPath,
+          selectionRootPath: sel.localPath,
+          selectionIsDirectory: false,
+          workspaceRoot: sel.workspaceRoot,
+          size: stat.size,
+          mtime: stat.mtimeMs
+        });
+        continue;
+      }
+      await walkLocalDir(
+        sel.localPath,
+        sel.localPath,
+        sel.workspaceRoot,
+        settings.exclude,
+        0,
+        collectedFiles,
+        failures,
+        (count) => {
+          skipped += count;
+        },
+        signal
+      );
+    }
+
+    const uniqueFiles = new Map<string, LocalCollectedFile>();
+    for (const file of collectedFiles) {
+      if (!uniqueFiles.has(file.localPath)) {
+        uniqueFiles.set(file.localPath, file);
+      }
+    }
+
+    const plans: LocalPlannedUpload[] = [];
+    const remoteOwners = new Map<string, string>();
+    const maxBytes = settings.maxFileSizeMB > 0 ? settings.maxFileSizeMB * 1024 * 1024 : 0;
+
+    for (const file of uniqueFiles.values()) {
+      const base = selectionRemoteBase({
+        localPath: file.selectionRootPath,
+        isDirectory: file.selectionIsDirectory,
+        workspaceRoot: file.workspaceRoot,
+        mode: pathMode
+      });
+      const relative = file.selectionIsDirectory
+        ? childRemoteBase(base, file.selectionRootPath, file.localPath)
+        : base;
+      const remotePath = joinRemotePath(targetRemoteDir, relative);
+      if (!remotePath) {
+        failures.push({ localPath: file.localPath, error: '计算出的远端路径为空' });
+        continue;
+      }
+      if (
+        !settings.allowOutsideRemoteDir &&
+        settings.remoteDir &&
+        !isRemoteInsideOrEqual(settings.remoteDir, remotePath)
+      ) {
+        failures.push({
+          localPath: file.localPath,
+          remotePath,
+          error: `目标路径超出允许的工作目录 "${settings.remoteDir}"`
+        });
+        continue;
+      }
+      if (maxBytes > 0 && file.size > maxBytes) {
+        failures.push({
+          localPath: file.localPath,
+          remotePath,
+          error: `文件大小超过上限 ${settings.maxFileSizeMB} MB`
+        });
+        continue;
+      }
+      const owner = remoteOwners.get(remotePath);
+      if (owner) {
+        failures.push({
+          localPath: file.localPath,
+          remotePath,
+          error: `远端路径冲突：已被 ${owner} 占用`
+        });
+        continue;
+      }
+      const editorConflict = this.deps.checkRemoteEditorConflict?.(remotePath);
+      if (editorConflict) {
+        failures.push({
+          localPath: file.localPath,
+          remotePath,
+          error: editorConflict
+        });
+        continue;
+      }
+      remoteOwners.set(remotePath, file.localPath);
+      plans.push({
+        localPath: file.localPath,
+        remotePath,
+        size: file.size,
+        mtime: file.mtime
+      });
+    }
+
+    return this.withClient(async (client) => {
+      const toUpload: Array<{
+        localPath: string;
+        remotePath: string;
+        reason: 'new' | 'modified' | 'unknown';
+        localSize: number;
+        remoteSize?: number;
+      }> = [];
+      const unchanged: Array<{ localPath: string; remotePath: string; size: number }> = [];
+      const remoteNewer: Array<{
+        localPath: string;
+        remotePath: string;
+        localSize: number;
+        remoteSize?: number;
+        localMtime: number;
+        remoteMtime?: number;
+      }> = [];
+      const dirCache = new Map<string, Map<string, JupyterContentsEntry> | null>();
+
+      for (const plan of plans) {
+        if (signal?.aborted) {
+          throw new KaggleError('cancelled', '差异预览已取消');
+        }
+        const dir = dirnameRemotePath(plan.remotePath);
+        if (!dirCache.has(dir)) {
+          try {
+            const entries = await client.listDirectory(dir, signal, { hash: true });
+            dirCache.set(dir, new Map(entries.map((entry) => [entry.name, entry])));
+          } catch (error) {
+            if (isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
+              throw error;
+            }
+            if (error instanceof KaggleError && error.kind === 'notFound') {
+              dirCache.set(dir, new Map());
+            } else {
+              dirCache.set(dir, null);
+            }
+          }
+        }
+
+        const entries = dirCache.get(dir) ?? null;
+        if (!entries) {
+          toUpload.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            reason: 'unknown',
+            localSize: plan.size
+          });
+          continue;
+        }
+        const remote = entries.get(remoteBasename(plan.remotePath));
+        if (!remote) {
+          toUpload.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            reason: 'new',
+            localSize: plan.size
+          });
+          continue;
+        }
+
+        const clockOffsetMs = client.getClockOffsetMs();
+        const remoteMtime =
+          typeof remote.lastModified === 'number'
+            ? remote.lastModified - clockOffsetMs
+            : undefined;
+        const mtimeSuggestsUnchanged =
+          remoteMtime === undefined || remoteMtime >= plan.mtime - UPLOAD_MTIME_TOLERANCE_MS;
+
+        let localHash: string | undefined;
+        if (
+          remote.hash &&
+          remote.hashAlgorithm &&
+          (remote.size === undefined || remote.size === plan.size) &&
+          mtimeSuggestsUnchanged
+        ) {
+          localHash = await hashLocalDiskFile(plan.localPath, remote.hashAlgorithm).catch(
+            () => undefined
+          );
+        }
+
+        const decision = decideUpload({
+          localSize: plan.size,
+          localMtime: plan.mtime,
+          remote,
+          localHash,
+          clockOffsetMs
+        });
+
+        if (decision === 'unchanged') {
+          unchanged.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            size: plan.size
+          });
+        } else if (decision === 'remoteNewer') {
+          remoteNewer.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            localSize: plan.size,
+            remoteSize: remote.size,
+            localMtime: Math.round(plan.mtime),
+            remoteMtime: remoteMtime !== undefined ? Math.round(remoteMtime) : undefined
+          });
+        } else if (decision === 'remoteIsDirectory') {
+          failures.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            error: `远端同路径已存在目录：${plan.remotePath}`
+          });
+        } else {
+          toUpload.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            reason: 'modified',
+            localSize: plan.size,
+            remoteSize: remote.size
+          });
+        }
+      }
+
+      let remoteOnly: Array<{ path: string; size?: number; lastModified?: number }> | undefined;
+      let remoteOnlyTruncated = false;
+      if (includeRemoteOnly) {
+        remoteOnly = [];
+        const plannedSet = new Set(plans.map((p) => p.remotePath));
+        const walkRemote = async (dirPath: string, depth: number): Promise<void> => {
+          if (remoteOnly!.length >= 500 || depth > 5) {
+            remoteOnlyTruncated = true;
+            return;
+          }
+          let entries: JupyterContentsEntry[];
+          try {
+            entries = await client.listDirectory(dirPath, signal);
+          } catch (error) {
+            if (error instanceof KaggleError && error.kind === 'notFound') {
+              return;
+            }
+            throw error;
+          }
+          for (const entry of entries) {
+            if (SYSTEM_ENTRIES.has(entry.name)) {
+              continue;
+            }
+            if (entry.type === 'directory') {
+              await walkRemote(entry.path, depth + 1);
+            } else if (!plannedSet.has(entry.path)) {
+              remoteOnly!.push({
+                path: entry.path,
+                size: entry.size,
+                lastModified: entry.lastModified
+              });
+              if (remoteOnly!.length >= 500) {
+                remoteOnlyTruncated = true;
+                return;
+              }
+            }
+          }
+        };
+        await walkRemote(targetRemoteDir, 0);
+      }
+
+      this.deps.log(
+        `[AI] diff_sync target="${targetRemoteDir}" toUpload=${toUpload.length} unchanged=${unchanged.length} remoteNewer=${remoteNewer.length}`
+      );
+
+      return {
+        remoteTargetDir: targetRemoteDir,
+        summary: {
+          totalPlanned: plans.length,
+          toUpload: toUpload.length,
+          newFiles: toUpload.filter((i) => i.reason === 'new').length,
+          modifiedFiles: toUpload.filter((i) => i.reason === 'modified').length,
+          unknownFiles: toUpload.filter((i) => i.reason === 'unknown').length,
+          unchanged: unchanged.length,
+          remoteNewer: remoteNewer.length,
+          remoteOnly: remoteOnly?.length ?? 0,
+          skipped,
+          failures: failures.length
+        },
+        toUpload,
+        unchanged,
+        remoteNewer,
+        remoteOnly,
+        remoteOnlyTruncated: includeRemoteOnly ? remoteOnlyTruncated : undefined,
+        failures
+      };
+    });
+  }
+
+  private async notebookGetCells(
+    args: Record<string, unknown>,
+    settings: AiRuntimeSettings,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const inputPath = requireString(args.path, 'path');
+    const resolvedPath = resolveScopedRemotePath(inputPath, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: false,
+      pathRoot
+    });
+
+    const startIndex = optionalNumber(args.startIndex, 'startIndex');
+    const endIndex = optionalNumber(args.endIndex, 'endIndex');
+    const includeOutputs = optionalBoolean(args.includeOutputs, 'includeOutputs') ?? true;
+    const includeImages = optionalBoolean(args.includeImages, 'includeImages') ?? false;
+    const maxImages = optionalNumber(args.maxImages, 'maxImages');
+    let cellTypes: NotebookCellType[] | undefined;
+    if (args.cellTypes !== undefined) {
+      if (!Array.isArray(args.cellTypes)) {
+        throw new AiToolError('INVALID_ARGS', 'cellTypes 必须是数组。');
+      }
+      cellTypes = args.cellTypes.map((item) => {
+        if (item !== 'code' && item !== 'markdown' && item !== 'raw') {
+          throw new AiToolError('INVALID_ARGS', `无效的 cellType "${String(item)}"。`);
+        }
+        return item;
+      });
+    }
+
+    return this.withClient(async (client) => {
+      const meta = await fetchRemoteMeta(client, resolvedPath, settings.retryCount, signal);
+      if (!meta.exists) {
+        throw new AiToolError('NOT_FOUND', `Notebook 不存在：${resolvedPath}`);
+      }
+      if (meta.type === 'directory') {
+        throw new AiToolError('INVALID_ARGS', `目标 "${resolvedPath}" 是目录而不是 Notebook 文件。`);
+      }
+
+      const bytes = await withRetries(
+        () => client.readFile(resolvedPath, signal),
+        settings.retryCount,
+        signal
+      );
+      const doc = parseNotebookJson(bytes.toString('utf8'));
+      const summary = summarizeNotebookCells(doc, {
+        startIndex,
+        endIndex,
+        cellTypes,
+        includeOutputs,
+        includeImages,
+        maxImages
+      });
+
+      this.deps.log(
+        `[AI] notebook_get_cells path="${resolvedPath}" cells=${summary.returnedCells}/${summary.totalCells} images=${summary.images.length}`
+      );
+
+      const payload: Record<string, unknown> = {
+        path: resolvedPath,
+        lastModified: meta.lastModified,
+        nbformat: summary.nbformat,
+        nbformatMinor: summary.nbformatMinor,
+        kernelName: summary.kernelName,
+        language: summary.language,
+        totalCells: summary.totalCells,
+        returnedCells: summary.returnedCells,
+        returnedImageCount: summary.images.length,
+        omittedImages: summary.omittedImages.length > 0 ? summary.omittedImages : undefined,
+        cells: summary.cells
+      };
+
+      return summary.images.length > 0
+        ? createRichToolResult(
+            payload,
+            summary.images.map((img) => ({ data: img.data, mimeType: img.mimeType }))
+          )
+        : payload;
+    });
+  }
+
+  private async notebookEditCell(
+    args: Record<string, unknown>,
+    settings: AiRuntimeSettings,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const inputPath = requireString(args.path, 'path');
+    const resolvedPath = resolveScopedRemotePath(inputPath, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: false,
+      pathRoot
+    });
+    const expectedMtime = optionalNumber(args.expectedMtime, 'expectedMtime');
+
+    if (!Array.isArray(args.operations) || args.operations.length === 0) {
+      throw new AiToolError('INVALID_ARGS', 'operations 必须是非空数组。');
+    }
+    const operations = parseNotebookCellEditOps(args.operations);
+
+    this.assertNoEditorConflict(resolvedPath);
+
+    return this.withClient(async (client) => {
+      const meta = await fetchRemoteMeta(client, resolvedPath, settings.retryCount, signal);
+      if (!meta.exists) {
+        throw new AiToolError('NOT_FOUND', `Notebook 不存在：${resolvedPath}`);
+      }
+      if (meta.type === 'directory') {
+        throw new AiToolError('INVALID_ARGS', `目标 "${resolvedPath}" 是目录而不是 Notebook 文件。`);
+      }
+      if (
+        expectedMtime !== undefined &&
+        meta.lastModified !== undefined &&
+        Math.abs(meta.lastModified - expectedMtime) > 1000
+      ) {
+        throw new AiToolError(
+          'CONFLICT',
+          `远端 Notebook 修改时间（${meta.lastModified}）与 expectedMtime（${expectedMtime}）不一致，已中止写入。`,
+          { hint: '请重新调用 kaggle_notebook(action="get") 读取最新内容后再修改。' }
+        );
+      }
+
+      const bytes = await withRetries(
+        () => client.readFile(resolvedPath, signal),
+        settings.retryCount,
+        signal
+      );
+      const doc = parseNotebookJson(bytes.toString('utf8'));
+      const edited = applyNotebookCellEdits(doc, operations);
+      const serialized = serializeNotebookJson(edited.document);
+      const outBytes = Buffer.from(serialized, 'utf8');
+
+      await withRetries(
+        () => client.putFile(resolvedPath, outBytes, signal),
+        settings.retryCount,
+        signal
+      );
+
+      this.deps.onMutated?.({
+        invalidate: [resolvedPath],
+        changedPaths: [resolvedPath]
+      });
+
+      const updatedMeta = await fetchRemoteMeta(client, resolvedPath, 0, signal).catch(
+        () => undefined
+      );
+
+      this.deps.log(
+        `[AI] notebook_edit_cell path="${resolvedPath}" ops=${edited.appliedOperations} totalCells=${edited.totalCells}`
+      );
+
+      return {
+        ok: true,
+        path: resolvedPath,
+        appliedOperations: edited.appliedOperations,
+        totalCells: edited.totalCells,
+        affectedIndices: edited.affectedIndices,
+        size: outBytes.length,
+        lastModified: updatedMeta?.lastModified
+      };
+    });
+  }
+
   private assertNoEditorConflict(remotePath: string): void {
     const conflict = this.deps.checkRemoteEditorConflict?.(remotePath);
     if (conflict) {
@@ -1504,6 +2331,11 @@ export class AiRemoteFileOps {
   }
 
   private async withClient<T>(action: (client: JupyterClient) => Promise<T>): Promise<T> {
+    if (this.deps.isManuallyDisconnected?.()) {
+      throw new AiToolError('NOT_CONNECTED', '已手动断开 Kaggle 连接。', {
+        hint: '请在 VS Code 的 Kaggle Connector 侧栏点击“连接”恢复会话后再重试。'
+      });
+    }
     const url = (await this.deps.loadServerUrl()) ?? '';
     if (!url) {
       throw new AiToolError('NOT_CONNECTED', '尚未设置 Kaggle Jupyter URL。', {
@@ -1767,6 +2599,69 @@ function parseIsoTimestamp(value: unknown): number | undefined {
   }
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function parseNotebookCellEditOps(rawOps: unknown[]): NotebookCellEditOp[] {
+  return rawOps.map((item, idx) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new AiToolError('INVALID_ARGS', `operations[${idx}] 必须是对象。`);
+    }
+    const r = item as Record<string, unknown>;
+    const action = requireString(r.action, `operations[${idx}].action`);
+    if (action === 'replace') {
+      return {
+        action: 'replace',
+        index: optionalNumber(r.index, `operations[${idx}].index`),
+        cellId: optionalString(r.cellId, `operations[${idx}].cellId`),
+        source: requireRawString(r.source, `operations[${idx}].source`),
+        cellType:
+          r.cellType === 'code' || r.cellType === 'markdown' || r.cellType === 'raw'
+            ? r.cellType
+            : undefined,
+        clearOutputs: optionalBoolean(r.clearOutputs, `operations[${idx}].clearOutputs`)
+      };
+    }
+    if (action === 'insert') {
+      return {
+        action: 'insert',
+        index: optionalNumber(r.index, `operations[${idx}].index`),
+        cellId: optionalString(r.cellId, `operations[${idx}].cellId`),
+        source: requireRawString(r.source, `operations[${idx}].source`),
+        cellType:
+          r.cellType === 'code' || r.cellType === 'markdown' || r.cellType === 'raw'
+            ? r.cellType
+            : undefined
+      };
+    }
+    if (action === 'delete') {
+      return {
+        action: 'delete',
+        index: optionalNumber(r.index, `operations[${idx}].index`),
+        cellId: optionalString(r.cellId, `operations[${idx}].cellId`)
+      };
+    }
+    if (action === 'move') {
+      const toIndex = optionalNumber(r.toIndex, `operations[${idx}].toIndex`);
+      if (toIndex === undefined) {
+        throw new AiToolError('INVALID_ARGS', `operations[${idx}] (move) 必须提供 toIndex。`);
+      }
+      return {
+        action: 'move',
+        fromIndex: optionalNumber(r.fromIndex, `operations[${idx}].fromIndex`),
+        cellId: optionalString(r.cellId, `operations[${idx}].cellId`),
+        toIndex
+      };
+    }
+    if (action === 'clearOutputs') {
+      return {
+        action: 'clearOutputs',
+        index: optionalNumber(r.index, `operations[${idx}].index`),
+        cellId: optionalString(r.cellId, `operations[${idx}].cellId`),
+        all: optionalBoolean(r.all, `operations[${idx}].all`)
+      };
+    }
+    throw new AiToolError('INVALID_ARGS', `operations[${idx}] 不支持的 action "${action}"。`);
+  });
 }
 
 function parseEditOperations(args: Record<string, unknown>): TextEditOperation[] {

@@ -243,6 +243,7 @@ function createWebviewHarness() {
     ['aiPermissionHint', 'div'],
     ['aiPermissionHintText', 'span'],
     ['aiAllowOutsideRemoteDir', 'input'],
+    ['aiAllowCodeExecution', 'input'],
     ['aiBridgeStatus', 'div'],
     ['aiStatusLabel', 'span'],
     ['aiBridgeStatusText', 'span'],
@@ -430,6 +431,7 @@ function createWebviewHarness() {
     aiPermissionHint: byId.get('aiPermissionHint')!,
     aiPermissionHintText: byId.get('aiPermissionHintText')!,
     aiAllowOutsideInput: byId.get('aiAllowOutsideRemoteDir')!,
+    aiAllowCodeExecutionInput: byId.get('aiAllowCodeExecution')!,
     aiBridgeStatus: byId.get('aiBridgeStatus')!,
     aiStatusLabel: byId.get('aiStatusLabel')!,
     aiBridgeStatusText: byId.get('aiBridgeStatusText')!,
@@ -859,25 +861,29 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
     }
   });
 
-  // Hydrated selects, keepAlive inline switch, and smart reconnect button
+  // Hydrated selects, keepAlive inline switch, and warning-red disconnect button
   assert.equal(harness.pathModeSelect.value, 'basename');
   assert.equal(harness.workspaceLocationSelect.value, 'explorer');
   assert.equal(harness.keepAliveInput.checked, false);
   assert.equal(harness.keepAliveIntervalInput.disabled, true);
   assert.equal(harness.keepAliveIntervalGroup.classList.contains('is-disabled'), true);
-  assert.equal(harness.saveButton.textContent, '重连');
+  assert.equal(harness.saveButton.textContent, '断开');
   assert.equal(harness.saveButton.classList.contains('is-primary'), false);
+  assert.equal(harness.saveButton.classList.contains('is-danger'), true);
 
   // Editing URL turns button back into primary "连接"
   harness.urlInput.value = 'https://example.kaggle.net/proxy-v2';
   harness.urlInput.dispatchEvent('input');
   assert.equal(harness.saveButton.textContent, '连接');
   assert.equal(harness.saveButton.classList.contains('is-primary'), true);
+  assert.equal(harness.saveButton.classList.contains('is-danger'), false);
 
-  // Restoring URL restores "重连"
+  // Restoring URL restores warning-red "断开"
   harness.urlInput.value = 'https://example.kaggle.net/proxy';
   harness.urlInput.dispatchEvent('input');
-  assert.equal(harness.saveButton.textContent, '重连');
+  assert.equal(harness.saveButton.textContent, '断开');
+  assert.equal(harness.saveButton.classList.contains('is-primary'), false);
+  assert.equal(harness.saveButton.classList.contains('is-danger'), true);
 
   // Toggle keepAlive switch on
   harness.postedMessages.length = 0;
@@ -918,12 +924,14 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
       enabled: true,
       permissionMode: 'readWrite',
       allowOutsideRemoteDir: false,
+      allowCodeExecution: false,
       running: true,
       port: 43210,
       scriptPath: '/tmp/mcp-stdio.js'
     }
   });
   assert.equal(harness.aiEnabledInput.checked, true);
+  assert.equal(harness.aiAllowCodeExecutionInput.checked, false);
   assert.equal(harness.aiSubControls.classList.contains('is-inactive'), false);
   assert.equal(harness.aiCopyMcpConfig.classList.contains('is-muted'), false);
   assert.equal(harness.aiBridgeStatus.classList.contains('is-running'), true);
@@ -941,7 +949,8 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
     type: 'setAiSettings',
     enabled: true,
     permissionMode: 'full',
-    allowOutsideRemoteDir: false
+    allowOutsideRemoteDir: false,
+    allowCodeExecution: false
   });
 
   harness.aiAllowOutsideInput.checked = true;
@@ -950,7 +959,18 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
     type: 'setAiSettings',
     enabled: true,
     permissionMode: 'full',
-    allowOutsideRemoteDir: true
+    allowOutsideRemoteDir: true,
+    allowCodeExecution: false
+  });
+
+  harness.aiAllowCodeExecutionInput.checked = true;
+  harness.aiAllowCodeExecutionInput.dispatchEvent('change');
+  assert.deepEqual(harness.postedMessages.at(-1), {
+    type: 'setAiSettings',
+    enabled: true,
+    permissionMode: 'full',
+    allowOutsideRemoteDir: true,
+    allowCodeExecution: true
   });
 
   // Toggle a sidebar metric strip item and verify .is-checked class + live counter + message
@@ -986,7 +1006,49 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
   harness.dispatchMessage({ type: 'busy', busy: true });
   assert.equal(harness.saveButton.disabled, true);
   assert.equal(harness.saveButton.textContent, '连接中…');
+  assert.equal(harness.saveButton.classList.contains('is-primary'), true);
+  assert.equal(harness.saveButton.classList.contains('is-danger'), false);
   harness.dispatchMessage({ type: 'busy', busy: false });
   assert.equal(harness.saveButton.disabled, false);
-  assert.equal(harness.saveButton.textContent, '重连');
+  assert.equal(harness.saveButton.textContent, '断开');
+  assert.equal(harness.saveButton.classList.contains('is-danger'), true);
+
+  // Clicking disconnect sends disconnect message, keeps danger style while busy, preserves URL, and returns to primary "连接"
+  harness.postedMessages.length = 0;
+  harness.saveButton.dispatchEvent('click');
+  assert.deepEqual(harness.postedMessages.at(-1), { type: 'disconnect' });
+  assert.equal(harness.saveButton.disabled, true);
+  assert.equal(harness.saveButton.textContent, '断开中…');
+  assert.equal(harness.saveButton.classList.contains('is-danger'), true);
+  assert.equal(harness.saveButton.classList.contains('is-primary'), false);
+
+  harness.dispatchMessage({ type: 'connectionState', connected: false });
+  harness.dispatchMessage({ type: 'busy', busy: false });
+  assert.equal(harness.saveButton.disabled, false);
+  assert.equal(harness.saveButton.textContent, '连接');
+  assert.equal(harness.saveButton.classList.contains('is-primary'), true);
+  assert.equal(harness.saveButton.classList.contains('is-danger'), false);
+  assert.equal(harness.urlInput.value, 'https://example.kaggle.net/proxy');
+
+  // Clicking "连接" while disconnected posts save with preserved URL
+  harness.postedMessages.length = 0;
+  harness.saveButton.dispatchEvent('click');
+  assert.equal((harness.postedMessages.at(-1) as { type?: string }).type, 'save');
+  assert.equal(harness.saveButton.textContent, '连接中…');
+  assert.equal(harness.saveButton.classList.contains('is-primary'), true);
+  assert.equal(harness.saveButton.classList.contains('is-danger'), false);
+});
+
+test('webview CSS styles disconnect button in solid warning red', () => {
+  const cssPath = path.resolve(__dirname, '..', 'media', 'webview.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  assert.match(css, /--kc-danger-bg:\s*var\(--vscode-statusBarItem-errorBackground,\s*#c9372c\)/);
+  assert.match(
+    css,
+    /\.url-row\s+\.connect-btn\.is-danger\s*\{[^}]*background:\s*var\(--kc-danger-bg\)[^}]*color:\s*var\(--kc-danger-fg\)/s
+  );
+  assert.match(
+    css,
+    /\.url-row\s+\.connect-btn\.is-danger:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--kc-danger-hover-bg\)/s
+  );
 });

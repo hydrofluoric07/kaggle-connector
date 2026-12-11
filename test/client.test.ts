@@ -632,6 +632,59 @@ test('listDirectory can request hashes for upload preflight', async () => {
   assert.match(calls[0].query, /hash=1/);
 });
 
+test('listDirectory falls back cleanly without hash=1 when server returns 500 on directory hash', async () => {
+  const localCalls: string[] = [];
+  const localServer = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    localCalls.push(parsed.search);
+    if (parsed.searchParams.get('hash') === '1') {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: "Missing Model Keys: {'hash', 'hash_algorithm'}" }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        type: 'directory',
+        content: [
+          {
+            name: 'existing.py',
+            path: 'a/existing.py',
+            type: 'file',
+            writable: true,
+            size: 12,
+            last_modified: '2026-11-11T07:00:00.000000Z'
+          }
+        ]
+      })
+    );
+  });
+  await new Promise<void>((resolve) => localServer.listen(0, '127.0.0.1', resolve));
+  const address = localServer.address();
+  assert.ok(address && typeof address !== 'string');
+  const client = new JupyterClient(`http://127.0.0.1:${address.port}/proxy?token=abc`, {
+    timeoutMs: 2000
+  });
+
+  try {
+    const first = await client.listDirectory('a', undefined, { hash: true });
+    assert.equal(first.length, 1);
+    assert.equal(first[0].name, 'existing.py');
+    assert.equal(localCalls.length, 2);
+    assert.match(localCalls[0], /hash=1/);
+    assert.doesNotMatch(localCalls[1], /hash=1/);
+
+    // Subsequent calls remember directoryHashUnsupported and skip the failing hash=1 request.
+    const second = await client.listDirectory('a', undefined, { hash: true });
+    assert.equal(second.length, 1);
+    assert.equal(localCalls.length, 3);
+    assert.doesNotMatch(localCalls[2], /hash=1/);
+  } finally {
+    await client.dispose();
+    await new Promise<void>((resolve) => localServer.close(() => resolve()));
+  }
+});
+
 test('readFile decodes text, base64 and notebook content', async () => {
   const client = reset();
 

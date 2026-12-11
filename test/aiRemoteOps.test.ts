@@ -443,30 +443,34 @@ test('AiRemoteFileOps covers status, list, stat, read, write, edit, mkdir, move,
     assert.equal(edited.totalReplacements, 1);
     assert.match(mock.entries.get('proj/train.py')!.bytes!.toString('utf8'), /epochs = 20/);
 
-    // 7. mkdir, copy, move
-    await ops.execute('kaggle_mkdir', { path: 'a/b' });
+    // 7. mkdir, copy, move via kaggle_fs_op
+    await ops.execute('kaggle_fs_op', { action: 'mkdir', path: 'a/b' });
     assert.equal(mock.entries.get('proj/a/b')?.type, 'directory');
 
-    await ops.execute('kaggle_copy', { from: 'sub', to: 'sub_copy' });
+    await ops.execute('kaggle_fs_op', { action: 'copy', from: 'sub', to: 'sub_copy' });
     assert.equal(mock.entries.get('proj/sub_copy/model.py')?.bytes?.toString('utf8'), 'class Net:\n    pass\n');
 
-    await ops.execute('kaggle_move', { from: 'sub_copy/model.py', to: 'sub_copy/net.py' });
+    await ops.execute('kaggle_fs_op', {
+      action: 'move',
+      from: 'sub_copy/model.py',
+      to: 'sub_copy/net.py'
+    });
     assert.equal(mock.entries.has('proj/sub_copy/model.py'), false);
     assert.equal(mock.entries.has('proj/sub_copy/net.py'), true);
 
     // 8. delete blocked in readWrite, requires recursive for non-empty dir in full mode
     await assert.rejects(
-      () => ops.execute('kaggle_delete', { path: 'sub_copy' }),
+      () => ops.execute('kaggle_fs_op', { action: 'delete', path: 'sub_copy' }),
       (e: unknown) => e instanceof AiToolError && e.code === 'PERMISSION_DENIED'
     );
 
     settings.permissionMode = 'full';
     await assert.rejects(
-      () => ops.execute('kaggle_delete', { path: 'sub_copy', recursive: false }),
+      () => ops.execute('kaggle_fs_op', { action: 'delete', path: 'sub_copy', recursive: false }),
       (e: unknown) => e instanceof AiToolError && e.code === 'CONFLICT'
     );
 
-    await ops.execute('kaggle_delete', { path: 'sub_copy', recursive: true });
+    await ops.execute('kaggle_fs_op', { action: 'delete', path: 'sub_copy', recursive: true });
     assert.equal(mock.entries.has('proj/sub_copy'), false);
     assert.equal(mock.entries.has('proj/sub_copy/net.py'), false);
 
@@ -582,6 +586,216 @@ test('AiRemoteFileOps handles upload, download, workspace sandboxing and session
     );
     assert.equal(connectionErrors, 1);
   } finally {
+    await mock.close();
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('AiRemoteFileOps: respects manual disconnect without probing or hitting remote server', async () => {
+  let probeCalls = 0;
+  let clientCalls = 0;
+  const settings: AiRuntimeSettings = {
+    remoteDir: 'proj',
+    permissionMode: 'readWrite',
+    allowOutsideRemoteDir: false,
+    maxReadBytes: 256 * 1024,
+    pathMode: 'workspaceRelative',
+    exclude: [...DEFAULT_EXCLUDES],
+    maxFileSizeMB: 10,
+    concurrency: 2,
+    skipUnchanged: true,
+    retryCount: 0
+  };
+  const ops = new AiRemoteFileOps({
+    loadServerUrl: async () => 'https://example.kaggle.net/k/secret-token-1234567890/proxy',
+    createClient: () => {
+      clientCalls += 1;
+      throw new Error('should not create client while manually disconnected');
+    },
+    probeSession: async () => {
+      probeCalls += 1;
+      return { alive: true, likelyExpired: false };
+    },
+    isConnected: () => false,
+    isManuallyDisconnected: () => true,
+    getSettings: () => settings,
+    getWorkspaceRoots: () => [],
+    log: () => undefined
+  });
+
+  const status = (await ops.execute('kaggle_status', { freshProbe: true })) as {
+    connected: boolean;
+    urlConfigured: boolean;
+    error?: string;
+  };
+  assert.equal(status.connected, false);
+  assert.equal(status.urlConfigured, true);
+  assert.match(status.error ?? '', /已手动断开/);
+  assert.equal(probeCalls, 0);
+
+  await assert.rejects(
+    () => ops.execute('kaggle_list_dir', {}),
+    (e: unknown) => e instanceof AiToolError && e.code === 'NOT_CONNECTED'
+  );
+  assert.equal(clientCalls, 0);
+});
+
+test('AiRemoteFileOps: consolidated status(includeMetrics), upload(dryRun), notebook(get/edit) and allowCodeExecution gate', async () => {
+  const mock = new MockJupyterServer();
+  const baseUrl = await mock.start();
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'kc-ai-exp-'));
+  const workspace = path.join(tmpBase, 'workspace');
+  await fs.mkdir(path.join(workspace, 'src'), { recursive: true });
+  await fs.writeFile(path.join(workspace, 'src', 'new.py'), 'print("new")\n', 'utf8');
+  await fs.writeFile(path.join(workspace, 'src', 'same.py'), 'print("same")\n', 'utf8');
+  await fs.writeFile(path.join(workspace, 'src', 'conflict.py'), 'print("local")\n', 'utf8');
+
+  mock.seedDir('proj');
+  mock.seedFile('proj/src/same.py', 'print("same")\n', Date.now());
+  mock.seedFile('proj/src/conflict.py', 'print("remote-newer")\n', Date.now() + 60_000);
+  mock.seedFile('proj/only_remote.txt', 'hello\n', Date.now());
+  mock.seedFile(
+    'proj/demo.ipynb',
+    JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: { kernelspec: { name: 'python3', language: 'python' } },
+      cells: [
+        { id: 'cell1', cell_type: 'code', metadata: {}, execution_count: 1, source: ['print(1)'], outputs: [] }
+      ]
+    })
+  );
+
+  const settings: AiRuntimeSettings = {
+    remoteDir: 'proj',
+    permissionMode: 'readWrite',
+    allowOutsideRemoteDir: false,
+    allowCodeExecution: false,
+    maxReadBytes: 256 * 1024,
+    pathMode: 'workspaceRelative',
+    exclude: [...DEFAULT_EXCLUDES],
+    maxFileSizeMB: 10,
+    concurrency: 2,
+    skipUnchanged: true,
+    retryCount: 0
+  };
+
+  const ops = new AiRemoteFileOps({
+    loadServerUrl: async () => baseUrl,
+    createClient: (u) => new JupyterClient(u, { timeoutMs: 5000 }),
+    probeSession: async () => ({ alive: true, likelyExpired: false }),
+    isConnected: () => true,
+    getSettings: () => settings,
+    getWorkspaceRoots: () => [workspace],
+    getMetricsState: () => ({
+      connected: true,
+      status: 'ready',
+      refreshing: false
+    }),
+    getMetricsSnapshot: async () => ({
+      collectedAt: Date.now(),
+      sessionDurationMs: 3600_000,
+      kernelsCount: 1,
+      cpu: { percent: 25, coresUsed: 1, limitCores: 4, source: 'cgroup2' },
+      ram: { workingSetBytes: 2 * 1024 ** 3, limitBytes: 16 * 1024 ** 3, source: 'cgroup2' },
+      disk: { path: '/kaggle/working', usedBytes: 1024 ** 3, totalBytes: 20 * 1024 ** 3 },
+      gpus: [{ index: 0, name: 'Tesla T4', utilPercent: 10, memUsedMiB: 512, memTotalMiB: 15360, tempC: 45 }],
+      source: 'helper-kernel'
+    }),
+    log: () => undefined
+  });
+
+  try {
+    // 1. allowCodeExecution=false blocks kaggle_run_code
+    await assert.rejects(
+      () => ops.execute('kaggle_run_code', { code: 'print(1)' }),
+      (e: unknown) => e instanceof AiToolError && e.code === 'PERMISSION_DENIED'
+    );
+
+    // 2. kaggle_status(includeMetrics: true) returns hardware snapshot & derived remaining/free stats
+    const statusWithMetrics = (await ops.execute('kaggle_status', {
+      includeMetrics: true
+    })) as {
+      connected: boolean;
+      metrics: {
+        available: boolean;
+        estimatedRemainingMs: number;
+        gpus: Array<{ name: string; memFreeMiB: number }>;
+        ram: { freeBytes: number };
+      };
+    };
+    assert.equal(statusWithMetrics.connected, true);
+    assert.equal(statusWithMetrics.metrics.available, true);
+    assert.equal(statusWithMetrics.metrics.gpus[0].name, 'Tesla T4');
+    assert.equal(statusWithMetrics.metrics.gpus[0].memFreeMiB, 15360 - 512);
+    assert.equal(statusWithMetrics.metrics.ram.freeBytes, 14 * 1024 ** 3);
+    assert.equal(statusWithMetrics.metrics.estimatedRemainingMs, 11 * 3600_000);
+
+    // 3. kaggle_upload(dryRun: true) works even in readOnly mode and classifies new/unchanged/remoteNewer/remoteOnly
+    settings.permissionMode = 'readOnly';
+    await assert.rejects(
+      () => ops.execute('kaggle_upload', { localPaths: ['src'] }),
+      (e: unknown) => e instanceof AiToolError && e.code === 'PERMISSION_DENIED'
+    );
+    const diff = (await ops.execute('kaggle_upload', {
+      localPaths: ['src'],
+      dryRun: true,
+      includeRemoteOnly: true
+    })) as {
+      summary: {
+        toUpload: number;
+        newFiles: number;
+        modifiedFiles: number;
+        unknownFiles: number;
+        unchanged: number;
+        remoteNewer: number;
+        remoteOnly: number;
+      };
+      toUpload: Array<{ remotePath: string; reason: string }>;
+      remoteOnly: Array<{ path: string }>;
+    };
+    assert.equal(diff.summary.toUpload, 1);
+    assert.equal(diff.summary.newFiles, 1);
+    assert.equal(diff.summary.modifiedFiles, 0);
+    assert.equal(diff.summary.unknownFiles, 0);
+    assert.equal(diff.toUpload[0].reason, 'new');
+    assert.equal(diff.summary.unchanged, 1);
+    assert.equal(diff.summary.remoteNewer, 1);
+    assert.equal(diff.summary.remoteOnly, 2);
+    assert.deepEqual(
+      diff.remoteOnly.map((item) => item.path).sort(),
+      ['proj/demo.ipynb', 'proj/only_remote.txt']
+    );
+
+    // 4. kaggle_notebook(action: 'get' | 'edit')
+    const cellsBefore = (await ops.execute('kaggle_notebook', {
+      action: 'get',
+      path: 'demo.ipynb'
+    })) as { totalCells: number; cells: Array<{ source: string }> };
+    assert.equal(cellsBefore.totalCells, 1);
+    assert.equal(cellsBefore.cells[0].source, 'print(1)');
+
+    settings.permissionMode = 'readWrite';
+    const editRes = (await ops.execute('kaggle_notebook', {
+      action: 'edit',
+      path: 'demo.ipynb',
+      operations: [
+        { action: 'insert', cellType: 'markdown', source: '# Notes' },
+        { action: 'replace', cellId: 'cell1', source: 'print(2)', clearOutputs: true }
+      ]
+    })) as { ok: boolean; totalCells: number };
+    assert.equal(editRes.ok, true);
+    assert.equal(editRes.totalCells, 2);
+
+    const cellsAfter = (await ops.execute('kaggle_notebook', {
+      action: 'get',
+      path: 'demo.ipynb'
+    })) as { totalCells: number; cells: Array<{ cellType: string; source: string }> };
+    assert.equal(cellsAfter.totalCells, 2);
+    assert.equal(cellsAfter.cells[0].source, 'print(2)');
+    assert.equal(cellsAfter.cells[1].cellType, 'markdown');
+  } finally {
+    await ops.dispose();
     await mock.close();
     await fs.rm(tmpBase, { recursive: true, force: true });
   }

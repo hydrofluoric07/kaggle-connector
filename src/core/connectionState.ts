@@ -19,6 +19,7 @@ export type ConnectionChangeListener = (connected: boolean) => void;
 
 export class ConnectionState {
   private connectedValue = false;
+  private manuallyDisconnectedValue = false;
   private currentUrl = '';
   private generation = 0;
   private probeSeq = 0;
@@ -26,6 +27,11 @@ export class ConnectionState {
 
   get connected(): boolean {
     return this.connectedValue;
+  }
+
+  /** True after the user explicitly disconnected until they reconnect or change URL. */
+  get manuallyDisconnected(): boolean {
+    return this.manuallyDisconnectedValue;
   }
 
   /** The normalized URL currently treated as persisted ('' when unset). */
@@ -51,6 +57,7 @@ export class ConnectionState {
       return;
     }
     this.currentUrl = url;
+    this.manuallyDisconnectedValue = false;
     this.generation += 1;
     this.probeSeq = 0;
     this.setConnected(false);
@@ -61,10 +68,10 @@ export class ConnectionState {
     return { generation: this.generation, url: this.currentUrl };
   }
 
-  /** Start a probe for `url`; returns undefined when there is no URL. */
+  /** Start a probe for `url`; returns undefined when there is no URL or manually disconnected. */
   beginProbe(url: string): ProbeTicket | undefined {
     this.syncUrl(url);
-    if (!this.currentUrl) {
+    if (!this.currentUrl || this.manuallyDisconnectedValue) {
       return undefined;
     }
     this.probeSeq += 1;
@@ -75,9 +82,9 @@ export class ConnectionState {
     };
   }
 
-  /** Apply a probe result unless a newer URL/probe has superseded it. */
+  /** Apply a probe result unless a newer URL/probe or manual disconnect superseded it. */
   completeProbe(ticket: ProbeTicket, alive: boolean): boolean {
-    if (!this.isCurrentProbe(ticket)) {
+    if (this.manuallyDisconnectedValue || !this.isCurrentProbe(ticket)) {
       return false;
     }
     this.setConnected(alive);
@@ -86,7 +93,7 @@ export class ConnectionState {
 
   /** Mark connected after a non-probe operation succeeded. */
   markConnected(ticket: ConnectionTicket): boolean {
-    if (!this.isCurrentOperation(ticket)) {
+    if (this.manuallyDisconnectedValue || !this.isCurrentOperation(ticket)) {
       return false;
     }
     this.probeSeq += 1;
@@ -102,6 +109,23 @@ export class ConnectionState {
     this.probeSeq += 1;
     this.setConnected(false);
     return true;
+  }
+
+  /**
+   * Explicitly disconnect the current session while keeping the persisted URL.
+   * Blocks background probes/reconnects until `clearManualDisconnect()` or a
+   * URL change happens.
+   */
+  disconnectManually(): boolean {
+    this.manuallyDisconnectedValue = true;
+    this.probeSeq += 1;
+    this.setConnected(false);
+    return true;
+  }
+
+  /** Allow probing and connecting again after a manual disconnect. */
+  clearManualDisconnect(): void {
+    this.manuallyDisconnectedValue = false;
   }
 
   private isCurrentOperation(ticket: ConnectionTicket): boolean {

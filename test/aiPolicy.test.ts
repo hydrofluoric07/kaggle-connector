@@ -6,36 +6,114 @@ import test from 'node:test';
 import {
   AiToolError,
   applySearchReplaceEdits,
+  assertCodeExecutionAllowed,
   assertDeletableRemotePath,
   assertToolAllowed,
+  clampExecutionTimeoutSeconds,
   detectBinaryBuffer,
   formatMcpClientConfig,
+  isCodeExecutionTool,
   isToolAllowed,
+  resolveKaggleInputPath,
   resolveScopedLocalPath,
   resolveScopedRemotePath,
   sliceTextContent,
-  stripNotebookOutputs
+  stripNotebookOutputs,
+  validateJobId
 } from '../src/core/aiPolicy';
 
 test('permission matrix enforces readOnly, readWrite and full modes', () => {
   assert.equal(isToolAllowed('kaggle_status', 'readOnly'), true);
+  assert.equal(isToolAllowed('kaggle_list_dir', 'readOnly'), true);
   assert.equal(isToolAllowed('kaggle_read_file', 'readOnly'), true);
   assert.equal(isToolAllowed('kaggle_download', 'readOnly'), true);
+  assert.equal(isToolAllowed('kaggle_search_files', 'readOnly'), true);
+  assert.equal(isToolAllowed('kaggle_inspect_data', 'readOnly'), true);
   assert.equal(isToolAllowed('kaggle_write_file', 'readOnly'), false);
   assert.equal(isToolAllowed('kaggle_upload', 'readOnly'), false);
-  assert.equal(isToolAllowed('kaggle_delete', 'readOnly'), false);
+  assert.equal(isToolAllowed('kaggle_upload', 'readOnly', { dryRun: true }), true);
+  assert.equal(isToolAllowed('kaggle_fs_op', 'readOnly', { action: 'mkdir' }), false);
+  assert.equal(isToolAllowed('kaggle_fs_op', 'readOnly', { action: 'delete' }), false);
 
   assert.equal(isToolAllowed('kaggle_write_file', 'readWrite'), true);
   assert.equal(isToolAllowed('kaggle_edit_file', 'readWrite'), true);
   assert.equal(isToolAllowed('kaggle_upload', 'readWrite'), true);
-  assert.equal(isToolAllowed('kaggle_delete', 'readWrite'), false);
+  assert.equal(isToolAllowed('kaggle_fs_op', 'readWrite', { action: 'mkdir' }), true);
+  assert.equal(isToolAllowed('kaggle_fs_op', 'readWrite', { action: 'move' }), true);
+  assert.equal(isToolAllowed('kaggle_fs_op', 'readWrite', { action: 'move', overwrite: true }), false);
+  assert.equal(isToolAllowed('kaggle_fs_op', 'readWrite', { action: 'delete' }), false);
 
-  assert.equal(isToolAllowed('kaggle_delete', 'full'), true);
+  assert.equal(isToolAllowed('kaggle_fs_op', 'full', { action: 'delete' }), true);
 
   assert.throws(
-    () => assertToolAllowed('kaggle_delete', 'readWrite'),
+    () => assertToolAllowed('kaggle_fs_op', 'readWrite', { action: 'delete' }),
     (error: unknown) => error instanceof AiToolError && error.code === 'PERMISSION_DENIED'
   );
+
+  // Action-aware notebook permissions
+  assert.equal(isToolAllowed('kaggle_notebook', 'readOnly', { action: 'get' }), true);
+  assert.equal(isToolAllowed('kaggle_notebook', 'readOnly', { action: 'edit' }), false);
+  assert.equal(isToolAllowed('kaggle_notebook', 'readWrite', { action: 'edit' }), true);
+  assert.equal(isToolAllowed('kaggle_notebook', 'readOnly', { action: 'run', saveOutputs: false }), true);
+  assert.equal(isToolAllowed('kaggle_notebook', 'readOnly', { action: 'run', saveOutputs: true }), false);
+
+  // Code execution & kernel/job control require independent allowCodeExecution toggle.
+  assert.equal(isCodeExecutionTool('kaggle_run_code'), true);
+  assert.equal(isCodeExecutionTool('kaggle_run_shell'), true);
+  assert.equal(isCodeExecutionTool('kaggle_job', { action: 'start' }), true);
+  assert.equal(isCodeExecutionTool('kaggle_job', { action: 'stop' }), true);
+  assert.equal(isCodeExecutionTool('kaggle_job', { action: 'list' }), false);
+  assert.equal(isCodeExecutionTool('kaggle_job', { action: 'logs' }), false);
+  assert.equal(isCodeExecutionTool('kaggle_kernel', { action: 'list' }), false);
+  assert.equal(isCodeExecutionTool('kaggle_kernel', { action: 'restart' }), true);
+  assert.equal(isCodeExecutionTool('kaggle_notebook', { action: 'run' }), true);
+  assert.equal(isCodeExecutionTool('kaggle_notebook', { action: 'get' }), false);
+  assert.equal(isCodeExecutionTool('kaggle_list_dir', { pathRoot: 'kaggleInput' }), false);
+
+  assert.throws(
+    () => assertCodeExecutionAllowed('kaggle_run_code', false),
+    (error: unknown) => error instanceof AiToolError && error.code === 'PERMISSION_DENIED'
+  );
+  assert.throws(
+    () => assertCodeExecutionAllowed('kaggle_kernel', false, { action: 'restart' }),
+    (error: unknown) => error instanceof AiToolError && error.code === 'PERMISSION_DENIED'
+  );
+  assert.doesNotThrow(() => assertCodeExecutionAllowed('kaggle_run_code', true));
+  assert.doesNotThrow(() => assertCodeExecutionAllowed('kaggle_kernel', false, { action: 'list' }));
+  assert.doesNotThrow(() => assertCodeExecutionAllowed('kaggle_job', false, { action: 'logs' }));
+});
+
+test('resolveKaggleInputPath, validateJobId and clampExecutionTimeoutSeconds enforce strict bounds', () => {
+  assert.deepEqual(resolveKaggleInputPath(''), {
+    relativePath: '',
+    absolutePath: '/kaggle/input'
+  });
+  assert.deepEqual(resolveKaggleInputPath('/kaggle/input/titanic/train.csv'), {
+    relativePath: 'titanic/train.csv',
+    absolutePath: '/kaggle/input/titanic/train.csv'
+  });
+  assert.deepEqual(resolveKaggleInputPath('titanic/train.csv'), {
+    relativePath: 'titanic/train.csv',
+    absolutePath: '/kaggle/input/titanic/train.csv'
+  });
+  assert.throws(
+    () => resolveKaggleInputPath('/etc/passwd'),
+    (err: unknown) => err instanceof AiToolError && err.code === 'OUT_OF_SCOPE'
+  );
+  assert.throws(
+    () => resolveKaggleInputPath('../working/secret.py'),
+    (err: unknown) => err instanceof AiToolError && err.code === 'OUT_OF_SCOPE'
+  );
+
+  assert.equal(validateJobId('job_abc123'), 'job_abc123');
+  assert.throws(
+    () => validateJobId('../evil'),
+    (err: unknown) => err instanceof AiToolError && err.code === 'INVALID_ARGS'
+  );
+
+  assert.equal(clampExecutionTimeoutSeconds(undefined), 60);
+  assert.equal(clampExecutionTimeoutSeconds(0), 1);
+  assert.equal(clampExecutionTimeoutSeconds(999), 150);
 });
 
 test('resolveScopedRemotePath resolves relative and prefixed paths and enforces scope', () => {

@@ -24,6 +24,8 @@ import {
   contentsUrl,
   filesUrl,
   kernelChannelsUrl,
+  kernelInterruptUrl,
+  kernelRestartUrl,
   kernelUrl,
   kernelsUrl,
   kernelspecsUrl,
@@ -154,6 +156,7 @@ export class JupyterClient {
   private helperKernelNeedsReady = false;
   private helperKernelIdleTimer: ReturnType<typeof setTimeout> | undefined;
   private helperKernelInFlight: Promise<string> | undefined;
+  private directoryHashUnsupported = false;
 
   constructor(serverUrl: string, options: JupyterClientOptions = {}) {
     this.baseUrl = normalizeServerUrl(serverUrl);
@@ -417,9 +420,9 @@ export class JupyterClient {
     return this.checkKeepAliveStatus(deadlineMs, baseline, 'contents');
   }
 
-  private async listSessions(deadlineMs: number): Promise<JupyterSessionSummary[]> {
-    const payload = await this.requestUrl('GET', sessionsUrl(this.baseUrl), undefined, undefined, {
-      deadlineMs
+  async listSessions(deadlineMs?: number, signal?: AbortSignal): Promise<JupyterSessionSummary[]> {
+    const payload = await this.requestUrl('GET', sessionsUrl(this.baseUrl), undefined, signal, {
+      deadlineMs: deadlineMs ?? Math.min(this.timeoutMs, 10000)
     });
     return parseJupyterSessions(payload);
   }
@@ -548,12 +551,33 @@ export class JupyterClient {
     signal?: AbortSignal,
     options: ListDirectoryOptions = {}
   ): Promise<JupyterContentsEntry[]> {
+    const requestHash = Boolean(options.hash) && !this.directoryHashUnsupported;
     const url = new URL(this.contentsUrl(remotePath));
     url.searchParams.set('content', '1');
-    if (options.hash) {
+    if (requestHash) {
       url.searchParams.set('hash', '1');
     }
-    const model = await this.requestUrl('GET', url.toString(), undefined, signal);
+
+    let model: unknown;
+    try {
+      model = await this.requestUrl('GET', url.toString(), undefined, signal);
+    } catch (error) {
+      if (
+        requestHash &&
+        error instanceof KaggleError &&
+        (error.kind === 'server' || error.kind === 'badRequest')
+      ) {
+        // Jupyter Server 2.11-2.12 validates `hash`/`hash_algorithm` on
+        // directory models and returns HTTP 500 when `?hash=1` is passed for a
+        // directory. Fall back cleanly to a plain listing (size + lastModified)
+        // and cache the capability on this client instance.
+        this.directoryHashUnsupported = true;
+        url.searchParams.delete('hash');
+        model = await this.requestUrl('GET', url.toString(), undefined, signal);
+      } else {
+        throw error;
+      }
+    }
 
     if (!model || typeof model !== 'object') {
       throw new KaggleError('badRequest', '目录返回内容无效');
@@ -699,6 +723,30 @@ export class JupyterClient {
   }
 
   /**
+   * Interrupt execution on a specific Jupyter kernel via REST API.
+   */
+  async interruptKernel(kernelId: string, signal?: AbortSignal): Promise<void> {
+    if (!kernelId) {
+      throw new KaggleError('badRequest', 'kernelId 不能为空');
+    }
+    await this.requestUrl('POST', kernelInterruptUrl(this.baseUrl, kernelId), '{}', signal, {
+      deadlineMs: Math.min(this.timeoutMs, 15000)
+    });
+  }
+
+  /**
+   * Restart a specific Jupyter kernel via REST API.
+   */
+  async restartKernel(kernelId: string, signal?: AbortSignal): Promise<void> {
+    if (!kernelId) {
+      throw new KaggleError('badRequest', 'kernelId 不能为空');
+    }
+    await this.requestUrl('POST', kernelRestartUrl(this.baseUrl, kernelId), '{}', signal, {
+      deadlineMs: Math.min(this.timeoutMs, 30000)
+    });
+  }
+
+  /**
    * Open a reusable WebSocket channel session to an existing kernel.
    */
   openKernelChannel(
@@ -716,12 +764,19 @@ export class JupyterClient {
   }
 
   /**
-   * Run a one-shot silent Python snippet on a specific kernel over WebSocket.
+   * Run a one-shot Python snippet on a specific kernel over WebSocket.
    */
   executeInKernel(
     kernelId: string,
     code: string,
-    options: { timeoutMs?: number; signal?: AbortSignal; waitForReady?: boolean } = {}
+    options: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      waitForReady?: boolean;
+      silent?: boolean;
+      storeHistory?: boolean;
+      captureRichOutputs?: boolean;
+    } = {}
   ): Promise<KernelExecuteResult> {
     return executePythonInKernel({
       channelsUrl: kernelChannelsUrl(this.baseUrl, kernelId),
@@ -730,7 +785,10 @@ export class JupyterClient {
       timeoutMs: options.timeoutMs ?? this.timeoutMs,
       signal: options.signal,
       code,
-      waitForReady: options.waitForReady
+      waitForReady: options.waitForReady,
+      silent: options.silent,
+      storeHistory: options.storeHistory,
+      captureRichOutputs: options.captureRichOutputs
     });
   }
 

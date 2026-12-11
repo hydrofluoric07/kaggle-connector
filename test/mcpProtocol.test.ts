@@ -7,11 +7,13 @@ import { KaggleError } from '../src/core/errors';
 import {
   classifyAiToolError,
   createKaggleMcpServer,
+  createRichToolResult,
+  formatToolSuccessResult,
   KAGGLE_MCP_TOOL_SPECS,
   redactSensitiveUrls
 } from '../src/core/mcpProtocol';
 
-const SERVER_INFO = { name: 'kaggle-connector', version: '0.6.35' };
+const SERVER_INFO = { name: 'kaggle-connector', version: '0.6.39' };
 
 test('official McpServer handles initialize, ping, tools/list and Zod-generated schemas', async () => {
   const server = createKaggleMcpServer({
@@ -32,12 +34,43 @@ test('official McpServer handles initialize, ping, tools/list and Zod-generated 
 
     const list = await client.listTools();
     assert.equal(list.tools.length, KAGGLE_MCP_TOOL_SPECS.length);
-    assert.equal(list.tools.length, 12);
+    assert.equal(list.tools.length, 16);
 
     const names = list.tools.map((t) => t.name);
-    assert.ok(names.includes('kaggle_upload'));
-    assert.ok(names.includes('kaggle_download'));
-    assert.ok(names.includes('kaggle_edit_file'));
+    for (const expected of [
+      'kaggle_status',
+      'kaggle_list_dir',
+      'kaggle_stat',
+      'kaggle_read_file',
+      'kaggle_write_file',
+      'kaggle_edit_file',
+      'kaggle_fs_op',
+      'kaggle_search_files',
+      'kaggle_inspect_data',
+      'kaggle_upload',
+      'kaggle_download',
+      'kaggle_notebook',
+      'kaggle_run_code',
+      'kaggle_run_shell',
+      'kaggle_job',
+      'kaggle_kernel'
+    ]) {
+      assert.ok(names.includes(expected), `missing tool ${expected}`);
+    }
+
+    // Consolidated schemas stay compact (<15KB schema payload, <18KB full tools/list with annotations).
+    const schemaOnlyBytes = list.tools.reduce(
+      (sum, t) =>
+        sum +
+        Buffer.byteLength(
+          JSON.stringify({ name: t.name, description: t.description, inputSchema: t.inputSchema }),
+          'utf8'
+        ),
+      0
+    );
+    const fullListBytes = Buffer.byteLength(JSON.stringify(list.tools), 'utf8');
+    assert.ok(schemaOnlyBytes < 15_000, `expected compact tool schemas (<15KB), got ${schemaOnlyBytes}`);
+    assert.ok(fullListBytes < 18_000, `expected compact tools/list (<18KB), got ${fullListBytes}`);
 
     const readTool = list.tools.find((t) => t.name === 'kaggle_read_file');
     assert.ok(readTool);
@@ -53,7 +86,7 @@ test('official McpServer validates arguments via Zod and returns structured succ
   const server = createKaggleMcpServer({
     serverInfo: SERVER_INFO,
     executeTool: async (name, args) => {
-      if (name === 'kaggle_delete') {
+      if (name === 'kaggle_fs_op' && args.action === 'delete') {
         throw new AiToolError('PERMISSION_DENIED', '禁止删除');
       }
       return { tool: name, args, connected: true };
@@ -76,8 +109,8 @@ test('official McpServer validates arguments via Zod and returns structured succ
 
     // 2. Tool error returns structured error with code
     const errResult = await client.callTool({
-      name: 'kaggle_delete',
-      arguments: { path: 'a.py' }
+      name: 'kaggle_fs_op',
+      arguments: { action: 'delete', path: 'a.py' }
     });
     assert.equal(errResult.isError, true);
     assert.equal(
@@ -117,4 +150,21 @@ test('classifyAiToolError maps session errors and redacts Kaggle URL tokens and 
   assert.equal(mapped.code, 'SESSION_EXPIRED');
   assert.doesNotMatch(mapped.message, /secret-session-id/);
   assert.doesNotMatch(mapped.message, /abc123/);
+});
+
+test('createRichToolResult emits text + native MCP image content blocks with clean structuredContent', () => {
+  const sampleBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const rich = createRichToolResult({ ok: true, returnedImageCount: 1 }, [
+    { data: sampleBase64, mimeType: 'image/png' }
+  ]);
+  const res = formatToolSuccessResult(rich);
+  assert.equal(res.isError, false);
+  assert.equal(res.content.length, 2);
+  assert.equal(res.content[0].type, 'text');
+  assert.deepEqual(res.content[1], {
+    type: 'image',
+    data: sampleBase64,
+    mimeType: 'image/png'
+  });
+  assert.deepEqual(res.structuredContent, { ok: true, returnedImageCount: 1 });
 });

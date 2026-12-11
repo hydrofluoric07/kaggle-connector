@@ -37,6 +37,10 @@
   --kc-status-warning: var(--vscode-editorWarning-foreground, #e2b96f);
   --kc-status-warning-bg: color-mix(in srgb, var(--kc-status-warning) 14%, transparent);
   --kc-status-muted: var(--vscode-descriptionForeground, #8b8b8b);
+  --kc-danger-bg: var(--vscode-statusBarItem-errorBackground, #c9372c);
+  --kc-danger-hover-bg: color-mix(in srgb, var(--kc-danger-bg) 86%, #ffffff);
+  --kc-danger-active-bg: color-mix(in srgb, var(--kc-danger-bg) 86%, #000000);
+  --kc-danger-fg: var(--vscode-statusBarItem-errorForeground, #ffffff);
 }
 
 body.vscode-light {
@@ -62,6 +66,10 @@ body.vscode-light {
   --kc-status-success-bg: color-mix(in srgb, var(--kc-status-success) 10%, transparent);
   --kc-status-warning: color-mix(in srgb, var(--vscode-editorWarning-foreground, #9a5b00) 72%, #6e4100);
   --kc-status-warning-bg: color-mix(in srgb, var(--kc-status-warning) 11%, transparent);
+  --kc-danger-bg: var(--vscode-statusBarItem-errorBackground, #c42b1c);
+  --kc-danger-hover-bg: color-mix(in srgb, var(--kc-danger-bg) 88%, #000000);
+  --kc-danger-active-bg: color-mix(in srgb, var(--kc-danger-bg) 78%, #000000);
+  --kc-danger-fg: var(--vscode-statusBarItem-errorForeground, #ffffff);
 }
 
 body.vscode-high-contrast,
@@ -655,6 +663,20 @@ body {
 
 .url-row .connect-btn.is-primary:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground);
+}
+
+.url-row .connect-btn.is-danger {
+  border-color: var(--vscode-button-border, transparent);
+  background: var(--kc-danger-bg);
+  color: var(--kc-danger-fg);
+}
+
+.url-row .connect-btn.is-danger:hover:not(:disabled) {
+  background: var(--kc-danger-hover-bg);
+}
+
+.url-row .connect-btn.is-danger:active:not(:disabled) {
+  background: var(--kc-danger-active-bg);
 }
 
 .url-row .connect-btn:focus-visible {
@@ -1720,6 +1742,11 @@ body.vscode-high-contrast-light .settings-drawer .mcp-copy-btn,
 body.vscode-high-contrast .url-row .connect-btn,
 body.vscode-high-contrast-light .url-row .connect-btn {
   border-color: var(--vscode-contrastBorder, var(--vscode-foreground));
+}
+
+body.vscode-high-contrast .url-row .connect-btn.is-danger,
+body.vscode-high-contrast-light .url-row .connect-btn.is-danger {
+  border-color: var(--vscode-contrastBorder, var(--vscode-errorForeground, #f14c4c));
 }
 
 /* ---- Reduced Motion ---- */

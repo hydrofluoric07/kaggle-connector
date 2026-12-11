@@ -30,7 +30,7 @@ export type RawToolCallHandler = (
 ) => Promise<CallToolResult>;
 
 export const KAGGLE_MCP_INSTRUCTIONS =
-  'Kaggle Connector MCP 工具直接操作当前 VS Code 中已连接的 Kaggle Jupyter 会话（/kaggle/working）。建议先调用 kaggle_status 检查连接与工作目录；修改已有代码优先用 kaggle_edit_file；收到 SESSION_EXPIRED 时请提示用户在侧栏更新 Jupyter URL。';
+  'Kaggle Connector MCP 操作已连接的 Kaggle 会话（/kaggle/working 与只读 /kaggle/input）。先用 kaggle_status(includeMetrics:true) 查连接与硬件；列数据集用 kaggle_list_dir(pathRoot:"kaggleInput") 与 kaggle_inspect_data；读尾行日志用 kaggle_read_file(tailLines)；上传前用 kaggle_upload(dryRun:true) 预览差异；改代码用 kaggle_edit_file；操作 .ipynb 用 kaggle_notebook；代码/后台任务/内核控制需开启执行开关。收到 SESSION_EXPIRED 请提示用户在侧栏更新 Jupyter URL。';
 
 interface KaggleToolSpec {
   name: AiToolName;
@@ -42,27 +42,43 @@ interface KaggleToolSpec {
 const pathRootSchema = z
   .enum(['remoteDir', 'jupyterRoot'])
   .optional()
-  .describe(
-    '路径解析基准（默认 remoteDir；仅在设置开启 allowOutsideRemoteDir 时允许 jupyterRoot）。'
-  );
+  .describe('路径基准（默认 remoteDir）');
+
+const kernelTargetSchema = z
+  .enum(['ai', 'primary', 'kernel'])
+  .optional()
+  .describe('目标内核：ai（默认托管持久内核）/ primary（主 Notebook）/ kernel（配合 kernelId）');
 
 const editItemSchema = z.strictObject({
-  oldText: z.string().min(1).describe('要匹配的精确原文本。'),
-  newText: z.string().describe('替换后的新文本。'),
-  expectedMatches: z.number().int().min(1).optional().describe('期望的匹配次数。'),
-  replaceAll: z.boolean().optional().describe('是否替换全部匹配项。')
+  oldText: z.string().min(1).describe('原文本'),
+  newText: z.string().describe('替换文本'),
+  expectedMatches: z.number().int().min(1).optional(),
+  replaceAll: z.boolean().optional()
+});
+
+const notebookCellTypeSchema = z.enum(['code', 'markdown', 'raw']);
+
+const notebookCellOpSchema = z.strictObject({
+  action: z.enum(['replace', 'insert', 'delete', 'move', 'clearOutputs']),
+  index: z.number().int().min(0).optional().describe('0-based 索引'),
+  fromIndex: z.number().int().min(0).optional().describe('move 源索引'),
+  toIndex: z.number().int().min(0).optional().describe('move 目标索引'),
+  cellId: z.string().min(1).optional().describe('按 Cell ID 定位'),
+  cellType: notebookCellTypeSchema.optional(),
+  source: z.string().optional().describe('replace/insert 源码'),
+  clearOutputs: z.boolean().optional(),
+  all: z.boolean().optional().describe('clearOutputs 清空全部')
 });
 
 export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
   {
     name: 'kaggle_status',
     description:
-      '查询 Kaggle Connector 当前连接状态、工作目录（REMOTE_DIR）、AI 权限模式及脱敏后的服务器信息。建议在执行其他云端操作前先调用确认会话存活。',
+      '查询连接状态、工作目录与权限；设 includeMetrics=true 可同时获取 CPU/RAM/GPU 显存/磁盘及距 12h 上限预估剩余时间。',
     inputSchema: z.strictObject({
-      freshProbe: z
-        .boolean()
-        .optional()
-        .describe('是否跳过缓存并立即向 Kaggle 发送实时探活请求（默认 false）。')
+      freshProbe: z.boolean().optional().describe('跳过缓存实时探活'),
+      includeMetrics: z.boolean().optional().describe('是否附带硬件与运行状态指标'),
+      refreshMetrics: z.boolean().optional().describe('强制重新采集硬件指标（隐含 includeMetrics=true）')
     }),
     annotations: {
       readOnlyHint: true,
@@ -74,34 +90,17 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
   {
     name: 'kaggle_list_dir',
     description:
-      '列出 Kaggle 云端目录内容（默认列出当前配置的 REMOTE_DIR）。支持可选递归及最大条目/深度限制，默认过滤 .ipynb_checkpoints 等系统目录。',
+      '列出远端目录内容；pathRoot="kaggleInput" 可只读列出 /kaggle/input 挂载数据集。',
     inputSchema: z.strictObject({
-      path: z
-        .string()
+      path: z.string().optional().describe('子路径（留空为基准根目录）'),
+      pathRoot: z
+        .enum(['remoteDir', 'jupyterRoot', 'kaggleInput'])
         .optional()
-        .describe(
-          '远端目录路径（默认相对 REMOTE_DIR；留空则列出 REMOTE_DIR 根目录；若已包含 REMOTE_DIR 前缀会自动识别）。'
-        ),
-      recursive: z.boolean().optional().describe('是否递归列出子目录（默认 false）。'),
-      maxDepth: z
-        .number()
-        .int()
-        .min(1)
-        .max(5)
-        .optional()
-        .describe('递归时的最大深度（默认 2，最大 5；仅 recursive=true 时生效）。'),
-      maxEntries: z
-        .number()
-        .int()
-        .min(1)
-        .max(1000)
-        .optional()
-        .describe('最多返回的条目数，超出会标记 truncated=true（默认 200，最大 1000）。'),
-      includeSystem: z
-        .boolean()
-        .optional()
-        .describe('是否包含 .ipynb_checkpoints 和 .virtual_documents（默认 false）。'),
-      pathRoot: pathRootSchema
+        .describe('路径基准（默认 remoteDir；kaggleInput 为只读 /kaggle/input）'),
+      recursive: z.boolean().optional(),
+      maxDepth: z.number().int().min(1).max(5).optional(),
+      maxEntries: z.number().int().min(1).max(1000).optional(),
+      includeSystem: z.boolean().optional()
     }),
     annotations: {
       readOnlyHint: true,
@@ -112,13 +111,9 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
   },
   {
     name: 'kaggle_stat',
-    description:
-      '获取 Kaggle 云端单个文件或目录的元信息（是否存在、类型、字节大小、修改时间、是否可写）。',
+    description: '获取远端单个文件或目录元信息（存在性、类型、大小、修改时间、可写性）。',
     inputSchema: z.strictObject({
-      path: z
-        .string()
-        .min(1)
-        .describe('远端文件或目录路径（相对 REMOTE_DIR 或已带 REMOTE_DIR 前缀）。'),
+      path: z.string().min(1),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -131,24 +126,14 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
   {
     name: 'kaggle_read_file',
     description:
-      '读取 Kaggle 云端文本文件或 Notebook（.ipynb）。支持按行分页（startLine/endLine）与字节上限截断；自动拒绝二进制文件并提示改用 kaggle_download；读取 .ipynb 时默认开启 stripOutputs=true 以剔除大体积 Base64 图片输出。',
+      '读取远端文本或 .ipynb（默认 stripOutputs=true）；传 tailLines 可直接 O(tail) 读大日志末尾行。',
     inputSchema: z.strictObject({
-      path: z
-        .string()
-        .min(1)
-        .describe('远端文件路径（相对 REMOTE_DIR 或已带 REMOTE_DIR 前缀）。'),
-      startLine: z.number().int().min(1).optional().describe('起始行号（1-based，默认 1）。'),
-      endLine: z.number().int().min(1).optional().describe('结束行号（1-based，包含该行）。'),
-      maxBytes: z
-        .number()
-        .int()
-        .min(1024)
-        .optional()
-        .describe('本次最多返回的 UTF-8 字节数（受插件 kaggleConnector.ai.maxReadBytes 上限约束）。'),
-      stripOutputs: z
-        .boolean()
-        .optional()
-        .describe('读取 .ipynb 时是否剥离大体积图片/长流式输出以节省上下文（默认 true）。'),
+      path: z.string().min(1),
+      startLine: z.number().int().min(1).optional(),
+      endLine: z.number().int().min(1).optional(),
+      tailLines: z.number().int().min(1).max(500).optional().describe('读取末尾 N 行（忽略 startLine/endLine）'),
+      maxBytes: z.number().int().min(1024).optional(),
+      stripOutputs: z.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -160,22 +145,13 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
   },
   {
     name: 'kaggle_write_file',
-    description:
-      '在 Kaggle 云端新建或覆写文本文件。默认 overwrite=false 防止误覆盖；修改已有大文件建议优先使用 kaggle_edit_file。',
+    description: '新建或覆写远端文本文件（默认 overwrite=false；空 .ipynb 自动生成 nbformat v4）。',
     inputSchema: z.strictObject({
-      path: z.string().min(1).describe('远端目标文件路径。'),
-      content: z
-        .string()
-        .describe('要写入的完整 UTF-8 文本内容。新建空 .ipynb 时可传空字符串自动生成合法 nbformat v4 骨架。'),
-      overwrite: z.boolean().optional().describe('目标文件已存在时是否允许覆盖（默认 false）。'),
-      createParents: z
-        .boolean()
-        .optional()
-        .describe('父目录不存在时是否自动逐级创建（默认 true）。'),
-      expectedMtime: z
-        .number()
-        .optional()
-        .describe('可选乐观锁：仅当远端当前修改时间戳（epoch ms）与该值一致时才覆盖。'),
+      path: z.string().min(1),
+      content: z.string(),
+      overwrite: z.boolean().optional(),
+      createParents: z.boolean().optional(),
+      expectedMtime: z.number().optional().describe('乐观锁 epoch ms'),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -187,37 +163,15 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
   },
   {
     name: 'kaggle_edit_file',
-    description:
-      '对 Kaggle 云端已有文本文件执行精准搜索替换（search-and-replace），避免重写整文件。可传单个 oldText/newText 或批量 edits 数组；匹配数不符期望时直接报错而不写入。',
+    description: '对远端文本文件执行精准搜索替换（单处 oldText/newText 或批量 edits）。',
     inputSchema: z.strictObject({
-      path: z.string().min(1).describe('远端文件路径。'),
-      oldText: z
-        .string()
-        .optional()
-        .describe('单处替换时要匹配的精确原文本（与 edits 二选一）。'),
-      newText: z
-        .string()
-        .optional()
-        .describe('单处替换时的新文本（与 oldText 搭配使用）。'),
-      expectedMatches: z
-        .number()
-        .int()
-        .min(1)
-        .optional()
-        .describe('单处替换时期望的匹配次数（默认 1，当 replaceAll=true 且未指定时替换全部）。'),
-      replaceAll: z
-        .boolean()
-        .optional()
-        .describe('单处替换时是否替换全部匹配项（默认 false）。'),
-      edits: z
-        .array(editItemSchema)
-        .min(1)
-        .optional()
-        .describe('按顺序执行的批量替换列表。'),
-      expectedMtime: z
-        .number()
-        .optional()
-        .describe('可选乐观锁：远端文件当前 lastModified（epoch ms）与该值不符时中止写入。'),
+      path: z.string().min(1),
+      oldText: z.string().optional(),
+      newText: z.string().optional(),
+      expectedMatches: z.number().int().min(1).optional(),
+      replaceAll: z.boolean().optional(),
+      edits: z.array(editItemSchema).min(1).optional(),
+      expectedMtime: z.number().optional().describe('乐观锁 epoch ms'),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -228,73 +182,17 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
     }
   },
   {
-    name: 'kaggle_mkdir',
-    description: '在 Kaggle 云端递归创建目录（已存在时幂等成功）。',
-    inputSchema: z.strictObject({
-      path: z.string().min(1).describe('要创建的远端目录路径。'),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true
-    }
-  },
-  {
-    name: 'kaggle_move',
-    description: '移动或重命名 Kaggle 云端文件/目录。默认禁止覆盖已有目标。',
-    inputSchema: z.strictObject({
-      from: z.string().min(1).describe('源远端路径。'),
-      to: z.string().min(1).describe('目标远端路径。'),
-      overwrite: z
-        .boolean()
-        .optional()
-        .describe('目标路径已存在时是否先删除目标再移动（默认 false；覆盖删除需要 full 权限）。'),
-      createParents: z
-        .boolean()
-        .optional()
-        .describe('目标父目录不存在时是否自动创建（默认 true）。'),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true
-    }
-  },
-  {
-    name: 'kaggle_copy',
+    name: 'kaggle_fs_op',
     description:
-      '复制 Kaggle 云端文件或目录到新路径。受单次最大文件数（默认 100）和总大小（默认 100 MB）保护以防长耗时阻塞。',
+      '远端文件系统管理：mkdir（需 path）、move/copy（需 from/to，覆盖需 full）、delete（需 path 且需 full，删非空目录需 recursive=true）。',
     inputSchema: z.strictObject({
-      from: z.string().min(1).describe('源远端路径。'),
-      to: z.string().min(1).describe('目标远端路径。'),
-      overwrite: z
-        .boolean()
-        .optional()
-        .describe('目标已存在时是否覆盖（默认 false；覆盖已有目标需要 full 权限）。'),
-      createParents: z
-        .boolean()
-        .optional()
-        .describe('目标父目录不存在时是否自动创建（默认 true）。'),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true
-    }
-  },
-  {
-    name: 'kaggle_delete',
-    description:
-      '删除 Kaggle 云端文件或目录（不可恢复）。仅在插件权限模式为 full 时可用；禁止删除 Jupyter 根目录与 REMOTE_DIR 根目录；删除非空目录必须显式设置 recursive=true。',
-    inputSchema: z.strictObject({
-      path: z.string().min(1).describe('要删除的远端文件或目录路径。'),
-      recursive: z.boolean().optional().describe('删除目录时是否递归删除其内容（默认 false）。'),
+      action: z.enum(['mkdir', 'move', 'copy', 'delete']),
+      path: z.string().min(1).optional().describe('mkdir/delete 目标路径'),
+      from: z.string().min(1).optional().describe('move/copy 源路径'),
+      to: z.string().min(1).optional().describe('move/copy 目标路径'),
+      overwrite: z.boolean().optional(),
+      createParents: z.boolean().optional(),
+      recursive: z.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -305,30 +203,57 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
     }
   },
   {
+    name: 'kaggle_search_files',
+    description: '在远端工作目录内按文件名 glob（namePattern）或内容字面/正则（query）搜索文件。',
+    inputSchema: z.strictObject({
+      path: z.string().optional(),
+      namePattern: z.string().optional(),
+      query: z.string().optional(),
+      isRegex: z.boolean().optional(),
+      caseSensitive: z.boolean().optional(),
+      includeGlobs: z.array(z.string().min(1)).max(20).optional(),
+      excludeGlobs: z.array(z.string().min(1)).max(20).optional(),
+      maxResults: z.number().int().min(1).max(200).optional(),
+      contextLines: z.number().int().min(0).max(3).optional(),
+      pathRoot: pathRootSchema
+    }),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  },
+  {
+    name: 'kaggle_inspect_data',
+    description:
+      '只读预览数据文件或目录（CSV/TSV/Parquet/Feather/JSON/JSONL/NPY/NPZ/图片/目录统计），默认 root="kaggleInput"；图片可设 returnImage=true 看缩略图。',
+    inputSchema: z.strictObject({
+      path: z.string().min(1),
+      root: z.enum(['kaggleInput', 'remoteDir', 'jupyterRoot']).optional(),
+      sampleRows: z.number().int().min(1).max(20).optional(),
+      delimiter: z.string().max(4).optional(),
+      returnImage: z.boolean().optional()
+    }),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  },
+  {
     name: 'kaggle_upload',
     description:
-      '将本地 VS Code 工作区内的文件或文件夹增量上传到 Kaggle 云端。自动应用插件排除规则、跳过符号链接与大小上限，支持增量跳过未修改文件与冲突策略。',
+      '增量上传本地工作区文件/目录到 Kaggle；设 dryRun=true 仅执行只读差异预览（返回新增/修改/未变/冲突及可选 remoteOnly）。',
     inputSchema: z.strictObject({
-      localPaths: z
-        .array(z.string().min(1))
-        .min(1)
-        .describe('要上传的本地文件或文件夹路径列表（相对当前工作区根或绝对路径，必须位于当前打开的 VS Code 工作区内）。'),
-      remoteTargetDir: z
-        .string()
-        .optional()
-        .describe('可选远端目标目录（默认使用当前 REMOTE_DIR）。'),
-      pathMode: z
-        .enum(['workspaceRelative', 'basename'])
-        .optional()
-        .describe('远端路径计算方式（默认遵循插件设置 kaggleConnector.pathMode）。'),
-      skipUnchanged: z
-        .boolean()
-        .optional()
-        .describe('是否跳过远端未修改文件（默认遵循插件设置）。'),
-      conflictPolicy: z
-        .enum(['skipNewer', 'overwrite', 'fail'])
-        .optional()
-        .describe('远端文件比本地新时的处理策略（默认 skipNewer；不会弹阻塞弹窗）。'),
+      localPaths: z.array(z.string().min(1)).min(1).describe('本地工作区内文件或目录路径'),
+      remoteTargetDir: z.string().optional(),
+      pathMode: z.enum(['workspaceRelative', 'basename']).optional(),
+      skipUnchanged: z.boolean().optional(),
+      conflictPolicy: z.enum(['skipNewer', 'overwrite', 'fail']).optional(),
+      dryRun: z.boolean().optional().describe('为 true 时仅预览差异不写入'),
+      includeRemoteOnly: z.boolean().optional().describe('dryRun 时列出远端独有文件'),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -340,22 +265,128 @@ export const KAGGLE_MCP_TOOL_SPECS: readonly KaggleToolSpec[] = [
   },
   {
     name: 'kaggle_download',
-    description:
-      '将 Kaggle 云端的文件或目录下载到本地 VS Code 工作区指定目录（自动启用大文件 /files 原始流优化与并发重试）。本地目标必须位于当前工作区内。',
+    description: '将远端文件或目录下载到本地 VS Code 工作区路径。',
     inputSchema: z.strictObject({
-      remotePath: z.string().min(1).describe('要下载的远端文件或目录路径。'),
-      localPath: z
-        .string()
-        .min(1)
-        .describe(
-          '本地保存路径（相对当前工作区根或绝对路径，必须位于当前打开的 VS Code 工作区内）。下载单个文件时可传目标文件路径或已有目录路径；下载目录时为本地目标目录。'
-        ),
-      overwrite: z.boolean().optional().describe('本地目标已存在时是否允许覆盖（默认 false）。'),
+      remotePath: z.string().min(1),
+      localPath: z.string().min(1),
+      overwrite: z.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: 'kaggle_notebook',
+    description:
+      '结构化操作 .ipynb：get（读 Cell 与已有图片）、edit（传 operations 增删改移/清输出）、run（执行 Cell，需开启执行开关，默认写回输出并返回图表）。',
+    inputSchema: z.strictObject({
+      action: z.enum(['get', 'edit', 'run']),
+      path: z.string().min(1),
+      startIndex: z.number().int().min(0).optional(),
+      endIndex: z.number().int().min(0).optional(),
+      cellTypes: z.array(notebookCellTypeSchema).min(1).optional(),
+      includeOutputs: z.boolean().optional(),
+      includeImages: z.boolean().optional().describe('get 时提取已有图片'),
+      operations: z.array(notebookCellOpSchema).min(1).optional().describe('edit 操作列表'),
+      expectedMtime: z.number().optional(),
+      cellIndex: z.number().int().min(0).optional().describe('run 单个索引'),
+      cellIndices: z.array(z.number().int().min(0)).min(1).max(20).optional().describe('run 多个索引'),
+      cellId: z.string().min(1).optional().describe('run 指定 Cell ID'),
+      target: kernelTargetSchema,
+      kernelId: z.string().min(1).optional(),
+      timeoutSeconds: z.number().int().min(1).max(150).optional(),
+      saveOutputs: z.boolean().optional().describe('run 是否写回 .ipynb（默认 true）'),
+      returnImages: z.boolean().optional().describe('run 是否返回图片块（默认 true）'),
+      maxImages: z.number().int().min(1).max(5).optional(),
+      stopOnError: z.boolean().optional(),
+      pathRoot: pathRootSchema
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: 'kaggle_run_code',
+    description:
+      '在远端 Python 内核执行代码并返回 stdout/stderr/result/traceback 及图表（默认持久 AI 内核、超时上限 150s，需开启执行开关）。',
+    inputSchema: z.strictObject({
+      code: z.string().min(1),
+      target: kernelTargetSchema,
+      kernelId: z.string().min(1).optional(),
+      timeoutSeconds: z.number().int().min(1).max(150).optional(),
+      returnImages: z.boolean().optional(),
+      maxImages: z.number().int().min(1).max(5).optional(),
+      maxOutputChars: z.number().int().min(1000).max(200000).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: 'kaggle_run_shell',
+    description:
+      '在远端工作目录执行短耗时 bash 命令并返回 exitCode/stdout/stderr（上限 150s，需开启执行开关；长任务用 kaggle_job）。',
+    inputSchema: z.strictObject({
+      command: z.string().min(1),
+      cwd: z.string().optional(),
+      pathRoot: pathRootSchema,
+      timeoutSeconds: z.number().int().min(1).max(150).optional(),
+      maxOutputChars: z.number().int().min(1000).max(200000).optional(),
+      env: z.record(z.string(), z.string()).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: 'kaggle_job',
+    description:
+      '后台长任务管理：start（启动独立进程组，需执行开关）、list（列全部任务）、logs（读指定 jobId 状态与尾日志）、stop（终止进程组，需执行开关）。',
+    inputSchema: z.strictObject({
+      action: z.enum(['start', 'list', 'logs', 'stop']),
+      jobId: z.string().min(1).optional(),
+      command: z.string().min(1).optional().describe('start 命令'),
+      name: z.string().max(120).optional(),
+      cwd: z.string().optional(),
+      pathRoot: pathRootSchema,
+      logPath: z.string().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      tailLines: z.number().int().min(1).max(500).optional(),
+      maxBytes: z.number().int().min(1024).optional(),
+      force: z.boolean().optional().describe('stop 直接 SIGKILL')
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: 'kaggle_kernel',
+    description:
+      'Jupyter 内核管理：list（列活跃内核与角色）、interrupt/restart/shutdown（控制内核生命周期，需开启执行开关；关主内核需显式传 kernelId）。',
+    inputSchema: z.strictObject({
+      action: z.enum(['list', 'interrupt', 'restart', 'shutdown']),
+      target: kernelTargetSchema,
+      kernelId: z.string().min(1).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: true
     }
@@ -429,6 +460,13 @@ export function classifyAiToolError(error: unknown): FormattedToolError {
         hint: error.hint ? redactSensitiveUrls(error.hint) : undefined
       };
     }
+    if (error.kind === 'timeout') {
+      return {
+        code: 'TIMEOUT',
+        message: redactSensitiveUrls(error.message),
+        hint: error.hint ? redactSensitiveUrls(error.hint) : undefined
+      };
+    }
     if (isConnectionError(error)) {
       return {
         code: 'NETWORK_ERROR',
@@ -450,7 +488,62 @@ export function classifyAiToolError(error: unknown): FormattedToolError {
   };
 }
 
+export interface AiToolImageAttachment {
+  data: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+}
+
+export interface AiRichToolResult {
+  readonly __kcRichResult: true;
+  readonly data: Record<string, unknown>;
+  readonly images?: readonly AiToolImageAttachment[];
+}
+
+export function createRichToolResult(
+  data: Record<string, unknown>,
+  images?: readonly AiToolImageAttachment[]
+): AiRichToolResult {
+  return {
+    __kcRichResult: true,
+    data,
+    images: images && images.length > 0 ? [...images] : undefined
+  };
+}
+
+export function isRichToolResult(value: unknown): value is AiRichToolResult {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    (value as { __kcRichResult?: unknown }).__kcRichResult === true &&
+    typeof (value as { data?: unknown }).data === 'object' &&
+    (value as { data?: unknown }).data !== null
+  );
+}
+
 export function formatToolSuccessResult(data: unknown): CallToolResult {
+  if (isRichToolResult(data)) {
+    const content: CallToolResult['content'] = [
+      {
+        type: 'text',
+        text: JSON.stringify(data.data, null, 2)
+      }
+    ];
+    if (data.images && data.images.length > 0) {
+      for (const image of data.images) {
+        content.push({
+          type: 'image',
+          data: image.data,
+          mimeType: image.mimeType
+        });
+      }
+    }
+    return {
+      content,
+      structuredContent: data.data,
+      isError: false
+    };
+  }
+
   const structuredContent =
     data && typeof data === 'object' && !Array.isArray(data)
       ? (data as Record<string, unknown>)
@@ -502,8 +595,8 @@ export interface CreateKaggleMcpServerOptions {
 }
 
 /**
- * Create an official SDK `McpServer` instance with all 12 Kaggle Connector
- * tools registered using Zod schemas and structured error redaction.
+ * Create an official SDK `McpServer` instance with all 16 Kaggle Connector
+ * tools registered using concise Zod schemas and structured error redaction.
  */
 export function createKaggleMcpServer(options: CreateKaggleMcpServerOptions): McpServer {
   const handler =

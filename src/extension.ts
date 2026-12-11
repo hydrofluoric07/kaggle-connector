@@ -134,6 +134,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (url !== lastAppliedUrl) {
       lastAppliedUrl = url;
       metrics.resetForUrlChange();
+      void aiBridgeHost?.resetKernelSessions();
     }
     if (!url) {
       workingDirSync.reset();
@@ -216,6 +217,16 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   };
 
+  const disconnectSession = (): void => {
+    connectionState.disconnectManually();
+    probes.invalidate();
+    applyUrlToJupyter('', false);
+    updateStatusBar();
+    void workspaceView.refreshContents();
+    log('已手动断开 Kaggle 连接。');
+    vscode.window.setStatusBarMessage('$(debug-disconnect) 已断开 Kaggle 连接', 3000);
+  };
+
   provider = new ConnectionViewProvider(
     context,
     context.extensionUri,
@@ -248,7 +259,8 @@ export function activate(context: vscode.ExtensionContext): void {
       onCopyMcpConfig: async (format) => {
         await aiBridgeHost?.copyMcpConfig(format);
       }
-    }
+    },
+    disconnectSession
   );
 
   context.subscriptions.push(
@@ -404,6 +416,11 @@ export function activate(context: vscode.ExtensionContext): void {
   // saving writes back through the same client/proxy configuration.
   const remoteFs = new KaggleRemoteFileSystemProvider(
     async () => {
+      if (connectionState.manuallyDisconnected) {
+        throw new KaggleError('network', '已手动断开 Kaggle 连接', {
+          hint: '请在侧栏点击“连接”恢复会话后再操作远端文件。'
+        });
+      }
       const url = await context.secrets.get(SECRET_KEY);
       if (!url) {
         throw new KaggleError('badRequest', '尚未设置 Jupyter URL', {
@@ -427,6 +444,7 @@ export function activate(context: vscode.ExtensionContext): void {
     connectionState,
     probes,
     remoteFs,
+    metricsMonitor: metrics,
     onMutated: (event) => {
       void workspaceView.handleMutationHint({
         invalidate: event.invalidate,
@@ -547,6 +565,9 @@ export function activate(context: vscode.ExtensionContext): void {
    */
   async function initializeConnectionState(): Promise<void> {
     const url = (await context.secrets.get(SECRET_KEY)) ?? '';
+    if (connectionState.manuallyDisconnected) {
+      return;
+    }
     lastAppliedUrl = url;
     connectionState.syncUrl(url);
     if (!url) {
@@ -577,6 +598,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const normalized = normalizeServerUrl(value);
     await context.secrets.store(SECRET_KEY, normalized);
+    connectionState.clearManualDisconnect();
     connectionState.syncUrl(normalized);
     probes.invalidate();
     applyUrlToJupyter(normalized, true);
@@ -666,6 +688,7 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       async () => {
         try {
+          connectionState.clearManualDisconnect();
           connectionState.syncUrl(url);
           const client = createClient(url);
           const probe = await probes.probeFresh(url);
@@ -676,6 +699,7 @@ export function activate(context: vscode.ExtensionContext): void {
             return;
           }
           connectionState.markConnected(connectionState.captureTicket());
+          applyUrlToJupyter(url, true);
           let result = await client.test(remoteDir);
           if (!result.exists && remoteDir) {
             await client.ensureDirectories([remoteDir]);
@@ -761,6 +785,7 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     const client = createClient(url);
 
+    connectionState.clearManualDisconnect();
     connectionState.syncUrl(url);
     // Always probe fresh before an upload so a cached "alive" never masks a
     // session that just expired.
@@ -771,6 +796,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await offerProbeRecovery(probe);
       return;
     }
+    applyUrlToJupyter(url, false);
 
     const summary = await vscode.window.withProgress(
       {
@@ -957,6 +983,7 @@ export function activate(context: vscode.ExtensionContext): void {
         cancellable: false
       },
       async () => {
+        connectionState.clearManualDisconnect();
         connectionState.syncUrl(url);
         const probe = await probes.probeFresh(url);
         if (!probe.alive) {
@@ -965,6 +992,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await offerProbeRecovery(probe);
           return;
         }
+        applyUrlToJupyter(url, false);
         if (!getAutoCdRemoteDir()) {
           const choice = await vscode.window.showWarningMessage(
             '已关闭“自动切换远端内核工作目录”，如需同步请先在设置中启用。',

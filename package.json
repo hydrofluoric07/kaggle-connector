@@ -2,7 +2,7 @@
   "name": "kaggle-connector",
   "displayName": "Kaggle Connector",
   "description": "在 VS Code 中连接运行中的 Kaggle Jupyter 会话：支持批量上传本地文件/文件夹、浏览与管理远端工作区（在线编辑、下载、新建、重命名、复制与移动）、直接选用 Kaggle 远程内核，以及会话自动保活与内核工作目录同步。",
-  "version": "0.6.35",
+  "version": "0.6.39",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -504,8 +504,15 @@
           "scope": "window",
           "description": "是否允许 AI 通过 pathRoot=\"jupyterRoot\" 访问当前工作目录（REMOTE_DIR）以外的 /kaggle/working 路径。默认关闭以防止误操作其他目录。"
         },
-        "kaggleConnector.ai.maxReadBytes": {
+        "kaggleConnector.ai.allowCodeExecution": {
           "order": 203,
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "是否允许 AI 通过 MCP 在远端 Kaggle 内核执行 Python/Shell 代码、运行 Notebook Cell、启停后台长任务以及中断/重启/关闭内核。默认关闭；只读工具（硬件监控、/kaggle/input 探索、远端搜索、日志尾行、同步差异预览）不受此开关限制。"
+        },
+        "kaggleConnector.ai.maxReadBytes": {
+          "order": 204,
           "type": "number",
           "default": 262144,
           "minimum": 16384,
@@ -521,7 +528,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts test/aiPolicy.test.ts test/mcpProtocol.test.ts test/aiRemoteOps.test.ts test/aiBridgeServer.test.ts",
+    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts test/aiPolicy.test.ts test/aiNotebook.test.ts test/aiKernelOps.test.ts test/mcpProtocol.test.ts test/aiRemoteOps.test.ts test/aiBridgeServer.test.ts",
     "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository"
   },
   "dependencies": {

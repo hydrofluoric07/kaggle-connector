@@ -40,6 +40,7 @@
   const aiPermissionHintEl = document.getElementById('aiPermissionHint');
   const aiPermissionHintTextEl = document.getElementById('aiPermissionHintText');
   const aiAllowOutsideCheckbox = document.getElementById('aiAllowOutsideRemoteDir');
+  const aiAllowCodeExecutionCheckbox = document.getElementById('aiAllowCodeExecution');
   const aiBridgeStatusEl = document.getElementById('aiBridgeStatus');
   const aiStatusLabelEl = document.getElementById('aiStatusLabel');
   const aiBridgeStatusTextEl = document.getElementById('aiBridgeStatusText');
@@ -410,6 +411,7 @@
   let persistedUrl = '';
   let isConnectedState = false;
   let busyState = false;
+  let busyAction = null;
 
   function setWorkspaceLocationUi(location) {
     const normalized = location === 'explorer' ? 'explorer' : 'sidebar';
@@ -420,22 +422,32 @@
     applySplitLayout();
   }
 
+  function isDisconnectButtonMode() {
+    const currentUrl = (urlInput ? urlInput.value : '').trim();
+    const urlModified = currentUrl !== persistedUrl.trim();
+    return isConnectedState && Boolean(currentUrl) && !urlModified;
+  }
+
   function updateConnectButton() {
     if (!saveButton) {
       return;
     }
     if (busyState) {
       saveButton.disabled = true;
-      saveButton.classList.add('is-primary');
-      saveButton.textContent = '连接中…';
+      const isDisconnecting = busyAction === 'disconnect';
+      saveButton.classList.toggle('is-primary', !isDisconnecting);
+      saveButton.classList.toggle('is-danger', isDisconnecting);
+      saveButton.textContent = isDisconnecting ? '断开中…' : '连接中…';
       return;
     }
     saveButton.disabled = false;
-    const currentUrl = (urlInput ? urlInput.value : '').trim();
-    const urlModified = currentUrl !== persistedUrl.trim();
-    const showReconnect = isConnectedState && Boolean(currentUrl) && !urlModified;
-    saveButton.classList.toggle('is-primary', !showReconnect);
-    saveButton.textContent = showReconnect ? '重连' : '连接';
+    const showDisconnect = isDisconnectButtonMode();
+    saveButton.classList.toggle('is-primary', !showDisconnect);
+    saveButton.classList.toggle('is-danger', showDisconnect);
+    saveButton.textContent = showDisconnect ? '断开' : '连接';
+    saveButton.title = showDisconnect
+      ? '断开当前 Kaggle 连接（保留已填写的 URL）'
+      : '保存配置并连接到 Kaggle';
   }
 
   function applyConnectedUi(connected) {
@@ -576,6 +588,9 @@
 
   function setBusy(busy) {
     busyState = Boolean(busy);
+    if (!busyState) {
+      busyAction = null;
+    }
     buttons.forEach(function (button) {
       button.disabled = busyState;
     });
@@ -609,6 +624,7 @@
     if (busyState) {
       return;
     }
+    busyAction = type;
     setBusy(true);
     vscode.postMessage({
       type: type,
@@ -621,6 +637,15 @@
         keepAliveIntervalInput ? keepAliveIntervalInput.value : 10
       )
     });
+  }
+
+  function sendDisconnect() {
+    if (busyState) {
+      return;
+    }
+    busyAction = 'disconnect';
+    setBusy(true);
+    vscode.postMessage({ type: 'disconnect' });
   }
 
   window.addEventListener('message', function (event) {
@@ -1305,7 +1330,11 @@
 
   if (saveButton) {
     saveButton.addEventListener('click', function () {
-      send('save');
+      if (isDisconnectButtonMode()) {
+        sendDisconnect();
+      } else {
+        send('save');
+      }
     });
   }
 
@@ -1321,7 +1350,7 @@
     statusMonitor:
       '设置获取状态的刷新频率。',
     aiMcp:
-      '在本地回环（127.0.0.1）启动受随机令牌保护的 MCP Bridge，供 Antigravity、Claude Code、Cursor、Codex、VS Code Copilot 等 AI 客户端直接读写 Kaggle 云端文件；Kaggle JWT 凭据永不落盘。'
+      '在本地回环（127.0.0.1）启动受随机令牌保护的 MCP Bridge，供 Antigravity、Claude Code、Cursor、Codex、VS Code Copilot 等 AI 客户端操作 Kaggle 云端文件、探索 /kaggle/input 数据集、查看硬件资源、结构化读写 Notebook（含看图），并在开启执行开关后运行云端代码与管理后台任务；Kaggle JWT 凭据永不落盘。'
   };
   let helpAnchor = null;
 
@@ -1486,6 +1515,9 @@
     if (aiAllowOutsideCheckbox) {
       aiAllowOutsideCheckbox.checked = Boolean(ai.allowOutsideRemoteDir);
     }
+    if (aiAllowCodeExecutionCheckbox) {
+      aiAllowCodeExecutionCheckbox.checked = Boolean(ai.allowCodeExecution);
+    }
     if (aiBridgeStatusEl) {
       aiBridgeStatusEl.className = 'ai-status-bar';
       let labelText = '已停止';
@@ -1522,6 +1554,9 @@
       permissionMode: aiPermissionModeControl.getValue(),
       allowOutsideRemoteDir: aiAllowOutsideCheckbox
         ? Boolean(aiAllowOutsideCheckbox.checked)
+        : undefined,
+      allowCodeExecution: aiAllowCodeExecutionCheckbox
+        ? Boolean(aiAllowCodeExecutionCheckbox.checked)
         : undefined
     });
   }
@@ -1531,6 +1566,9 @@
   }
   if (aiAllowOutsideCheckbox) {
     aiAllowOutsideCheckbox.addEventListener('change', postAiSettings);
+  }
+  if (aiAllowCodeExecutionCheckbox) {
+    aiAllowCodeExecutionCheckbox.addEventListener('change', postAiSettings);
   }
 
   let copyFeedbackTimer;

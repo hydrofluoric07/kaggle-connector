@@ -19,6 +19,21 @@ export interface KernelExecuteOptions extends WebSocketConnectOptions {
   channelsUrl: string;
   code: string;
   waitForReady?: boolean;
+  silent?: boolean;
+  storeHistory?: boolean;
+  captureRichOutputs?: boolean;
+}
+
+export interface KernelRichOutput {
+  outputType: 'stream' | 'execute_result' | 'display_data' | 'error';
+  name?: 'stdout' | 'stderr';
+  text?: string;
+  executionCount?: number | null;
+  data?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  ename?: string;
+  evalue?: string;
+  traceback?: string[];
 }
 
 export interface KernelExecuteResult {
@@ -26,6 +41,9 @@ export interface KernelExecuteResult {
   stderr: string;
   errorName?: string;
   errorValue?: string;
+  traceback?: string[];
+  executionCount?: number | null;
+  outputs?: KernelRichOutput[];
 }
 
 interface ParsedFrame {
@@ -430,6 +448,9 @@ export interface KernelChannelOpenOptions extends WebSocketConnectOptions {
 export interface KernelChannelExecuteOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  silent?: boolean;
+  storeHistory?: boolean;
+  captureRichOutputs?: boolean;
 }
 
 /**
@@ -479,7 +500,11 @@ export class KernelChannelSession {
         throw new KaggleError('network', 'WebSocket 连接已关闭');
       }
       const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
-      return executeOnWebSocket(this.ws, this.session, code, timeoutMs, options.signal);
+      return executeOnWebSocket(this.ws, this.session, code, timeoutMs, options.signal, {
+        silent: options.silent,
+        storeHistory: options.storeHistory,
+        captureRichOutputs: options.captureRichOutputs
+      });
     };
 
     const next = this.queue.then(run, run);
@@ -520,12 +545,24 @@ async function executeOnWebSocket(
   session: string,
   code: string,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  execOptions: {
+    silent?: boolean;
+    storeHistory?: boolean;
+    captureRichOutputs?: boolean;
+  } = {}
 ): Promise<KernelExecuteResult> {
+  const captureRich = Boolean(execOptions.captureRichOutputs);
+  const silent = execOptions.silent ?? !captureRich;
+  const storeHistory = execOptions.storeHistory ?? false;
+
   let stdout = '';
   let stderr = '';
   let errorName: string | undefined;
   let errorValue: string | undefined;
+  let traceback: string[] | undefined;
+  let executionCount: number | null | undefined;
+  const outputs: KernelRichOutput[] | undefined = captureRich ? [] : undefined;
   let replyReceived = false;
   let iopubIdle = false;
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -535,8 +572,8 @@ async function executeOnWebSocket(
     () => {
       const msg = buildJupyterMessage(session, 'execute_request', {
         code,
-        silent: true,
-        store_history: false,
+        silent,
+        store_history: storeHistory,
         user_expressions: {},
         allow_stdin: false,
         stop_on_error: true
@@ -548,14 +585,71 @@ async function executeOnWebSocket(
       const content = (parsed.content ?? {}) as Record<string, unknown>;
       if (parsed.msg_type === 'stream') {
         const text = typeof content.text === 'string' ? content.text : '';
-        if (content.name === 'stderr') {
+        const streamName = content.name === 'stderr' ? 'stderr' : 'stdout';
+        if (streamName === 'stderr') {
           stderr += text;
         } else {
           stdout += text;
         }
+        if (outputs) {
+          outputs.push({
+            outputType: 'stream',
+            name: streamName,
+            text
+          });
+        }
+      } else if (captureRich && parsed.msg_type === 'execute_result') {
+        const execCount =
+          typeof content.execution_count === 'number' ? content.execution_count : null;
+        if (execCount !== null) {
+          executionCount = execCount;
+        }
+        const data =
+          content.data && typeof content.data === 'object' && !Array.isArray(content.data)
+            ? (content.data as Record<string, unknown>)
+            : {};
+        const metadata =
+          content.metadata &&
+          typeof content.metadata === 'object' &&
+          !Array.isArray(content.metadata)
+            ? (content.metadata as Record<string, unknown>)
+            : {};
+        outputs?.push({
+          outputType: 'execute_result',
+          executionCount: execCount,
+          data,
+          metadata
+        });
+      } else if (captureRich && parsed.msg_type === 'display_data') {
+        const data =
+          content.data && typeof content.data === 'object' && !Array.isArray(content.data)
+            ? (content.data as Record<string, unknown>)
+            : {};
+        const metadata =
+          content.metadata &&
+          typeof content.metadata === 'object' &&
+          !Array.isArray(content.metadata)
+            ? (content.metadata as Record<string, unknown>)
+            : {};
+        outputs?.push({
+          outputType: 'display_data',
+          data,
+          metadata
+        });
       } else if (parsed.msg_type === 'error') {
         errorName = typeof content.ename === 'string' ? content.ename : 'Error';
         errorValue = typeof content.evalue === 'string' ? content.evalue : '';
+        traceback = Array.isArray(content.traceback)
+          ? content.traceback.map((line) => String(line))
+          : [];
+        if (outputs) {
+          outputs.push({
+            outputType: 'error',
+            ename: errorName,
+            evalue: errorValue,
+            traceback
+          });
+        }
       } else if (
         parsed.msg_type === 'status' &&
         content.execution_state === 'idle'
@@ -570,6 +664,9 @@ async function executeOnWebSocket(
         }
       } else if (parsed.msg_type === 'execute_reply') {
         replyReceived = true;
+        if (typeof content.execution_count === 'number') {
+          executionCount = content.execution_count;
+        }
         if (iopubIdle || errorName) {
           resolve(undefined);
         } else {
@@ -587,12 +684,22 @@ async function executeOnWebSocket(
     }
   );
 
-  return { stdout, stderr, errorName, errorValue };
+  const result: KernelExecuteResult = { stdout, stderr, errorName, errorValue };
+  if (traceback !== undefined) {
+    result.traceback = traceback;
+  }
+  if (executionCount !== undefined) {
+    result.executionCount = executionCount;
+  }
+  if (outputs !== undefined) {
+    result.outputs = outputs;
+  }
+  return result;
 }
 
 /**
  * Execute a short Python snippet over Jupyter's kernel WebSocket channel and
- * collect its stdout/stderr/error output.
+ * collect its stdout/stderr/error (and optional rich display/result) output.
  */
 export async function executePythonInKernel(
   options: KernelExecuteOptions
@@ -611,7 +718,11 @@ export async function executePythonInKernel(
     if (options.waitForReady) {
       await waitForKernelReady(ws, session, timeoutMs, options.signal);
     }
-    return await executeOnWebSocket(ws, session, options.code, timeoutMs, options.signal);
+    return await executeOnWebSocket(ws, session, options.code, timeoutMs, options.signal, {
+      silent: options.silent,
+      storeHistory: options.storeHistory,
+      captureRichOutputs: options.captureRichOutputs
+    });
   } finally {
     ws.close();
   }

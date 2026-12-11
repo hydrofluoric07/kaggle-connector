@@ -132,6 +132,49 @@ test('markConnected and markDisconnected update the current generation', () => {
   assert.deepEqual(changes, [true, false]);
 });
 
+test('disconnectManually blocks background probes until cleared or URL changes', () => {
+  const state = new ConnectionState();
+  const changes = track(state);
+
+  const initial = state.beginProbe('https://host/a');
+  assert.ok(initial);
+  assert.equal(state.completeProbe(initial, true), true);
+  assert.equal(state.connected, true);
+  assert.equal(state.manuallyDisconnected, false);
+
+  // Start an in-flight probe before manually disconnecting.
+  const inflight = state.beginProbe('https://host/a');
+  assert.ok(inflight);
+
+  assert.equal(state.disconnectManually(), true);
+  assert.equal(state.connected, false);
+  assert.equal(state.manuallyDisconnected, true);
+  assert.equal(state.url, 'https://host/a');
+
+  // In-flight probe and subsequent probes/markConnected are blocked while manually disconnected.
+  assert.equal(state.completeProbe(inflight, true), false);
+  assert.equal(state.beginProbe('https://host/a'), undefined);
+  assert.equal(state.markConnected(state.captureTicket()), false);
+  assert.equal(state.connected, false);
+
+  // Explicit reconnect clears manual disconnect and allows probing the same URL again.
+  state.clearManualDisconnect();
+  assert.equal(state.manuallyDisconnected, false);
+  const reconnected = state.beginProbe('https://host/a');
+  assert.ok(reconnected);
+  assert.equal(state.completeProbe(reconnected, true), true);
+  assert.equal(state.connected, true);
+
+  // Changing URL also clears manual disconnect automatically.
+  state.disconnectManually();
+  assert.equal(state.manuallyDisconnected, true);
+  state.syncUrl('https://host/b');
+  assert.equal(state.manuallyDisconnected, false);
+  assert.ok(state.beginProbe('https://host/b'));
+
+  assert.deepEqual(changes, [true, false, true, false]);
+});
+
 test('isConnectionError separates connectivity from business failures', () => {
   assert.equal(isConnectionError(new KaggleError('auth', 'unauthorized')), true);
   assert.equal(isConnectionError(new KaggleError('redirect', 'login')), true);

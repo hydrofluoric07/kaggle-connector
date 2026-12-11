@@ -11,6 +11,7 @@ import {
   getStatusMonitorConfig,
   getWorkspaceLocation,
   SECRET_KEY,
+  setAiAllowCodeExecution,
   setAiAllowOutsideRemoteDir,
   setAiEnabled,
   setAiPermissionMode,
@@ -115,6 +116,7 @@ interface SetAiSettingsMessage {
   enabled?: boolean;
   permissionMode?: string;
   allowOutsideRemoteDir?: boolean;
+  allowCodeExecution?: boolean;
 }
 
 interface CopyMcpConfigMessage {
@@ -122,8 +124,13 @@ interface CopyMcpConfigMessage {
   format?: string;
 }
 
+interface DisconnectMessage {
+  type: 'disconnect';
+}
+
 type IncomingMessage =
   | SaveMessage
+  | DisconnectMessage
   | ReadyMessage
   | AutosaveMessage
   | SetWorkspaceLocationMessage
@@ -166,7 +173,8 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
     private readonly embeddedWorkspace?: WorkspaceViewController,
     private readonly showOutput?: () => void,
     private readonly metricsHooks?: ConnectionViewMetricsHooks,
-    private readonly aiHooks?: ConnectionViewAiHooks
+    private readonly aiHooks?: ConnectionViewAiHooks,
+    private readonly onDisconnect?: () => void
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -310,7 +318,8 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
   }
 
   private async handleMessage(message: IncomingMessage): Promise<void> {
-    const isAction = message.type === 'save' || message.type === 'test';
+    const isAction =
+      message.type === 'save' || message.type === 'test' || message.type === 'disconnect';
     try {
       if (message.type === 'ready') {
         await this.refresh();
@@ -333,6 +342,9 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
         }
         if (typeof message.allowOutsideRemoteDir === 'boolean') {
           await setAiAllowOutsideRemoteDir(message.allowOutsideRemoteDir);
+        }
+        if (typeof message.allowCodeExecution === 'boolean') {
+          await setAiAllowCodeExecution(message.allowCodeExecution);
         }
         return;
       }
@@ -401,6 +413,16 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
         return;
       }
 
+      if (message.type === 'disconnect') {
+        if (this.onDisconnect) {
+          this.onDisconnect();
+        } else {
+          this.connectionState.disconnectManually();
+          this.probes.invalidate();
+        }
+        return;
+      }
+
       const url = normalizeServerUrl(message.url ?? '');
       const remoteDir = normalizeRemotePath(message.remoteDir ?? '');
 
@@ -421,6 +443,7 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
           },
           async () => {
             await this.context.secrets.store(SECRET_KEY, url);
+            this.connectionState.clearManualDisconnect();
             this.connectionState.syncUrl(url);
             this.probes.invalidate();
             this.onUrlChange(url, true);
@@ -491,6 +514,9 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
             // A test may target an unsaved draft; only a probe of the persisted
             // URL is allowed to flip the global connection state.
             const persistedUrl = (await this.context.secrets.get(SECRET_KEY)) ?? '';
+            if (persistedUrl === url) {
+              this.connectionState.clearManualDisconnect();
+            }
             const probe =
               persistedUrl === url
                 ? await this.probes.probeFresh(url)
@@ -873,16 +899,16 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
 
         <div class="drawer-divider" role="separator"></div>
 
-        <section class="drawer-section" aria-label="AI 文件接入设置">
+        <section class="drawer-section" aria-label="MCP 设置">
           <div class="setting-header-row">
             <div class="label-group">
-              <label class="section-heading" for="aiEnabled">AI 文件接入 (MCP)</label>
-              <button class="info-button" type="button" data-help="aiMcp" aria-label="AI 文件接入说明" aria-expanded="false" title="查看说明">
+              <label class="section-heading" for="aiEnabled">Kaggle Connector MCP</label>
+              <button class="info-button" type="button" data-help="aiMcp" aria-label="MCP 说明" aria-expanded="false" title="查看说明">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
               </button>
             </div>
             <label class="vscode-switch" title="开启或关闭本地 AI MCP Bridge">
-              <input id="aiEnabled" type="checkbox" role="switch" aria-label="AI 文件接入开关">
+              <input id="aiEnabled" type="checkbox" role="switch" aria-label="MCP 开关">
               <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
             </label>
           </div>
@@ -904,7 +930,7 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
               <div id="aiPermissionMode" class="segmented segmented-3" role="radiogroup" aria-label="AI 文件操作权限级别">
                 <button class="segmented-btn" type="button" role="radio" aria-checked="false" data-value="readOnly" title="仅允许读取与检索文件">只读</button>
                 <button class="segmented-btn is-active" type="button" role="radio" aria-checked="true" data-value="readWrite" title="允许读取与修改，禁止删除">读写</button>
-                <button class="segmented-btn is-high-risk" type="button" role="radio" aria-checked="false" data-value="full" title="包含读写与删除操作（受保护根目录除外）">完全（含删）</button>
+                <button class="segmented-btn is-high-risk" type="button" role="radio" aria-checked="false" data-value="full" title="包含读写与删除操作（受保护根目录除外）">完全</button>
               </div>
               <div id="aiPermissionHint" class="permission-hint">
                 <svg class="hint-icon hint-icon-safe" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M8 1.8l5 2v4.1c0 3.1-2.1 5.3-5 6.3-2.9-1-5-3.2-5-6.3V3.8l5-2z"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M5.7 8.1l1.6 1.6 3.1-3.3"/></svg>
@@ -920,6 +946,17 @@ export class ConnectionViewProvider implements vscode.WebviewViewProvider {
               </div>
               <label class="vscode-switch">
                 <input id="aiAllowOutsideRemoteDir" type="checkbox" role="switch" aria-label="允许访问工作目录外的路径">
+                <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="switch-row">
+              <div class="switch-row-text">
+                <label class="switch-row-title" for="aiAllowCodeExecution" title="允许 AI 在远端 Kaggle 内核执行 Python/Shell 代码、运行 Notebook Cell、启停后台任务及中断/重启内核（默认关闭）">允许执行云端代码与控制内核</label>
+                <span class="switch-row-sub">代码执行 · 后台任务 · 内核控制</span>
+              </div>
+              <label class="vscode-switch">
+                <input id="aiAllowCodeExecution" type="checkbox" role="switch" aria-label="允许执行云端代码与控制内核">
                 <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
               </label>
             </div>

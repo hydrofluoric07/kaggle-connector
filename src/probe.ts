@@ -31,7 +31,7 @@ export class ProbeCoordinator {
   /** Probe using the 20s success cache. */
   async probe(url: string): Promise<SessionProbeResult> {
     this.options.state.syncUrl(url);
-    if (!url) {
+    if (!url || this.options.state.manuallyDisconnected) {
       return { alive: false, likelyExpired: false };
     }
 
@@ -55,7 +55,7 @@ export class ProbeCoordinator {
   /** Bypass the cache (used right before an upload or an explicit test). */
   async probeFresh(url: string): Promise<SessionProbeResult> {
     this.options.state.syncUrl(url);
-    if (!url) {
+    if (!url || this.options.state.manuallyDisconnected) {
       return { alive: false, likelyExpired: false };
     }
     this.cache = undefined;

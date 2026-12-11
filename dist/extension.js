@@ -8901,7 +8901,7 @@ module.exports = __toCommonJS(extension_exports);
 var vscode11 = __toESM(require("vscode"));
 
 // src/aiBridgeHost.ts
-var import_node_crypto5 = require("node:crypto");
+var import_node_crypto7 = require("node:crypto");
 var fs3 = __toESM(require("node:fs/promises"));
 var path6 = __toESM(require("node:path"));
 var vscode2 = __toESM(require("vscode"));
@@ -32396,6 +32396,12 @@ function kernelUrl(serverUrl, kernelId) {
 function kernelChannelsUrl(serverUrl, kernelId) {
   return apiEndpointUrl(serverUrl, `/api/kernels/${encodeURIComponent(kernelId)}/channels`);
 }
+function kernelInterruptUrl(serverUrl, kernelId) {
+  return apiEndpointUrl(serverUrl, `/api/kernels/${encodeURIComponent(kernelId)}/interrupt`);
+}
+function kernelRestartUrl(serverUrl, kernelId) {
+  return apiEndpointUrl(serverUrl, `/api/kernels/${encodeURIComponent(kernelId)}/restart`);
+}
 function jupyterConnectionParts(serverUrl) {
   const parsed = new URL(normalizeServerUrl(serverUrl));
   const token = parsed.searchParams.get("token");
@@ -40806,6 +40812,10 @@ function planBatchTransfer(items, targetDir, mode, existingNames) {
 var DEFAULT_AI_MAX_READ_BYTES = 256 * 1024;
 var MIN_AI_MAX_READ_BYTES = 16 * 1024;
 var MAX_AI_MAX_READ_BYTES = 4 * 1024 * 1024;
+var DEFAULT_AI_EXECUTION_TIMEOUT_SECONDS = 60;
+var MIN_AI_EXECUTION_TIMEOUT_SECONDS = 1;
+var MAX_AI_EXECUTION_TIMEOUT_SECONDS = 150;
+var KAGGLE_INPUT_ROOT = "/kaggle/input";
 var AiToolError = class extends Error {
   code;
   hint;
@@ -40821,22 +40831,24 @@ var AiToolError = class extends Error {
     }
   }
 };
-var READ_ONLY_TOOLS = /* @__PURE__ */ new Set([
+var ALWAYS_READ_ONLY_TOOLS = /* @__PURE__ */ new Set([
   "kaggle_status",
   "kaggle_list_dir",
   "kaggle_stat",
   "kaggle_read_file",
-  "kaggle_download"
+  "kaggle_search_files",
+  "kaggle_inspect_data",
+  "kaggle_download",
+  // Code execution & kernel/job control are gated independently by `allowCodeExecution`.
+  "kaggle_run_code",
+  "kaggle_run_shell",
+  "kaggle_job",
+  "kaggle_kernel"
 ]);
-var WRITE_TOOLS = /* @__PURE__ */ new Set([
+var ALWAYS_WRITE_TOOLS = /* @__PURE__ */ new Set([
   "kaggle_write_file",
-  "kaggle_edit_file",
-  "kaggle_mkdir",
-  "kaggle_move",
-  "kaggle_copy",
-  "kaggle_upload"
+  "kaggle_edit_file"
 ]);
-var DELETE_TOOLS = /* @__PURE__ */ new Set(["kaggle_delete"]);
 var BINARY_EXTENSIONS = /* @__PURE__ */ new Set([
   ".png",
   ".jpg",
@@ -40912,31 +40924,148 @@ function clampAiMaxReadBytes(value) {
   }
   return Math.min(MAX_AI_MAX_READ_BYTES, Math.max(MIN_AI_MAX_READ_BYTES, Math.floor(value)));
 }
-function isToolAllowed(tool, mode) {
-  if (READ_ONLY_TOOLS.has(tool)) {
+function requiredPermissionLevel(tool, args) {
+  if (ALWAYS_READ_ONLY_TOOLS.has(tool)) {
+    return "readOnly";
+  }
+  if (ALWAYS_WRITE_TOOLS.has(tool)) {
+    return "readWrite";
+  }
+  if (tool === "kaggle_upload") {
+    return args?.dryRun === true ? "readOnly" : "readWrite";
+  }
+  if (tool === "kaggle_fs_op") {
+    const action = typeof args?.action === "string" ? args.action : "";
+    if (action === "delete") {
+      return "full";
+    }
+    if ((action === "move" || action === "copy") && args?.overwrite === true) {
+      return "full";
+    }
+    return "readWrite";
+  }
+  if (tool === "kaggle_notebook") {
+    const action = typeof args?.action === "string" ? args.action : "";
+    if (action === "get") {
+      return "readOnly";
+    }
+    if (action === "run") {
+      return args?.saveOutputs === false ? "readOnly" : "readWrite";
+    }
+    return "readWrite";
+  }
+  return "full";
+}
+function isToolAllowed(tool, mode, args) {
+  const required2 = requiredPermissionLevel(tool, args);
+  if (required2 === "readOnly") {
     return true;
   }
-  if (WRITE_TOOLS.has(tool)) {
+  if (required2 === "readWrite") {
     return mode === "readWrite" || mode === "full";
   }
-  if (DELETE_TOOLS.has(tool)) {
-    return mode === "full";
+  return mode === "full";
+}
+function assertToolAllowed(tool, mode, args) {
+  if (isToolAllowed(tool, mode, args)) {
+    return;
+  }
+  const required2 = requiredPermissionLevel(tool, args);
+  const requiredLabel = required2 === "full" ? "full" : "readWrite \u6216 full";
+  const actionSuffix = typeof args?.action === "string" ? ` (action=${args.action})` : "";
+  throw new AiToolError(
+    "PERMISSION_DENIED",
+    `\u5F53\u524D AI \u6743\u9650\u6A21\u5F0F\u4E3A "${mode}"\uFF0C\u4E0D\u5141\u8BB8\u6267\u884C ${tool}${actionSuffix}\u3002`,
+    {
+      hint: `\u5982\u9700\u5141\u8BB8\u8BE5\u64CD\u4F5C\uFF0C\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u5C06 kaggleConnector.ai.permissionMode \u8C03\u6574\u4E3A ${requiredLabel}\u3002`,
+      details: { tool, action: args?.action, permissionMode: mode }
+    }
+  );
+}
+function isCodeExecutionTool(tool, args) {
+  if (tool === "kaggle_run_code" || tool === "kaggle_run_shell") {
+    return true;
+  }
+  const action = typeof args?.action === "string" ? args.action : void 0;
+  if (tool === "kaggle_notebook") {
+    return action === "run";
+  }
+  if (tool === "kaggle_job") {
+    return action === "start" || action === "stop";
+  }
+  if (tool === "kaggle_kernel") {
+    return action === "interrupt" || action === "restart" || action === "shutdown";
   }
   return false;
 }
-function assertToolAllowed(tool, mode) {
-  if (isToolAllowed(tool, mode)) {
+function assertCodeExecutionAllowed(tool, allowCodeExecution, args) {
+  if (!isCodeExecutionTool(tool, args) || allowCodeExecution) {
     return;
   }
-  const required2 = DELETE_TOOLS.has(tool) ? "full" : "readWrite \u6216 full";
+  const actionSuffix = typeof args?.action === "string" ? ` (action=${args.action})` : "";
   throw new AiToolError(
     "PERMISSION_DENIED",
-    `\u5F53\u524D AI \u6743\u9650\u6A21\u5F0F\u4E3A "${mode}"\uFF0C\u4E0D\u5141\u8BB8\u6267\u884C ${tool}\u3002`,
+    `\u5F53\u524D\u672A\u5F00\u542F\u201C\u5141\u8BB8\u6267\u884C\u4E91\u7AEF\u4EE3\u7801\u4E0E\u63A7\u5236\u5185\u6838\u201D\uFF0C\u5DF2\u7981\u6B62\u6267\u884C ${tool}${actionSuffix}\u3002`,
     {
-      hint: `\u5982\u9700\u5141\u8BB8\u8BE5\u64CD\u4F5C\uFF0C\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u5C06 kaggleConnector.ai.permissionMode \u8C03\u6574\u4E3A ${required2}\u3002`,
-      details: { tool, permissionMode: mode }
+      hint: "\u8BF7\u5728 VS Code \u7684 Kaggle Connector \u4FA7\u680F\u8BBE\u7F6E\u62BD\u5C49\u4E2D\u5F00\u542F\u201C\u5141\u8BB8\u6267\u884C\u4E91\u7AEF\u4EE3\u7801\u4E0E\u63A7\u5236\u5185\u6838\u201D\uFF08kaggleConnector.ai.allowCodeExecution\uFF09\u540E\u518D\u91CD\u8BD5\u3002",
+      details: { tool, action: args?.action, allowCodeExecution: false }
     }
   );
+}
+function clampExecutionTimeoutSeconds(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_AI_EXECUTION_TIMEOUT_SECONDS;
+  }
+  return Math.min(
+    MAX_AI_EXECUTION_TIMEOUT_SECONDS,
+    Math.max(MIN_AI_EXECUTION_TIMEOUT_SECONDS, Math.floor(value))
+  );
+}
+function resolveKaggleInputPath(inputPath) {
+  const raw = (inputPath ?? "").trim().replace(/\\/g, "/");
+  if (!raw || raw === "." || raw === "/") {
+    return { relativePath: "", absolutePath: KAGGLE_INPUT_ROOT };
+  }
+  let candidate = raw;
+  if (candidate === KAGGLE_INPUT_ROOT || candidate === `${KAGGLE_INPUT_ROOT}/`) {
+    return { relativePath: "", absolutePath: KAGGLE_INPUT_ROOT };
+  }
+  if (candidate.startsWith(`${KAGGLE_INPUT_ROOT}/`)) {
+    candidate = candidate.slice(KAGGLE_INPUT_ROOT.length + 1);
+  } else if (candidate.startsWith("/")) {
+    throw new AiToolError(
+      "OUT_OF_SCOPE",
+      `\u8DEF\u5F84 "${raw}" \u4E0D\u5728\u53EA\u8BFB\u6570\u636E\u96C6\u76EE\u5F55 ${KAGGLE_INPUT_ROOT} \u5185\uFF0C\u5DF2\u88AB\u5B89\u5168\u62E6\u622A\u3002`,
+      {
+        hint: `\u8BF7\u4F20\u5165\u76F8\u5BF9\u4E8E ${KAGGLE_INPUT_ROOT} \u7684\u8DEF\u5F84\uFF0C\u6216\u4EE5 ${KAGGLE_INPUT_ROOT}/ \u5F00\u5934\u7684\u8DEF\u5F84\u3002`
+      }
+    );
+  }
+  let normalized;
+  try {
+    normalized = normalizeRemotePath(candidate);
+  } catch (error62) {
+    throw new AiToolError(
+      "OUT_OF_SCOPE",
+      error62 instanceof Error ? error62.message : "\u6570\u636E\u96C6\u8DEF\u5F84\u65E0\u6548",
+      { cause: error62 }
+    );
+  }
+  return {
+    relativePath: normalized,
+    absolutePath: normalized ? `${KAGGLE_INPUT_ROOT}/${normalized}` : KAGGLE_INPUT_ROOT
+  };
+}
+var JOB_ID_PATTERN = /^[a-zA-Z0-9_-]{4,64}$/;
+function validateJobId(jobId) {
+  const trimmed = (jobId ?? "").trim();
+  if (!JOB_ID_PATTERN.test(trimmed)) {
+    throw new AiToolError(
+      "INVALID_ARGS",
+      `\u65E0\u6548\u7684\u4EFB\u52A1 ID "${trimmed}"\uFF08\u4EC5\u5141\u8BB8 4~64 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u6216\u8FDE\u5B57\u7B26\uFF09\u3002`
+    );
+  }
+  return trimmed;
 }
 function resolveScopedRemotePath(inputPath, options) {
   const remoteDir = normalizeRemotePath(options.remoteDir);
@@ -41638,22 +41767,35 @@ function truncate(value, max) {
 }
 
 // src/core/mcpProtocol.ts
-var KAGGLE_MCP_INSTRUCTIONS = "Kaggle Connector MCP \u5DE5\u5177\u76F4\u63A5\u64CD\u4F5C\u5F53\u524D VS Code \u4E2D\u5DF2\u8FDE\u63A5\u7684 Kaggle Jupyter \u4F1A\u8BDD\uFF08/kaggle/working\uFF09\u3002\u5EFA\u8BAE\u5148\u8C03\u7528 kaggle_status \u68C0\u67E5\u8FDE\u63A5\u4E0E\u5DE5\u4F5C\u76EE\u5F55\uFF1B\u4FEE\u6539\u5DF2\u6709\u4EE3\u7801\u4F18\u5148\u7528 kaggle_edit_file\uFF1B\u6536\u5230 SESSION_EXPIRED \u65F6\u8BF7\u63D0\u793A\u7528\u6237\u5728\u4FA7\u680F\u66F4\u65B0 Jupyter URL\u3002";
-var pathRootSchema = external_exports.enum(["remoteDir", "jupyterRoot"]).optional().describe(
-  "\u8DEF\u5F84\u89E3\u6790\u57FA\u51C6\uFF08\u9ED8\u8BA4 remoteDir\uFF1B\u4EC5\u5728\u8BBE\u7F6E\u5F00\u542F allowOutsideRemoteDir \u65F6\u5141\u8BB8 jupyterRoot\uFF09\u3002"
-);
+var KAGGLE_MCP_INSTRUCTIONS = 'Kaggle Connector MCP \u64CD\u4F5C\u5DF2\u8FDE\u63A5\u7684 Kaggle \u4F1A\u8BDD\uFF08/kaggle/working \u4E0E\u53EA\u8BFB /kaggle/input\uFF09\u3002\u5148\u7528 kaggle_status(includeMetrics:true) \u67E5\u8FDE\u63A5\u4E0E\u786C\u4EF6\uFF1B\u5217\u6570\u636E\u96C6\u7528 kaggle_list_dir(pathRoot:"kaggleInput") \u4E0E kaggle_inspect_data\uFF1B\u8BFB\u5C3E\u884C\u65E5\u5FD7\u7528 kaggle_read_file(tailLines)\uFF1B\u4E0A\u4F20\u524D\u7528 kaggle_upload(dryRun:true) \u9884\u89C8\u5DEE\u5F02\uFF1B\u6539\u4EE3\u7801\u7528 kaggle_edit_file\uFF1B\u64CD\u4F5C .ipynb \u7528 kaggle_notebook\uFF1B\u4EE3\u7801/\u540E\u53F0\u4EFB\u52A1/\u5185\u6838\u63A7\u5236\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\u3002\u6536\u5230 SESSION_EXPIRED \u8BF7\u63D0\u793A\u7528\u6237\u5728\u4FA7\u680F\u66F4\u65B0 Jupyter URL\u3002';
+var pathRootSchema = external_exports.enum(["remoteDir", "jupyterRoot"]).optional().describe("\u8DEF\u5F84\u57FA\u51C6\uFF08\u9ED8\u8BA4 remoteDir\uFF09");
+var kernelTargetSchema = external_exports.enum(["ai", "primary", "kernel"]).optional().describe("\u76EE\u6807\u5185\u6838\uFF1Aai\uFF08\u9ED8\u8BA4\u6258\u7BA1\u6301\u4E45\u5185\u6838\uFF09/ primary\uFF08\u4E3B Notebook\uFF09/ kernel\uFF08\u914D\u5408 kernelId\uFF09");
 var editItemSchema = external_exports.strictObject({
-  oldText: external_exports.string().min(1).describe("\u8981\u5339\u914D\u7684\u7CBE\u786E\u539F\u6587\u672C\u3002"),
-  newText: external_exports.string().describe("\u66FF\u6362\u540E\u7684\u65B0\u6587\u672C\u3002"),
-  expectedMatches: external_exports.number().int().min(1).optional().describe("\u671F\u671B\u7684\u5339\u914D\u6B21\u6570\u3002"),
-  replaceAll: external_exports.boolean().optional().describe("\u662F\u5426\u66FF\u6362\u5168\u90E8\u5339\u914D\u9879\u3002")
+  oldText: external_exports.string().min(1).describe("\u539F\u6587\u672C"),
+  newText: external_exports.string().describe("\u66FF\u6362\u6587\u672C"),
+  expectedMatches: external_exports.number().int().min(1).optional(),
+  replaceAll: external_exports.boolean().optional()
+});
+var notebookCellTypeSchema = external_exports.enum(["code", "markdown", "raw"]);
+var notebookCellOpSchema = external_exports.strictObject({
+  action: external_exports.enum(["replace", "insert", "delete", "move", "clearOutputs"]),
+  index: external_exports.number().int().min(0).optional().describe("0-based \u7D22\u5F15"),
+  fromIndex: external_exports.number().int().min(0).optional().describe("move \u6E90\u7D22\u5F15"),
+  toIndex: external_exports.number().int().min(0).optional().describe("move \u76EE\u6807\u7D22\u5F15"),
+  cellId: external_exports.string().min(1).optional().describe("\u6309 Cell ID \u5B9A\u4F4D"),
+  cellType: notebookCellTypeSchema.optional(),
+  source: external_exports.string().optional().describe("replace/insert \u6E90\u7801"),
+  clearOutputs: external_exports.boolean().optional(),
+  all: external_exports.boolean().optional().describe("clearOutputs \u6E05\u7A7A\u5168\u90E8")
 });
 var KAGGLE_MCP_TOOL_SPECS = [
   {
     name: "kaggle_status",
-    description: "\u67E5\u8BE2 Kaggle Connector \u5F53\u524D\u8FDE\u63A5\u72B6\u6001\u3001\u5DE5\u4F5C\u76EE\u5F55\uFF08REMOTE_DIR\uFF09\u3001AI \u6743\u9650\u6A21\u5F0F\u53CA\u8131\u654F\u540E\u7684\u670D\u52A1\u5668\u4FE1\u606F\u3002\u5EFA\u8BAE\u5728\u6267\u884C\u5176\u4ED6\u4E91\u7AEF\u64CD\u4F5C\u524D\u5148\u8C03\u7528\u786E\u8BA4\u4F1A\u8BDD\u5B58\u6D3B\u3002",
+    description: "\u67E5\u8BE2\u8FDE\u63A5\u72B6\u6001\u3001\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u6743\u9650\uFF1B\u8BBE includeMetrics=true \u53EF\u540C\u65F6\u83B7\u53D6 CPU/RAM/GPU \u663E\u5B58/\u78C1\u76D8\u53CA\u8DDD 12h \u4E0A\u9650\u9884\u4F30\u5269\u4F59\u65F6\u95F4\u3002",
     inputSchema: external_exports.strictObject({
-      freshProbe: external_exports.boolean().optional().describe("\u662F\u5426\u8DF3\u8FC7\u7F13\u5B58\u5E76\u7ACB\u5373\u5411 Kaggle \u53D1\u9001\u5B9E\u65F6\u63A2\u6D3B\u8BF7\u6C42\uFF08\u9ED8\u8BA4 false\uFF09\u3002")
+      freshProbe: external_exports.boolean().optional().describe("\u8DF3\u8FC7\u7F13\u5B58\u5B9E\u65F6\u63A2\u6D3B"),
+      includeMetrics: external_exports.boolean().optional().describe("\u662F\u5426\u9644\u5E26\u786C\u4EF6\u4E0E\u8FD0\u884C\u72B6\u6001\u6307\u6807"),
+      refreshMetrics: external_exports.boolean().optional().describe("\u5F3A\u5236\u91CD\u65B0\u91C7\u96C6\u786C\u4EF6\u6307\u6807\uFF08\u9690\u542B includeMetrics=true\uFF09")
     }),
     annotations: {
       readOnlyHint: true,
@@ -41664,16 +41806,14 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_list_dir",
-    description: "\u5217\u51FA Kaggle \u4E91\u7AEF\u76EE\u5F55\u5185\u5BB9\uFF08\u9ED8\u8BA4\u5217\u51FA\u5F53\u524D\u914D\u7F6E\u7684 REMOTE_DIR\uFF09\u3002\u652F\u6301\u53EF\u9009\u9012\u5F52\u53CA\u6700\u5927\u6761\u76EE/\u6DF1\u5EA6\u9650\u5236\uFF0C\u9ED8\u8BA4\u8FC7\u6EE4 .ipynb_checkpoints \u7B49\u7CFB\u7EDF\u76EE\u5F55\u3002",
+    description: '\u5217\u51FA\u8FDC\u7AEF\u76EE\u5F55\u5185\u5BB9\uFF1BpathRoot="kaggleInput" \u53EF\u53EA\u8BFB\u5217\u51FA /kaggle/input \u6302\u8F7D\u6570\u636E\u96C6\u3002',
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().optional().describe(
-        "\u8FDC\u7AEF\u76EE\u5F55\u8DEF\u5F84\uFF08\u9ED8\u8BA4\u76F8\u5BF9 REMOTE_DIR\uFF1B\u7559\u7A7A\u5219\u5217\u51FA REMOTE_DIR \u6839\u76EE\u5F55\uFF1B\u82E5\u5DF2\u5305\u542B REMOTE_DIR \u524D\u7F00\u4F1A\u81EA\u52A8\u8BC6\u522B\uFF09\u3002"
-      ),
-      recursive: external_exports.boolean().optional().describe("\u662F\u5426\u9012\u5F52\u5217\u51FA\u5B50\u76EE\u5F55\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      maxDepth: external_exports.number().int().min(1).max(5).optional().describe("\u9012\u5F52\u65F6\u7684\u6700\u5927\u6DF1\u5EA6\uFF08\u9ED8\u8BA4 2\uFF0C\u6700\u5927 5\uFF1B\u4EC5 recursive=true \u65F6\u751F\u6548\uFF09\u3002"),
-      maxEntries: external_exports.number().int().min(1).max(1e3).optional().describe("\u6700\u591A\u8FD4\u56DE\u7684\u6761\u76EE\u6570\uFF0C\u8D85\u51FA\u4F1A\u6807\u8BB0 truncated=true\uFF08\u9ED8\u8BA4 200\uFF0C\u6700\u5927 1000\uFF09\u3002"),
-      includeSystem: external_exports.boolean().optional().describe("\u662F\u5426\u5305\u542B .ipynb_checkpoints \u548C .virtual_documents\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      pathRoot: pathRootSchema
+      path: external_exports.string().optional().describe("\u5B50\u8DEF\u5F84\uFF08\u7559\u7A7A\u4E3A\u57FA\u51C6\u6839\u76EE\u5F55\uFF09"),
+      pathRoot: external_exports.enum(["remoteDir", "jupyterRoot", "kaggleInput"]).optional().describe("\u8DEF\u5F84\u57FA\u51C6\uFF08\u9ED8\u8BA4 remoteDir\uFF1BkaggleInput \u4E3A\u53EA\u8BFB /kaggle/input\uFF09"),
+      recursive: external_exports.boolean().optional(),
+      maxDepth: external_exports.number().int().min(1).max(5).optional(),
+      maxEntries: external_exports.number().int().min(1).max(1e3).optional(),
+      includeSystem: external_exports.boolean().optional()
     }),
     annotations: {
       readOnlyHint: true,
@@ -41684,9 +41824,9 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_stat",
-    description: "\u83B7\u53D6 Kaggle \u4E91\u7AEF\u5355\u4E2A\u6587\u4EF6\u6216\u76EE\u5F55\u7684\u5143\u4FE1\u606F\uFF08\u662F\u5426\u5B58\u5728\u3001\u7C7B\u578B\u3001\u5B57\u8282\u5927\u5C0F\u3001\u4FEE\u6539\u65F6\u95F4\u3001\u662F\u5426\u53EF\u5199\uFF09\u3002",
+    description: "\u83B7\u53D6\u8FDC\u7AEF\u5355\u4E2A\u6587\u4EF6\u6216\u76EE\u5F55\u5143\u4FE1\u606F\uFF08\u5B58\u5728\u6027\u3001\u7C7B\u578B\u3001\u5927\u5C0F\u3001\u4FEE\u6539\u65F6\u95F4\u3001\u53EF\u5199\u6027\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84\uFF08\u76F8\u5BF9 REMOTE_DIR \u6216\u5DF2\u5E26 REMOTE_DIR \u524D\u7F00\uFF09\u3002"),
+      path: external_exports.string().min(1),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -41698,13 +41838,14 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_read_file",
-    description: "\u8BFB\u53D6 Kaggle \u4E91\u7AEF\u6587\u672C\u6587\u4EF6\u6216 Notebook\uFF08.ipynb\uFF09\u3002\u652F\u6301\u6309\u884C\u5206\u9875\uFF08startLine/endLine\uFF09\u4E0E\u5B57\u8282\u4E0A\u9650\u622A\u65AD\uFF1B\u81EA\u52A8\u62D2\u7EDD\u4E8C\u8FDB\u5236\u6587\u4EF6\u5E76\u63D0\u793A\u6539\u7528 kaggle_download\uFF1B\u8BFB\u53D6 .ipynb \u65F6\u9ED8\u8BA4\u5F00\u542F stripOutputs=true \u4EE5\u5254\u9664\u5927\u4F53\u79EF Base64 \u56FE\u7247\u8F93\u51FA\u3002",
+    description: "\u8BFB\u53D6\u8FDC\u7AEF\u6587\u672C\u6216 .ipynb\uFF08\u9ED8\u8BA4 stripOutputs=true\uFF09\uFF1B\u4F20 tailLines \u53EF\u76F4\u63A5 O(tail) \u8BFB\u5927\u65E5\u5FD7\u672B\u5C3E\u884C\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u6587\u4EF6\u8DEF\u5F84\uFF08\u76F8\u5BF9 REMOTE_DIR \u6216\u5DF2\u5E26 REMOTE_DIR \u524D\u7F00\uFF09\u3002"),
-      startLine: external_exports.number().int().min(1).optional().describe("\u8D77\u59CB\u884C\u53F7\uFF081-based\uFF0C\u9ED8\u8BA4 1\uFF09\u3002"),
-      endLine: external_exports.number().int().min(1).optional().describe("\u7ED3\u675F\u884C\u53F7\uFF081-based\uFF0C\u5305\u542B\u8BE5\u884C\uFF09\u3002"),
-      maxBytes: external_exports.number().int().min(1024).optional().describe("\u672C\u6B21\u6700\u591A\u8FD4\u56DE\u7684 UTF-8 \u5B57\u8282\u6570\uFF08\u53D7\u63D2\u4EF6 kaggleConnector.ai.maxReadBytes \u4E0A\u9650\u7EA6\u675F\uFF09\u3002"),
-      stripOutputs: external_exports.boolean().optional().describe("\u8BFB\u53D6 .ipynb \u65F6\u662F\u5426\u5265\u79BB\u5927\u4F53\u79EF\u56FE\u7247/\u957F\u6D41\u5F0F\u8F93\u51FA\u4EE5\u8282\u7701\u4E0A\u4E0B\u6587\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
+      path: external_exports.string().min(1),
+      startLine: external_exports.number().int().min(1).optional(),
+      endLine: external_exports.number().int().min(1).optional(),
+      tailLines: external_exports.number().int().min(1).max(500).optional().describe("\u8BFB\u53D6\u672B\u5C3E N \u884C\uFF08\u5FFD\u7565 startLine/endLine\uFF09"),
+      maxBytes: external_exports.number().int().min(1024).optional(),
+      stripOutputs: external_exports.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -41716,13 +41857,13 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_write_file",
-    description: "\u5728 Kaggle \u4E91\u7AEF\u65B0\u5EFA\u6216\u8986\u5199\u6587\u672C\u6587\u4EF6\u3002\u9ED8\u8BA4 overwrite=false \u9632\u6B62\u8BEF\u8986\u76D6\uFF1B\u4FEE\u6539\u5DF2\u6709\u5927\u6587\u4EF6\u5EFA\u8BAE\u4F18\u5148\u4F7F\u7528 kaggle_edit_file\u3002",
+    description: "\u65B0\u5EFA\u6216\u8986\u5199\u8FDC\u7AEF\u6587\u672C\u6587\u4EF6\uFF08\u9ED8\u8BA4 overwrite=false\uFF1B\u7A7A .ipynb \u81EA\u52A8\u751F\u6210 nbformat v4\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u76EE\u6807\u6587\u4EF6\u8DEF\u5F84\u3002"),
-      content: external_exports.string().describe("\u8981\u5199\u5165\u7684\u5B8C\u6574 UTF-8 \u6587\u672C\u5185\u5BB9\u3002\u65B0\u5EFA\u7A7A .ipynb \u65F6\u53EF\u4F20\u7A7A\u5B57\u7B26\u4E32\u81EA\u52A8\u751F\u6210\u5408\u6CD5 nbformat v4 \u9AA8\u67B6\u3002"),
-      overwrite: external_exports.boolean().optional().describe("\u76EE\u6807\u6587\u4EF6\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u5141\u8BB8\u8986\u76D6\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      createParents: external_exports.boolean().optional().describe("\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u65F6\u662F\u5426\u81EA\u52A8\u9010\u7EA7\u521B\u5EFA\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
-      expectedMtime: external_exports.number().optional().describe("\u53EF\u9009\u4E50\u89C2\u9501\uFF1A\u4EC5\u5F53\u8FDC\u7AEF\u5F53\u524D\u4FEE\u6539\u65F6\u95F4\u6233\uFF08epoch ms\uFF09\u4E0E\u8BE5\u503C\u4E00\u81F4\u65F6\u624D\u8986\u76D6\u3002"),
+      path: external_exports.string().min(1),
+      content: external_exports.string(),
+      overwrite: external_exports.boolean().optional(),
+      createParents: external_exports.boolean().optional(),
+      expectedMtime: external_exports.number().optional().describe("\u4E50\u89C2\u9501 epoch ms"),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -41734,15 +41875,15 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_edit_file",
-    description: "\u5BF9 Kaggle \u4E91\u7AEF\u5DF2\u6709\u6587\u672C\u6587\u4EF6\u6267\u884C\u7CBE\u51C6\u641C\u7D22\u66FF\u6362\uFF08search-and-replace\uFF09\uFF0C\u907F\u514D\u91CD\u5199\u6574\u6587\u4EF6\u3002\u53EF\u4F20\u5355\u4E2A oldText/newText \u6216\u6279\u91CF edits \u6570\u7EC4\uFF1B\u5339\u914D\u6570\u4E0D\u7B26\u671F\u671B\u65F6\u76F4\u63A5\u62A5\u9519\u800C\u4E0D\u5199\u5165\u3002",
+    description: "\u5BF9\u8FDC\u7AEF\u6587\u672C\u6587\u4EF6\u6267\u884C\u7CBE\u51C6\u641C\u7D22\u66FF\u6362\uFF08\u5355\u5904 oldText/newText \u6216\u6279\u91CF edits\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8FDC\u7AEF\u6587\u4EF6\u8DEF\u5F84\u3002"),
-      oldText: external_exports.string().optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u8981\u5339\u914D\u7684\u7CBE\u786E\u539F\u6587\u672C\uFF08\u4E0E edits \u4E8C\u9009\u4E00\uFF09\u3002"),
-      newText: external_exports.string().optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u7684\u65B0\u6587\u672C\uFF08\u4E0E oldText \u642D\u914D\u4F7F\u7528\uFF09\u3002"),
-      expectedMatches: external_exports.number().int().min(1).optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u671F\u671B\u7684\u5339\u914D\u6B21\u6570\uFF08\u9ED8\u8BA4 1\uFF0C\u5F53 replaceAll=true \u4E14\u672A\u6307\u5B9A\u65F6\u66FF\u6362\u5168\u90E8\uFF09\u3002"),
-      replaceAll: external_exports.boolean().optional().describe("\u5355\u5904\u66FF\u6362\u65F6\u662F\u5426\u66FF\u6362\u5168\u90E8\u5339\u914D\u9879\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
-      edits: external_exports.array(editItemSchema).min(1).optional().describe("\u6309\u987A\u5E8F\u6267\u884C\u7684\u6279\u91CF\u66FF\u6362\u5217\u8868\u3002"),
-      expectedMtime: external_exports.number().optional().describe("\u53EF\u9009\u4E50\u89C2\u9501\uFF1A\u8FDC\u7AEF\u6587\u4EF6\u5F53\u524D lastModified\uFF08epoch ms\uFF09\u4E0E\u8BE5\u503C\u4E0D\u7B26\u65F6\u4E2D\u6B62\u5199\u5165\u3002"),
+      path: external_exports.string().min(1),
+      oldText: external_exports.string().optional(),
+      newText: external_exports.string().optional(),
+      expectedMatches: external_exports.number().int().min(1).optional(),
+      replaceAll: external_exports.boolean().optional(),
+      edits: external_exports.array(editItemSchema).min(1).optional(),
+      expectedMtime: external_exports.number().optional().describe("\u4E50\u89C2\u9501 epoch ms"),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -41753,59 +41894,16 @@ var KAGGLE_MCP_TOOL_SPECS = [
     }
   },
   {
-    name: "kaggle_mkdir",
-    description: "\u5728 Kaggle \u4E91\u7AEF\u9012\u5F52\u521B\u5EFA\u76EE\u5F55\uFF08\u5DF2\u5B58\u5728\u65F6\u5E42\u7B49\u6210\u529F\uFF09\u3002",
+    name: "kaggle_fs_op",
+    description: "\u8FDC\u7AEF\u6587\u4EF6\u7CFB\u7EDF\u7BA1\u7406\uFF1Amkdir\uFF08\u9700 path\uFF09\u3001move/copy\uFF08\u9700 from/to\uFF0C\u8986\u76D6\u9700 full\uFF09\u3001delete\uFF08\u9700 path \u4E14\u9700 full\uFF0C\u5220\u975E\u7A7A\u76EE\u5F55\u9700 recursive=true\uFF09\u3002",
     inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8981\u521B\u5EFA\u7684\u8FDC\u7AEF\u76EE\u5F55\u8DEF\u5F84\u3002"),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true
-    }
-  },
-  {
-    name: "kaggle_move",
-    description: "\u79FB\u52A8\u6216\u91CD\u547D\u540D Kaggle \u4E91\u7AEF\u6587\u4EF6/\u76EE\u5F55\u3002\u9ED8\u8BA4\u7981\u6B62\u8986\u76D6\u5DF2\u6709\u76EE\u6807\u3002",
-    inputSchema: external_exports.strictObject({
-      from: external_exports.string().min(1).describe("\u6E90\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      to: external_exports.string().min(1).describe("\u76EE\u6807\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      overwrite: external_exports.boolean().optional().describe("\u76EE\u6807\u8DEF\u5F84\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u5148\u5220\u9664\u76EE\u6807\u518D\u79FB\u52A8\uFF08\u9ED8\u8BA4 false\uFF1B\u8986\u76D6\u5220\u9664\u9700\u8981 full \u6743\u9650\uFF09\u3002"),
-      createParents: external_exports.boolean().optional().describe("\u76EE\u6807\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u65F6\u662F\u5426\u81EA\u52A8\u521B\u5EFA\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true
-    }
-  },
-  {
-    name: "kaggle_copy",
-    description: "\u590D\u5236 Kaggle \u4E91\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u5230\u65B0\u8DEF\u5F84\u3002\u53D7\u5355\u6B21\u6700\u5927\u6587\u4EF6\u6570\uFF08\u9ED8\u8BA4 100\uFF09\u548C\u603B\u5927\u5C0F\uFF08\u9ED8\u8BA4 100 MB\uFF09\u4FDD\u62A4\u4EE5\u9632\u957F\u8017\u65F6\u963B\u585E\u3002",
-    inputSchema: external_exports.strictObject({
-      from: external_exports.string().min(1).describe("\u6E90\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      to: external_exports.string().min(1).describe("\u76EE\u6807\u8FDC\u7AEF\u8DEF\u5F84\u3002"),
-      overwrite: external_exports.boolean().optional().describe("\u76EE\u6807\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u8986\u76D6\uFF08\u9ED8\u8BA4 false\uFF1B\u8986\u76D6\u5DF2\u6709\u76EE\u6807\u9700\u8981 full \u6743\u9650\uFF09\u3002"),
-      createParents: external_exports.boolean().optional().describe("\u76EE\u6807\u7236\u76EE\u5F55\u4E0D\u5B58\u5728\u65F6\u662F\u5426\u81EA\u52A8\u521B\u5EFA\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
-      pathRoot: pathRootSchema
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true
-    }
-  },
-  {
-    name: "kaggle_delete",
-    description: "\u5220\u9664 Kaggle \u4E91\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\uFF08\u4E0D\u53EF\u6062\u590D\uFF09\u3002\u4EC5\u5728\u63D2\u4EF6\u6743\u9650\u6A21\u5F0F\u4E3A full \u65F6\u53EF\u7528\uFF1B\u7981\u6B62\u5220\u9664 Jupyter \u6839\u76EE\u5F55\u4E0E REMOTE_DIR \u6839\u76EE\u5F55\uFF1B\u5220\u9664\u975E\u7A7A\u76EE\u5F55\u5FC5\u987B\u663E\u5F0F\u8BBE\u7F6E recursive=true\u3002",
-    inputSchema: external_exports.strictObject({
-      path: external_exports.string().min(1).describe("\u8981\u5220\u9664\u7684\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84\u3002"),
-      recursive: external_exports.boolean().optional().describe("\u5220\u9664\u76EE\u5F55\u65F6\u662F\u5426\u9012\u5F52\u5220\u9664\u5176\u5185\u5BB9\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
+      action: external_exports.enum(["mkdir", "move", "copy", "delete"]),
+      path: external_exports.string().min(1).optional().describe("mkdir/delete \u76EE\u6807\u8DEF\u5F84"),
+      from: external_exports.string().min(1).optional().describe("move/copy \u6E90\u8DEF\u5F84"),
+      to: external_exports.string().min(1).optional().describe("move/copy \u76EE\u6807\u8DEF\u5F84"),
+      overwrite: external_exports.boolean().optional(),
+      createParents: external_exports.boolean().optional(),
+      recursive: external_exports.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -41816,14 +41914,55 @@ var KAGGLE_MCP_TOOL_SPECS = [
     }
   },
   {
-    name: "kaggle_upload",
-    description: "\u5C06\u672C\u5730 VS Code \u5DE5\u4F5C\u533A\u5185\u7684\u6587\u4EF6\u6216\u6587\u4EF6\u5939\u589E\u91CF\u4E0A\u4F20\u5230 Kaggle \u4E91\u7AEF\u3002\u81EA\u52A8\u5E94\u7528\u63D2\u4EF6\u6392\u9664\u89C4\u5219\u3001\u8DF3\u8FC7\u7B26\u53F7\u94FE\u63A5\u4E0E\u5927\u5C0F\u4E0A\u9650\uFF0C\u652F\u6301\u589E\u91CF\u8DF3\u8FC7\u672A\u4FEE\u6539\u6587\u4EF6\u4E0E\u51B2\u7A81\u7B56\u7565\u3002",
+    name: "kaggle_search_files",
+    description: "\u5728\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u5185\u6309\u6587\u4EF6\u540D glob\uFF08namePattern\uFF09\u6216\u5185\u5BB9\u5B57\u9762/\u6B63\u5219\uFF08query\uFF09\u641C\u7D22\u6587\u4EF6\u3002",
     inputSchema: external_exports.strictObject({
-      localPaths: external_exports.array(external_exports.string().min(1)).min(1).describe("\u8981\u4E0A\u4F20\u7684\u672C\u5730\u6587\u4EF6\u6216\u6587\u4EF6\u5939\u8DEF\u5F84\u5217\u8868\uFF08\u76F8\u5BF9\u5F53\u524D\u5DE5\u4F5C\u533A\u6839\u6216\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u5FC5\u987B\u4F4D\u4E8E\u5F53\u524D\u6253\u5F00\u7684 VS Code \u5DE5\u4F5C\u533A\u5185\uFF09\u3002"),
-      remoteTargetDir: external_exports.string().optional().describe("\u53EF\u9009\u8FDC\u7AEF\u76EE\u6807\u76EE\u5F55\uFF08\u9ED8\u8BA4\u4F7F\u7528\u5F53\u524D REMOTE_DIR\uFF09\u3002"),
-      pathMode: external_exports.enum(["workspaceRelative", "basename"]).optional().describe("\u8FDC\u7AEF\u8DEF\u5F84\u8BA1\u7B97\u65B9\u5F0F\uFF08\u9ED8\u8BA4\u9075\u5FAA\u63D2\u4EF6\u8BBE\u7F6E kaggleConnector.pathMode\uFF09\u3002"),
-      skipUnchanged: external_exports.boolean().optional().describe("\u662F\u5426\u8DF3\u8FC7\u8FDC\u7AEF\u672A\u4FEE\u6539\u6587\u4EF6\uFF08\u9ED8\u8BA4\u9075\u5FAA\u63D2\u4EF6\u8BBE\u7F6E\uFF09\u3002"),
-      conflictPolicy: external_exports.enum(["skipNewer", "overwrite", "fail"]).optional().describe("\u8FDC\u7AEF\u6587\u4EF6\u6BD4\u672C\u5730\u65B0\u65F6\u7684\u5904\u7406\u7B56\u7565\uFF08\u9ED8\u8BA4 skipNewer\uFF1B\u4E0D\u4F1A\u5F39\u963B\u585E\u5F39\u7A97\uFF09\u3002"),
+      path: external_exports.string().optional(),
+      namePattern: external_exports.string().optional(),
+      query: external_exports.string().optional(),
+      isRegex: external_exports.boolean().optional(),
+      caseSensitive: external_exports.boolean().optional(),
+      includeGlobs: external_exports.array(external_exports.string().min(1)).max(20).optional(),
+      excludeGlobs: external_exports.array(external_exports.string().min(1)).max(20).optional(),
+      maxResults: external_exports.number().int().min(1).max(200).optional(),
+      contextLines: external_exports.number().int().min(0).max(3).optional(),
+      pathRoot: pathRootSchema
+    }),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_inspect_data",
+    description: '\u53EA\u8BFB\u9884\u89C8\u6570\u636E\u6587\u4EF6\u6216\u76EE\u5F55\uFF08CSV/TSV/Parquet/Feather/JSON/JSONL/NPY/NPZ/\u56FE\u7247/\u76EE\u5F55\u7EDF\u8BA1\uFF09\uFF0C\u9ED8\u8BA4 root="kaggleInput"\uFF1B\u56FE\u7247\u53EF\u8BBE returnImage=true \u770B\u7F29\u7565\u56FE\u3002',
+    inputSchema: external_exports.strictObject({
+      path: external_exports.string().min(1),
+      root: external_exports.enum(["kaggleInput", "remoteDir", "jupyterRoot"]).optional(),
+      sampleRows: external_exports.number().int().min(1).max(20).optional(),
+      delimiter: external_exports.string().max(4).optional(),
+      returnImage: external_exports.boolean().optional()
+    }),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_upload",
+    description: "\u589E\u91CF\u4E0A\u4F20\u672C\u5730\u5DE5\u4F5C\u533A\u6587\u4EF6/\u76EE\u5F55\u5230 Kaggle\uFF1B\u8BBE dryRun=true \u4EC5\u6267\u884C\u53EA\u8BFB\u5DEE\u5F02\u9884\u89C8\uFF08\u8FD4\u56DE\u65B0\u589E/\u4FEE\u6539/\u672A\u53D8/\u51B2\u7A81\u53CA\u53EF\u9009 remoteOnly\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      localPaths: external_exports.array(external_exports.string().min(1)).min(1).describe("\u672C\u5730\u5DE5\u4F5C\u533A\u5185\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84"),
+      remoteTargetDir: external_exports.string().optional(),
+      pathMode: external_exports.enum(["workspaceRelative", "basename"]).optional(),
+      skipUnchanged: external_exports.boolean().optional(),
+      conflictPolicy: external_exports.enum(["skipNewer", "overwrite", "fail"]).optional(),
+      dryRun: external_exports.boolean().optional().describe("\u4E3A true \u65F6\u4EC5\u9884\u89C8\u5DEE\u5F02\u4E0D\u5199\u5165"),
+      includeRemoteOnly: external_exports.boolean().optional().describe("dryRun \u65F6\u5217\u51FA\u8FDC\u7AEF\u72EC\u6709\u6587\u4EF6"),
       pathRoot: pathRootSchema
     }),
     annotations: {
@@ -41835,18 +41974,123 @@ var KAGGLE_MCP_TOOL_SPECS = [
   },
   {
     name: "kaggle_download",
-    description: "\u5C06 Kaggle \u4E91\u7AEF\u7684\u6587\u4EF6\u6216\u76EE\u5F55\u4E0B\u8F7D\u5230\u672C\u5730 VS Code \u5DE5\u4F5C\u533A\u6307\u5B9A\u76EE\u5F55\uFF08\u81EA\u52A8\u542F\u7528\u5927\u6587\u4EF6 /files \u539F\u59CB\u6D41\u4F18\u5316\u4E0E\u5E76\u53D1\u91CD\u8BD5\uFF09\u3002\u672C\u5730\u76EE\u6807\u5FC5\u987B\u4F4D\u4E8E\u5F53\u524D\u5DE5\u4F5C\u533A\u5185\u3002",
+    description: "\u5C06\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u4E0B\u8F7D\u5230\u672C\u5730 VS Code \u5DE5\u4F5C\u533A\u8DEF\u5F84\u3002",
     inputSchema: external_exports.strictObject({
-      remotePath: external_exports.string().min(1).describe("\u8981\u4E0B\u8F7D\u7684\u8FDC\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84\u3002"),
-      localPath: external_exports.string().min(1).describe(
-        "\u672C\u5730\u4FDD\u5B58\u8DEF\u5F84\uFF08\u76F8\u5BF9\u5F53\u524D\u5DE5\u4F5C\u533A\u6839\u6216\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u5FC5\u987B\u4F4D\u4E8E\u5F53\u524D\u6253\u5F00\u7684 VS Code \u5DE5\u4F5C\u533A\u5185\uFF09\u3002\u4E0B\u8F7D\u5355\u4E2A\u6587\u4EF6\u65F6\u53EF\u4F20\u76EE\u6807\u6587\u4EF6\u8DEF\u5F84\u6216\u5DF2\u6709\u76EE\u5F55\u8DEF\u5F84\uFF1B\u4E0B\u8F7D\u76EE\u5F55\u65F6\u4E3A\u672C\u5730\u76EE\u6807\u76EE\u5F55\u3002"
-      ),
-      overwrite: external_exports.boolean().optional().describe("\u672C\u5730\u76EE\u6807\u5DF2\u5B58\u5728\u65F6\u662F\u5426\u5141\u8BB8\u8986\u76D6\uFF08\u9ED8\u8BA4 false\uFF09\u3002"),
+      remotePath: external_exports.string().min(1),
+      localPath: external_exports.string().min(1),
+      overwrite: external_exports.boolean().optional(),
       pathRoot: pathRootSchema
     }),
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_notebook",
+    description: "\u7ED3\u6784\u5316\u64CD\u4F5C .ipynb\uFF1Aget\uFF08\u8BFB Cell \u4E0E\u5DF2\u6709\u56FE\u7247\uFF09\u3001edit\uFF08\u4F20 operations \u589E\u5220\u6539\u79FB/\u6E05\u8F93\u51FA\uFF09\u3001run\uFF08\u6267\u884C Cell\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF0C\u9ED8\u8BA4\u5199\u56DE\u8F93\u51FA\u5E76\u8FD4\u56DE\u56FE\u8868\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      action: external_exports.enum(["get", "edit", "run"]),
+      path: external_exports.string().min(1),
+      startIndex: external_exports.number().int().min(0).optional(),
+      endIndex: external_exports.number().int().min(0).optional(),
+      cellTypes: external_exports.array(notebookCellTypeSchema).min(1).optional(),
+      includeOutputs: external_exports.boolean().optional(),
+      includeImages: external_exports.boolean().optional().describe("get \u65F6\u63D0\u53D6\u5DF2\u6709\u56FE\u7247"),
+      operations: external_exports.array(notebookCellOpSchema).min(1).optional().describe("edit \u64CD\u4F5C\u5217\u8868"),
+      expectedMtime: external_exports.number().optional(),
+      cellIndex: external_exports.number().int().min(0).optional().describe("run \u5355\u4E2A\u7D22\u5F15"),
+      cellIndices: external_exports.array(external_exports.number().int().min(0)).min(1).max(20).optional().describe("run \u591A\u4E2A\u7D22\u5F15"),
+      cellId: external_exports.string().min(1).optional().describe("run \u6307\u5B9A Cell ID"),
+      target: kernelTargetSchema,
+      kernelId: external_exports.string().min(1).optional(),
+      timeoutSeconds: external_exports.number().int().min(1).max(150).optional(),
+      saveOutputs: external_exports.boolean().optional().describe("run \u662F\u5426\u5199\u56DE .ipynb\uFF08\u9ED8\u8BA4 true\uFF09"),
+      returnImages: external_exports.boolean().optional().describe("run \u662F\u5426\u8FD4\u56DE\u56FE\u7247\u5757\uFF08\u9ED8\u8BA4 true\uFF09"),
+      maxImages: external_exports.number().int().min(1).max(5).optional(),
+      stopOnError: external_exports.boolean().optional(),
+      pathRoot: pathRootSchema
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_run_code",
+    description: "\u5728\u8FDC\u7AEF Python \u5185\u6838\u6267\u884C\u4EE3\u7801\u5E76\u8FD4\u56DE stdout/stderr/result/traceback \u53CA\u56FE\u8868\uFF08\u9ED8\u8BA4\u6301\u4E45 AI \u5185\u6838\u3001\u8D85\u65F6\u4E0A\u9650 150s\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      code: external_exports.string().min(1),
+      target: kernelTargetSchema,
+      kernelId: external_exports.string().min(1).optional(),
+      timeoutSeconds: external_exports.number().int().min(1).max(150).optional(),
+      returnImages: external_exports.boolean().optional(),
+      maxImages: external_exports.number().int().min(1).max(5).optional(),
+      maxOutputChars: external_exports.number().int().min(1e3).max(2e5).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_run_shell",
+    description: "\u5728\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u6267\u884C\u77ED\u8017\u65F6 bash \u547D\u4EE4\u5E76\u8FD4\u56DE exitCode/stdout/stderr\uFF08\u4E0A\u9650 150s\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF1B\u957F\u4EFB\u52A1\u7528 kaggle_job\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      command: external_exports.string().min(1),
+      cwd: external_exports.string().optional(),
+      pathRoot: pathRootSchema,
+      timeoutSeconds: external_exports.number().int().min(1).max(150).optional(),
+      maxOutputChars: external_exports.number().int().min(1e3).max(2e5).optional(),
+      env: external_exports.record(external_exports.string(), external_exports.string()).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_job",
+    description: "\u540E\u53F0\u957F\u4EFB\u52A1\u7BA1\u7406\uFF1Astart\uFF08\u542F\u52A8\u72EC\u7ACB\u8FDB\u7A0B\u7EC4\uFF0C\u9700\u6267\u884C\u5F00\u5173\uFF09\u3001list\uFF08\u5217\u5168\u90E8\u4EFB\u52A1\uFF09\u3001logs\uFF08\u8BFB\u6307\u5B9A jobId \u72B6\u6001\u4E0E\u5C3E\u65E5\u5FD7\uFF09\u3001stop\uFF08\u7EC8\u6B62\u8FDB\u7A0B\u7EC4\uFF0C\u9700\u6267\u884C\u5F00\u5173\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      action: external_exports.enum(["start", "list", "logs", "stop"]),
+      jobId: external_exports.string().min(1).optional(),
+      command: external_exports.string().min(1).optional().describe("start \u547D\u4EE4"),
+      name: external_exports.string().max(120).optional(),
+      cwd: external_exports.string().optional(),
+      pathRoot: pathRootSchema,
+      logPath: external_exports.string().optional(),
+      env: external_exports.record(external_exports.string(), external_exports.string()).optional(),
+      tailLines: external_exports.number().int().min(1).max(500).optional(),
+      maxBytes: external_exports.number().int().min(1024).optional(),
+      force: external_exports.boolean().optional().describe("stop \u76F4\u63A5 SIGKILL")
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "kaggle_kernel",
+    description: "Jupyter \u5185\u6838\u7BA1\u7406\uFF1Alist\uFF08\u5217\u6D3B\u8DC3\u5185\u6838\u4E0E\u89D2\u8272\uFF09\u3001interrupt/restart/shutdown\uFF08\u63A7\u5236\u5185\u6838\u751F\u547D\u5468\u671F\uFF0C\u9700\u5F00\u542F\u6267\u884C\u5F00\u5173\uFF1B\u5173\u4E3B\u5185\u6838\u9700\u663E\u5F0F\u4F20 kernelId\uFF09\u3002",
+    inputSchema: external_exports.strictObject({
+      action: external_exports.enum(["list", "interrupt", "restart", "shutdown"]),
+      target: kernelTargetSchema,
+      kernelId: external_exports.string().min(1).optional()
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: true
     }
@@ -41907,6 +42151,13 @@ function classifyAiToolError(error62) {
         hint: error62.hint ? redactSensitiveUrls(error62.hint) : void 0
       };
     }
+    if (error62.kind === "timeout") {
+      return {
+        code: "TIMEOUT",
+        message: redactSensitiveUrls(error62.message),
+        hint: error62.hint ? redactSensitiveUrls(error62.hint) : void 0
+      };
+    }
     if (isConnectionError(error62)) {
       return {
         code: "NETWORK_ERROR",
@@ -41926,7 +42177,39 @@ function classifyAiToolError(error62) {
     message: redactSensitiveUrls(message || "\u672A\u77E5\u9519\u8BEF")
   };
 }
+function createRichToolResult(data, images) {
+  return {
+    __kcRichResult: true,
+    data,
+    images: images && images.length > 0 ? [...images] : void 0
+  };
+}
+function isRichToolResult(value) {
+  return Boolean(value) && typeof value === "object" && value.__kcRichResult === true && typeof value.data === "object" && value.data !== null;
+}
 function formatToolSuccessResult(data) {
+  if (isRichToolResult(data)) {
+    const content = [
+      {
+        type: "text",
+        text: JSON.stringify(data.data, null, 2)
+      }
+    ];
+    if (data.images && data.images.length > 0) {
+      for (const image of data.images) {
+        content.push({
+          type: "image",
+          data: image.data,
+          mimeType: image.mimeType
+        });
+      }
+    }
+    return {
+      content,
+      structuredContent: data.data,
+      isError: false
+    };
+  }
   const structuredContent = data && typeof data === "object" && !Array.isArray(data) ? data : { result: data };
   return {
     content: [
@@ -42221,9 +42504,2391 @@ function sendJson(res, status, payload, extraHeaders = {}) {
 }
 
 // src/aiRemoteOps.ts
-var import_node_crypto4 = require("node:crypto");
+var import_node_crypto6 = require("node:crypto");
 var fs2 = __toESM(require("node:fs/promises"));
 var path5 = __toESM(require("node:path"));
+
+// src/aiKernelOps.ts
+var import_node_crypto5 = require("node:crypto");
+
+// src/core/aiKernelScripts.ts
+var AI_KERNEL_JSON_MARKER = "__KC_AI_JSON__:";
+function encodePythonJsonPayload(payload) {
+  const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+  return `json.loads(base64.b64decode("${b64}").decode("utf-8"))`;
+}
+function parseMarkedJsonOutput(stdout, marker = AI_KERNEL_JSON_MARKER) {
+  const lines = (stdout ?? "").split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    const idx = line.indexOf(marker);
+    if (idx >= 0) {
+      const rawJson = line.slice(idx + marker.length).trim();
+      try {
+        return JSON.parse(rawJson);
+      } catch (error62) {
+        throw new AiToolError("INTERNAL_ERROR", "\u89E3\u6790\u8FDC\u7AEF\u5185\u6838\u8FD4\u56DE\u7684 JSON \u7ED3\u679C\u5931\u8D25\u3002", {
+          cause: error62
+        });
+      }
+    }
+  }
+  throw new AiToolError("INTERNAL_ERROR", "\u8FDC\u7AEF\u5185\u6838\u811A\u672C\u672A\u8FD4\u56DE\u9884\u671F\u7684\u7ED3\u6784\u5316\u7ED3\u679C\u3002", {
+    details: { stdoutTail: (stdout ?? "").slice(-400) }
+  });
+}
+function buildListInputScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, json, os",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_run(p):",
+    '    root = os.path.realpath("/kaggle/input")',
+    "    if not os.path.exists(root):",
+    '        return {"ok": True, "root": "/kaggle/input", "path": "", "exists": False, "entries": [], "truncated": False}',
+    '    target = os.path.realpath(p["targetAbsPath"])',
+    "    if target != root and not target.startswith(root + os.sep):",
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "\u8DEF\u5F84\u8D85\u51FA /kaggle/input \u53EA\u8BFB\u8303\u56F4"}',
+    "    if not os.path.exists(target):",
+    `        return {"ok": False, "code": "NOT_FOUND", "message": f"\u6570\u636E\u96C6\u8DEF\u5F84\u4E0D\u5B58\u5728: {p['targetAbsPath']}"}`,
+    "    if not os.path.isdir(target):",
+    "        st = os.stat(target)",
+    '        rel = os.path.relpath(target, root).replace(os.sep, "/")',
+    '        return {"ok": True, "root": "/kaggle/input", "path": rel, "exists": True, "isFile": True, "entries": [{"name": os.path.basename(target), "path": rel, "absolutePath": "/kaggle/input/" + rel, "type": "file", "size": st.st_size, "lastModified": int(st.st_mtime * 1000)}], "truncated": False}',
+    "    entries = []",
+    "    truncated = False",
+    '    max_entries = int(p["maxEntries"])',
+    '    max_depth = int(p["maxDepth"])',
+    '    recursive = bool(p["recursive"])',
+    "    def walk_dir(cur, depth):",
+    "        nonlocal truncated",
+    "        try:",
+    "            names = sorted(os.listdir(cur))",
+    "        except OSError:",
+    "            return",
+    "        for name in names:",
+    "            if len(entries) >= max_entries:",
+    "                truncated = True",
+    "                return",
+    "            full = os.path.join(cur, name)",
+    "            real_full = os.path.realpath(full)",
+    "            if real_full != root and not real_full.startswith(root + os.sep):",
+    "                continue",
+    "            try:",
+    "                st = os.stat(full)",
+    "            except OSError:",
+    "                continue",
+    "            is_dir = os.path.isdir(full)",
+    '            rel = os.path.relpath(full, root).replace(os.sep, "/")',
+    "            entries.append({",
+    '                "name": name,',
+    '                "path": rel,',
+    '                "absolutePath": "/kaggle/input/" + rel,',
+    '                "type": "directory" if is_dir else "file",',
+    '                "size": None if is_dir else st.st_size,',
+    '                "lastModified": int(st.st_mtime * 1000),',
+    "            })",
+    "            if is_dir and recursive and depth < max_depth:",
+    "                walk_dir(full, depth + 1)",
+    "                if truncated:",
+    "                    return",
+    "    walk_dir(target, 1)",
+    '    rel_target = "" if target == root else os.path.relpath(target, root).replace(os.sep, "/")',
+    '    return {"ok": True, "root": "/kaggle/input", "path": rel_target, "exists": True, "entries": entries, "truncated": truncated}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+function buildInspectDataScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, csv, io, json, os",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_safe_val(v):",
+    "    if v is None or isinstance(v, (bool, int, float, str)):",
+    "        if isinstance(v, float) and (v != v):",
+    "            return None",
+    "        if isinstance(v, str) and len(v) > 300:",
+    '            return v[:300] + "...[truncated]"',
+    "        return v",
+    "    s = str(v)",
+    '    return s[:300] + "...[truncated]" if len(s) > 300 else s',
+    "def __kc_run(p):",
+    '    root = os.path.realpath(p["allowedRootAbsPath"])',
+    '    target = os.path.realpath(p["targetAbsPath"])',
+    "    if target != root and not target.startswith(root + os.sep):",
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "\u76EE\u6807\u8DEF\u5F84\u8D85\u51FA\u5141\u8BB8\u8303\u56F4"}',
+    "    if not os.path.exists(target):",
+    `        return {"ok": False, "code": "NOT_FOUND", "message": f"\u8DEF\u5F84\u4E0D\u5B58\u5728: {p['targetAbsPath']}"}`,
+    '    sample_rows = max(1, min(20, int(p.get("sampleRows", 5))))',
+    "    if os.path.isdir(target):",
+    "        ext_counts = {}",
+    "        total_files = 0",
+    "        total_dirs = 0",
+    "        total_bytes = 0",
+    "        samples = []",
+    "        truncated = False",
+    "        for dp, dns, fns in os.walk(target):",
+    "            total_dirs += len(dns)",
+    "            for fn in fns:",
+    "                total_files += 1",
+    "                fp = os.path.join(dp, fn)",
+    "                try:",
+    "                    sz = os.path.getsize(fp)",
+    "                except OSError:",
+    "                    sz = 0",
+    "                total_bytes += sz",
+    '                ext = os.path.splitext(fn)[1].lower() or "<no-ext>"',
+    "                ext_counts[ext] = ext_counts.get(ext, 0) + 1",
+    "                if len(samples) < 25:",
+    '                    samples.append({"path": os.path.relpath(fp, target).replace(os.sep, "/"), "size": sz})',
+    "                if total_files >= 50000:",
+    "                    truncated = True",
+    "                    break",
+    "            if truncated:",
+    "                break",
+    '        return {"ok": True, "kind": "directory", "absolutePath": target, "totalFiles": total_files, "totalDirs": total_dirs, "totalBytes": total_bytes, "extensionCounts": ext_counts, "sampleFiles": samples, "truncated": truncated}',
+    "    size = os.path.getsize(target)",
+    "    ext = os.path.splitext(target)[1].lower()",
+    '    if ext in (".csv", ".tsv"):',
+    '        delim = p.get("delimiter") or ("\\t" if ext == ".tsv" else ",")',
+    "        rows = []",
+    "        headers = []",
+    "        row_count = 0",
+    "        row_count_estimated = False",
+    "        null_counts = {}",
+    '        with open(target, "r", encoding="utf-8", errors="replace", newline="") as fh:',
+    "            reader = csv.reader(fh, delimiter=delim)",
+    "            headers = next(reader, [])",
+    "            for h in headers:",
+    "                null_counts[h] = 0",
+    "            for row in reader:",
+    "                row_count += 1",
+    "                if len(rows) < sample_rows:",
+    "                    obj = {}",
+    "                    for idx, h in enumerate(headers):",
+    '                        val = row[idx] if idx < len(row) else ""',
+    "                        obj[h] = __kc_safe_val(val)",
+    "                    rows.append(obj)",
+    "                if row_count <= 20000:",
+    "                    for idx, h in enumerate(headers):",
+    '                        val = row[idx] if idx < len(row) else ""',
+    '                        if val == "" or val.lower() in ("nan", "null", "none", "na"):',
+    "                            null_counts[h] = null_counts.get(h, 0) + 1",
+    "                elif size > 50 * 1024 * 1024 and row_count == 20001:",
+    "                    pos = fh.tell()",
+    "                    if pos > 0:",
+    "                        row_count = int(round((size / pos) * 20000))",
+    "                        row_count_estimated = True",
+    "                    break",
+    '        return {"ok": True, "kind": "tabular", "format": ext.lstrip("."), "absolutePath": target, "sizeBytes": size, "columnCount": len(headers), "columns": headers, "rowCount": row_count, "rowCountEstimated": row_count_estimated, "nullCountsSampled": null_counts, "sampleRows": rows}',
+    '    if ext in (".parquet", ".pq", ".feather"):',
+    "        try:",
+    '            if ext == ".feather":',
+    "                import pyarrow.feather as pf",
+    "                tbl = pf.read_table(target)",
+    '                cols = [{"name": f.name, "dtype": str(f.type)} for f in tbl.schema]',
+    "                head = tbl.slice(0, sample_rows).to_pylist()",
+    '                return {"ok": True, "kind": "tabular", "format": "feather", "absolutePath": target, "sizeBytes": size, "columnCount": len(cols), "columns": cols, "rowCount": tbl.num_rows, "sampleRows": [{k: __kc_safe_val(v) for k, v in r.items()} for r in head]}',
+    "            import pyarrow.parquet as pq",
+    "            pf_obj = pq.ParquetFile(target)",
+    "            schema = pf_obj.schema_arrow",
+    '            cols = [{"name": f.name, "dtype": str(f.type)} for f in schema]',
+    "            num_rows = pf_obj.metadata.num_rows if pf_obj.metadata else None",
+    "            num_rg = pf_obj.num_row_groups",
+    "            head_rows = []",
+    "            if num_rg > 0:",
+    "                rg = pf_obj.read_row_group(0)",
+    "                head_rows = [{k: __kc_safe_val(v) for k, v in r.items()} for r in rg.slice(0, sample_rows).to_pylist()]",
+    '            return {"ok": True, "kind": "tabular", "format": "parquet", "absolutePath": target, "sizeBytes": size, "columnCount": len(cols), "columns": cols, "rowCount": num_rows, "rowGroups": num_rg, "sampleRows": head_rows}',
+    "        except Exception as e:",
+    "            try:",
+    "                import pandas as pd",
+    '                df = pd.read_feather(target) if ext == ".feather" else pd.read_parquet(target)',
+    '                cols = [{"name": str(c), "dtype": str(dt)} for c, dt in df.dtypes.items()]',
+    '                head = [{str(k): __kc_safe_val(v) for k, v in r.items()} for r in df.head(sample_rows).to_dict(orient="records")]',
+    '                return {"ok": True, "kind": "tabular", "format": ext.lstrip("."), "absolutePath": target, "sizeBytes": size, "columnCount": len(cols), "columns": cols, "rowCount": int(len(df)), "sampleRows": head}',
+    "            except Exception as e2:",
+    '                return {"ok": False, "code": "INTERNAL_ERROR", "message": f"\u65E0\u6CD5\u89E3\u6790 {ext} \u6587\u4EF6: {e2 or e}"}',
+    '    if ext in (".json", ".jsonl", ".ndjson"):',
+    '        if ext in (".jsonl", ".ndjson"):',
+    "            samples = []",
+    "            line_count = 0",
+    '            with open(target, "r", encoding="utf-8", errors="replace") as fh:',
+    "                for line in fh:",
+    "                    if not line.strip():",
+    "                        continue",
+    "                    line_count += 1",
+    "                    if len(samples) < sample_rows:",
+    "                        try:",
+    "                            samples.append(json.loads(line))",
+    "                        except Exception:",
+    "                            samples.append(line[:300])",
+    '            return {"ok": True, "kind": "jsonl", "absolutePath": target, "sizeBytes": size, "rowCount": line_count, "sampleRows": samples}',
+    "        if size > 20 * 1024 * 1024:",
+    '            with open(target, "r", encoding="utf-8", errors="replace") as fh:',
+    "                preview = fh.read(4096)",
+    '            return {"ok": True, "kind": "json", "absolutePath": target, "sizeBytes": size, "tooLargeForFullParse": True, "preview": preview}',
+    '        with open(target, "r", encoding="utf-8", errors="replace") as fh:',
+    "            obj = json.load(fh)",
+    "        if isinstance(obj, dict):",
+    "            keys = list(obj.keys())",
+    "            preview = {k: __kc_safe_val(obj[k]) for k in keys[:20]}",
+    '            return {"ok": True, "kind": "json", "rootType": "object", "absolutePath": target, "sizeBytes": size, "keyCount": len(keys), "keys": keys[:100], "preview": preview}',
+    "        if isinstance(obj, list):",
+    '            return {"ok": True, "kind": "json", "rootType": "array", "absolutePath": target, "sizeBytes": size, "length": len(obj), "sampleItems": [__kc_safe_val(x) for x in obj[:sample_rows]]}',
+    '        return {"ok": True, "kind": "json", "rootType": type(obj).__name__, "absolutePath": target, "sizeBytes": size, "value": __kc_safe_val(obj)}',
+    '    if ext in (".npy", ".npz"):',
+    "        import numpy as np",
+    '        if ext == ".npy":',
+    '            arr = np.load(target, mmap_mode="r", allow_pickle=False)',
+    '            return {"ok": True, "kind": "numpy", "format": "npy", "absolutePath": target, "sizeBytes": size, "shape": list(arr.shape), "dtype": str(arr.dtype)}',
+    "        with np.load(target, allow_pickle=False) as z:",
+    '            arrays = {k: {"shape": list(z[k].shape), "dtype": str(z[k].dtype)} for k in list(z.files)[:50]}',
+    '            return {"ok": True, "kind": "numpy", "format": "npz", "absolutePath": target, "sizeBytes": size, "keyCount": len(z.files), "arrays": arrays}',
+    '    if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"):',
+    "        try:",
+    "            from PIL import Image",
+    "            with Image.open(target) as img:",
+    '                info = {"ok": True, "kind": "image", "absolutePath": target, "sizeBytes": size, "format": img.format, "mode": img.mode, "width": img.width, "height": img.height}',
+    '                if p.get("returnImage"):',
+    "                    copy_img = img.copy()",
+    "                    copy_img.thumbnail((1024, 1024))",
+    "                    buf = io.BytesIO()",
+    '                    if copy_img.mode not in ("RGB", "RGBA"):',
+    '                        copy_img = copy_img.convert("RGB")',
+    '                    out_fmt = "PNG" if copy_img.mode == "RGBA" else "JPEG"',
+    "                    copy_img.save(buf, format=out_fmt, quality=85)",
+    '                    info["previewImage"] = {"mimeType": "image/png" if out_fmt == "PNG" else "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode("ascii")}',
+    "                return info",
+    "        except Exception as e:",
+    '            return {"ok": True, "kind": "image", "absolutePath": target, "sizeBytes": size, "error": str(e)}',
+    '    with open(target, "rb") as fh:',
+    "        head = fh.read(4096)",
+    '    is_bin = b"\\x00" in head',
+    "    if is_bin:",
+    '        return {"ok": True, "kind": "binary", "absolutePath": target, "sizeBytes": size, "extension": ext}',
+    '    text_lines = head.decode("utf-8", errors="replace").splitlines()',
+    '    return {"ok": True, "kind": "text", "absolutePath": target, "sizeBytes": size, "extension": ext, "previewLines": text_lines[:sample_rows * 4]}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+function buildSearchFilesScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, fnmatch, json, os, re",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_run(p):",
+    '    allowed_root = os.path.realpath(p["allowedRootAbsPath"])',
+    '    working_root = os.path.realpath(p["workingRootAbsPath"])',
+    '    search_root = os.path.realpath(p["searchRootAbsPath"])',
+    "    if search_root != allowed_root and not search_root.startswith(allowed_root + os.sep):",
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "\u641C\u7D22\u76EE\u5F55\u8D85\u51FA\u5141\u8BB8\u8303\u56F4"}',
+    "    if not os.path.exists(search_root):",
+    `        return {"ok": False, "code": "NOT_FOUND", "message": f"\u76EE\u5F55\u4E0D\u5B58\u5728: {p['searchRootAbsPath']}"}`,
+    '    name_pat = (p.get("namePattern") or "").strip()',
+    '    query = p.get("query")',
+    '    is_regex = bool(p.get("isRegex"))',
+    '    case_sensitive = bool(p.get("caseSensitive"))',
+    '    include_globs = p.get("includeGlobs") or []',
+    '    exclude_globs = p.get("excludeGlobs") or []',
+    '    max_results = max(1, min(200, int(p.get("maxResults", 50))))',
+    '    context_lines = max(0, min(3, int(p.get("contextLines", 0))))',
+    '    max_file_bytes = max(1024, int(p.get("maxFileBytes", 2 * 1024 * 1024)))',
+    '    skip_dirs = {".git", ".ipynb_checkpoints", ".virtual_documents", "__pycache__", "node_modules", ".venv", "venv"}',
+    "    regex = None",
+    "    if query:",
+    "        flags = 0 if case_sensitive else re.IGNORECASE",
+    "        try:",
+    "            regex = re.compile(query if is_regex else re.escape(query), flags)",
+    "        except re.error as e:",
+    '            return {"ok": False, "code": "INVALID_ARGS", "message": f"\u65E0\u6548\u7684\u6B63\u5219\u8868\u8FBE\u5F0F: {e}"}',
+    "    matches = []",
+    "    scanned_files = 0",
+    "    truncated = False",
+    "    def match_globs(rel_path, name, globs):",
+    "        for g in globs:",
+    "            if fnmatch.fnmatch(rel_path, g) or fnmatch.fnmatch(name, g):",
+    "                return True",
+    "        return False",
+    "    for dp, dns, fns in os.walk(search_root):",
+    "        dns[:] = [d for d in sorted(dns) if d not in skip_dirs]",
+    "        for fn in sorted(fns):",
+    "            if len(matches) >= max_results:",
+    "                truncated = True",
+    "                break",
+    "            full = os.path.join(dp, fn)",
+    "            real_full = os.path.realpath(full)",
+    "            if real_full != allowed_root and not real_full.startswith(allowed_root + os.sep):",
+    "                continue",
+    '            rel_search = os.path.relpath(full, search_root).replace(os.sep, "/")',
+    '            rel_working = os.path.relpath(full, working_root).replace(os.sep, "/")',
+    "            if exclude_globs and match_globs(rel_search, fn, exclude_globs):",
+    "                continue",
+    "            if include_globs and not match_globs(rel_search, fn, include_globs):",
+    "                continue",
+    "            if name_pat:",
+    "                target_n = fn if case_sensitive else fn.lower()",
+    "                pat_n = name_pat if case_sensitive else name_pat.lower()",
+    "                target_r = rel_search if case_sensitive else rel_search.lower()",
+    "                if not (fnmatch.fnmatch(target_n, pat_n) or fnmatch.fnmatch(target_r, pat_n)):",
+    "                    continue",
+    "            scanned_files += 1",
+    "            if not regex:",
+    "                try:",
+    "                    sz = os.path.getsize(full)",
+    "                except OSError:",
+    "                    sz = None",
+    '                matches.append({"path": rel_working, "name": fn, "size": sz})',
+    "                continue",
+    "            try:",
+    "                sz = os.path.getsize(full)",
+    "                if sz > max_file_bytes:",
+    "                    continue",
+    '                with open(full, "rb") as fh:',
+    "                    raw = fh.read()",
+    "            except OSError:",
+    "                continue",
+    '            if b"\\x00" in raw[:8192]:',
+    "                continue",
+    '            lines = raw.decode("utf-8", errors="replace").splitlines()',
+    "            for line_idx, line_text in enumerate(lines):",
+    "                if regex.search(line_text):",
+    '                    item = {"path": rel_working, "line": line_idx + 1, "text": line_text[:400]}',
+    "                    if context_lines > 0:",
+    "                        b_start = max(0, line_idx - context_lines)",
+    "                        a_end = min(len(lines), line_idx + context_lines + 1)",
+    '                        item["before"] = [l[:300] for l in lines[b_start:line_idx]]',
+    '                        item["after"] = [l[:300] for l in lines[line_idx + 1:a_end]]',
+    "                    matches.append(item)",
+    "                    if len(matches) >= max_results:",
+    "                        truncated = True",
+    "                        break",
+    "        if truncated:",
+    "            break",
+    '    return {"ok": True, "matches": matches, "matchCount": len(matches), "scannedFiles": scanned_files, "truncated": truncated}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+function buildTailFileScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, json, os",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_run(p):",
+    '    root = os.path.realpath(p["allowedRootAbsPath"])',
+    '    target = os.path.realpath(p["targetAbsPath"])',
+    "    if target != root and not target.startswith(root + os.sep):",
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "\u76EE\u6807\u6587\u4EF6\u8D85\u51FA\u5141\u8BB8\u8303\u56F4"}',
+    "    if not os.path.exists(target):",
+    `        return {"ok": False, "code": "NOT_FOUND", "message": f"\u6587\u4EF6\u4E0D\u5B58\u5728: {p['targetAbsPath']}"}`,
+    "    if os.path.isdir(target):",
+    '        return {"ok": False, "code": "INVALID_ARGS", "message": "\u76EE\u6807\u662F\u76EE\u5F55\u800C\u4E0D\u662F\u6587\u4EF6"}',
+    "    st = os.stat(target)",
+    "    total_bytes = st.st_size",
+    "    last_modified = int(st.st_mtime * 1000)",
+    '    want_lines = max(1, min(500, int(p.get("lines", 100))))',
+    '    max_bytes = max(1024, int(p.get("maxBytes", 256 * 1024)))',
+    "    if total_bytes == 0:",
+    '        return {"ok": True, "content": "", "returnedLines": 0, "returnedBytes": 0, "totalBytes": 0, "truncatedByBytes": False, "lastModified": last_modified}',
+    "    chunk_size = 65536",
+    "    buf = bytearray()",
+    "    pos = total_bytes",
+    "    truncated_by_bytes = False",
+    '    with open(target, "rb") as fh:',
+    "        while pos > 0:",
+    "            read_size = min(chunk_size, pos)",
+    "            pos -= read_size",
+    "            fh.seek(pos)",
+    "            chunk = fh.read(read_size)",
+    "            buf[0:0] = chunk",
+    '            if buf.count(b"\\n") > want_lines:',
+    "                break",
+    "            if len(buf) >= max_bytes:",
+    "                truncated_by_bytes = pos > 0",
+    "                break",
+    '    if b"\\x00" in buf[:8192]:',
+    '        return {"ok": False, "code": "BINARY_FILE", "message": "\u68C0\u6D4B\u5230\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF0C\u65E0\u6CD5\u6309\u6587\u672C\u5C3E\u884C\u8BFB\u53D6"}',
+    '    text = bytes(buf).decode("utf-8", errors="replace")',
+    "    all_lines = text.splitlines()",
+    "    tail_lines = all_lines[-want_lines:]",
+    '    out_text = "\\n".join(tail_lines)',
+    '    encoded = out_text.encode("utf-8")',
+    "    if len(encoded) > max_bytes:",
+    "        encoded = encoded[-max_bytes:]",
+    '        out_text = encoded.decode("utf-8", errors="ignore")',
+    "        tail_lines = out_text.splitlines()",
+    "        truncated_by_bytes = True",
+    '    return {"ok": True, "content": out_text, "returnedLines": len(tail_lines), "returnedBytes": len(out_text.encode("utf-8")), "totalBytes": total_bytes, "truncatedByBytes": truncated_by_bytes, "lastModified": last_modified}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+function buildRunShellScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, json, os, signal, subprocess, time",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_run(p):",
+    '    cwd = p["cwdAbsPath"]',
+    "    if not os.path.isdir(cwd):",
+    '        cwd = "/kaggle/working" if os.path.isdir("/kaggle/working") else os.getcwd()',
+    "    env = os.environ.copy()",
+    '    if isinstance(p.get("env"), dict):',
+    '        for k, v in p["env"].items():',
+    "            env[str(k)] = str(v)",
+    '    timeout_s = max(1, min(150, int(p.get("timeoutSeconds", 60))))',
+    '    max_chars = max(1000, min(200000, int(p.get("maxOutputChars", 32000))))',
+    "    t0 = time.monotonic()",
+    '    proc = subprocess.Popen(["bash", "-lc", p["command"]], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)',
+    "    timed_out = False",
+    "    try:",
+    "        out, err = proc.communicate(timeout=timeout_s)",
+    "    except subprocess.TimeoutExpired:",
+    "        timed_out = True",
+    "        try:",
+    "            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)",
+    "        except Exception:",
+    "            proc.kill()",
+    "        out, err = proc.communicate()",
+    "    dur_ms = int((time.monotonic() - t0) * 1000)",
+    "    trunc = False",
+    "    if len(out) > max_chars:",
+    '        out = out[:max_chars] + f"\\n...[truncated {len(out) - max_chars} chars]"',
+    "        trunc = True",
+    "    if len(err) > max_chars:",
+    '        err = err[:max_chars] + f"\\n...[truncated {len(err) - max_chars} chars]"',
+    "        trunc = True",
+    '    return {"ok": (not timed_out) and (proc.returncode == 0), "exitCode": proc.returncode, "timedOut": timed_out, "stdout": out, "stderr": err, "cwd": cwd, "durationMs": dur_ms, "truncated": trunc}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+function buildStartJobScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, json, os, subprocess, sys, time",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_run(p):",
+    '    jobs_dir = "/tmp/.kc_jobs"',
+    '    job_id = p["jobId"]',
+    "    job_dir = os.path.join(jobs_dir, job_id)",
+    "    os.makedirs(job_dir, exist_ok=True)",
+    '    cwd = p["cwdAbsPath"]',
+    "    if not os.path.isdir(cwd):",
+    "        os.makedirs(cwd, exist_ok=True)",
+    '    log_file = p.get("logFileAbsPath") or os.path.join(job_dir, "output.log")',
+    "    log_parent = os.path.dirname(log_file)",
+    "    if log_parent:",
+    "        os.makedirs(log_parent, exist_ok=True)",
+    '    meta_path = os.path.join(job_dir, "meta.json")',
+    '    runner_path = os.path.join(job_dir, "runner.py")',
+    "    started_at = int(time.time() * 1000)",
+    '    env_overrides = p.get("env") if isinstance(p.get("env"), dict) else {}',
+    '    runner_code = """import json, os, subprocess, sys, time\\n',
+    "cfg = json.loads(sys.argv[1])\\n",
+    'meta_path = cfg["metaPath"]\\n',
+    "env = os.environ.copy()\\n",
+    'for k, v in (cfg.get("env") or {}).items():\\n',
+    "    env[str(k)] = str(v)\\n",
+    "def write_meta(data):\\n",
+    '    tmp = meta_path + ".tmp"\\n',
+    '    with open(tmp, "w", encoding="utf-8") as fh:\\n',
+    "        json.dump(data, fh, ensure_ascii=False)\\n",
+    "    os.replace(tmp, meta_path)\\n",
+    'with open(cfg["logFile"], "ab", buffering=0) as log_fh:\\n',
+    '    proc = subprocess.Popen(["bash", "-lc", cfg["command"]], cwd=cfg["cwd"], env=env, stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True)\\n',
+    "    pgid = os.getpgid(proc.pid)\\n",
+    "    meta = {\\n",
+    '        "jobId": cfg["jobId"],\\n',
+    '        "name": cfg["name"],\\n',
+    '        "command": cfg["command"],\\n',
+    '        "cwd": cfg["cwd"],\\n',
+    '        "logFile": cfg["logFile"],\\n',
+    '        "pid": proc.pid,\\n',
+    '        "pgid": pgid,\\n',
+    '        "supervisorPid": os.getpid(),\\n',
+    '        "status": "running",\\n',
+    '        "startedAt": cfg["startedAt"],\\n',
+    "    }\\n",
+    "    write_meta(meta)\\n",
+    "    rc = proc.wait()\\n",
+    "    try:\\n",
+    '        with open(meta_path, "r", encoding="utf-8") as fh:\\n',
+    "            cur = json.load(fh)\\n",
+    "    except Exception:\\n",
+    "        cur = meta\\n",
+    '    if cur.get("status") != "stopped":\\n',
+    '        cur["status"] = "exited"\\n',
+    '    cur["exitCode"] = rc\\n',
+    '    cur["endedAt"] = int(time.time() * 1000)\\n',
+    "    write_meta(cur)\\n",
+    '"""',
+    '    with open(runner_path, "w", encoding="utf-8") as fh:',
+    "        fh.write(runner_code)",
+    '    cfg = {"jobId": job_id, "name": p["name"], "command": p["command"], "cwd": cwd, "logFile": log_file, "metaPath": meta_path, "startedAt": started_at, "env": env_overrides}',
+    "    subprocess.Popen([sys.executable, runner_path, json.dumps(cfg)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
+    "    deadline = time.monotonic() + 5.0",
+    "    meta = None",
+    "    while time.monotonic() < deadline:",
+    "        if os.path.exists(meta_path):",
+    "            try:",
+    '                with open(meta_path, "r", encoding="utf-8") as fh:',
+    "                    meta = json.load(fh)",
+    "                break",
+    "            except Exception:",
+    "                pass",
+    "        time.sleep(0.05)",
+    "    if not meta:",
+    '        return {"ok": False, "code": "INTERNAL_ERROR", "message": "\u540E\u53F0\u4EFB\u52A1\u542F\u52A8\u8D85\u65F6\uFF0C\u672A\u80FD\u8BFB\u53D6\u4EFB\u52A1\u5143\u6570\u636E"}',
+    '    return {"ok": True, "job": meta}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+function buildJobLogsScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, json, os, time",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_pid_alive(pid):",
+    "    if not isinstance(pid, int) or pid <= 0:",
+    "        return False",
+    "    try:",
+    "        os.kill(pid, 0)",
+    "        return True",
+    "    except OSError:",
+    "        return False",
+    "def __kc_tail(path, want_lines, max_bytes):",
+    "    if not path or not os.path.exists(path):",
+    '        return "", 0, 0, False',
+    "    total_bytes = os.path.getsize(path)",
+    "    if total_bytes == 0:",
+    '        return "", 0, 0, False',
+    "    buf = bytearray()",
+    "    pos = total_bytes",
+    "    trunc = False",
+    '    with open(path, "rb") as fh:',
+    "        while pos > 0:",
+    "            rs = min(65536, pos)",
+    "            pos -= rs",
+    "            fh.seek(pos)",
+    "            buf[0:0] = fh.read(rs)",
+    '            if buf.count(b"\\n") > want_lines:',
+    "                break",
+    "            if len(buf) >= max_bytes:",
+    "                trunc = pos > 0",
+    "                break",
+    '    lines = bytes(buf).decode("utf-8", errors="replace").splitlines()[-want_lines:]',
+    '    out = "\\n".join(lines)',
+    '    enc = out.encode("utf-8")',
+    "    if len(enc) > max_bytes:",
+    '        out = enc[-max_bytes:].decode("utf-8", errors="ignore")',
+    "        lines = out.splitlines()",
+    "        trunc = True",
+    "    return out, len(lines), total_bytes, trunc",
+    "def __kc_load_meta(job_dir):",
+    '    mp = os.path.join(job_dir, "meta.json")',
+    "    if not os.path.exists(mp):",
+    "        return None",
+    '    with open(mp, "r", encoding="utf-8") as fh:',
+    "        m = json.load(fh)",
+    '    alive = __kc_pid_alive(m.get("pid"))',
+    '    if m.get("status") == "running" and not alive:',
+    '        m["status"] = "exited"',
+    '    m["alive"] = alive',
+    '    lf = m.get("logFile")',
+    '    m["logBytes"] = os.path.getsize(lf) if lf and os.path.exists(lf) else 0',
+    "    now_ms = int(time.time() * 1000)",
+    '    end_ms = m.get("endedAt") or now_ms',
+    '    if m.get("startedAt"):',
+    '        m["durationMs"] = max(0, end_ms - int(m["startedAt"]))',
+    "    return m",
+    "def __kc_run(p):",
+    '    jobs_dir = "/tmp/.kc_jobs"',
+    '    job_id = p.get("jobId")',
+    "    if not job_id:",
+    "        if not os.path.isdir(jobs_dir):",
+    '            return {"ok": True, "jobs": []}',
+    "        jobs = []",
+    "        for name in sorted(os.listdir(jobs_dir)):",
+    "            jd = os.path.join(jobs_dir, name)",
+    "            if os.path.isdir(jd):",
+    "                try:",
+    "                    m = __kc_load_meta(jd)",
+    "                    if m:",
+    "                        jobs.append(m)",
+    "                except Exception:",
+    "                    pass",
+    '        jobs.sort(key=lambda x: x.get("startedAt", 0), reverse=True)',
+    '        return {"ok": True, "jobs": jobs}',
+    "    jd = os.path.join(jobs_dir, job_id)",
+    "    m = __kc_load_meta(jd)",
+    "    if not m:",
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"\u672A\u627E\u5230\u540E\u53F0\u4EFB\u52A1: {job_id}"}',
+    '    tail_text, returned_lines, total_bytes, trunc = __kc_tail(m.get("logFile"), max(1, min(500, int(p.get("tailLines", 100)))), max(1024, int(p.get("maxBytes", 256 * 1024))))',
+    '    return {"ok": True, "job": m, "logs": tail_text, "returnedLines": returned_lines, "logBytes": total_bytes, "truncatedByBytes": trunc}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+function buildStopJobScript(params) {
+  const payloadExpr = encodePythonJsonPayload(params);
+  return [
+    "import base64, json, os, signal, time",
+    `__kc_p = ${payloadExpr}`,
+    "def __kc_pid_alive(pid):",
+    "    if not isinstance(pid, int) or pid <= 0:",
+    "        return False",
+    "    try:",
+    "        os.kill(pid, 0)",
+    "        return True",
+    "    except OSError:",
+    "        return False",
+    "def __kc_run(p):",
+    '    job_id = p["jobId"]',
+    '    mp = os.path.join("/tmp/.kc_jobs", job_id, "meta.json")',
+    "    if not os.path.exists(mp):",
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"\u672A\u627E\u5230\u540E\u53F0\u4EFB\u52A1: {job_id}"}',
+    '    with open(mp, "r", encoding="utf-8") as fh:',
+    "        m = json.load(fh)",
+    '    pid = m.get("pid")',
+    '    pgid = m.get("pgid") or pid',
+    "    was_alive = __kc_pid_alive(pid)",
+    "    sig_sent = None",
+    "    if was_alive:",
+    '        sig = signal.SIGKILL if p.get("force") else signal.SIGTERM',
+    '        sig_sent = "SIGKILL" if p.get("force") else "SIGTERM"',
+    "        try:",
+    "            os.killpg(pgid, sig)",
+    "        except ProcessLookupError:",
+    "            pass",
+    "        except Exception:",
+    "            try:",
+    "                os.kill(pid, sig)",
+    "            except Exception:",
+    "                pass",
+    "        deadline = time.monotonic() + 2.0",
+    "        while time.monotonic() < deadline and __kc_pid_alive(pid):",
+    "            time.sleep(0.05)",
+    "        if __kc_pid_alive(pid):",
+    '            sig_sent = "SIGKILL"',
+    "            try:",
+    "                os.killpg(pgid, signal.SIGKILL)",
+    "            except Exception:",
+    "                try:",
+    "                    os.kill(pid, signal.SIGKILL)",
+    "                except Exception:",
+    "                    pass",
+    "            time.sleep(0.1)",
+    '    m["status"] = "stopped"',
+    '    if not m.get("endedAt"):',
+    '        m["endedAt"] = int(time.time() * 1000)',
+    '    tmp = mp + ".tmp"',
+    '    with open(tmp, "w", encoding="utf-8") as fh:',
+    "        json.dump(m, fh, ensure_ascii=False)",
+    "    os.replace(tmp, mp)",
+    '    m["alive"] = __kc_pid_alive(pid)',
+    '    return {"ok": True, "wasRunning": was_alive, "signalSent": sig_sent, "job": m}',
+    `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
+  ].join("\n");
+}
+
+// src/core/aiNotebook.ts
+var import_node_crypto4 = require("node:crypto");
+var DEFAULT_MAX_NOTEBOOK_IMAGES = 3;
+var MAX_NOTEBOOK_IMAGES_LIMIT = 5;
+var MAX_SINGLE_IMAGE_BYTES = 2 * 1024 * 1024;
+var MAX_TOTAL_IMAGE_BYTES = 4 * 1024 * 1024;
+var DEFAULT_MAX_OUTPUT_CHARS = 4e3;
+var SUPPORTED_IMAGE_MIMES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp"
+];
+function stripAnsiCodes(text) {
+  return text.replace(
+    // eslint-disable-next-line no-control-regex
+    /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g,
+    ""
+  );
+}
+function joinJupyterText(value) {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => typeof item === "string" ? item : String(item ?? "")).join("");
+  }
+  return value === void 0 || value === null ? "" : String(value);
+}
+function splitJupyterSourceLines(source) {
+  if (!source) {
+    return [];
+  }
+  const normalized = source.replace(/\r\n/g, "\n");
+  const rawLines = normalized.split("\n");
+  const result = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    if (i < rawLines.length - 1) {
+      result.push(`${rawLines[i]}
+`);
+    } else if (rawLines[i].length > 0) {
+      result.push(rawLines[i]);
+    }
+  }
+  return result;
+}
+function createCellId() {
+  return (0, import_node_crypto4.randomBytes)(4).toString("hex");
+}
+function parseNotebookJson(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (error62) {
+    throw new AiToolError("INVALID_ARGS", "Notebook (.ipynb) \u4E0D\u662F\u5408\u6CD5\u7684 JSON \u6587\u4EF6\u3002", {
+      cause: error62
+    });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new AiToolError("INVALID_ARGS", "Notebook \u6839\u8282\u70B9\u5FC5\u987B\u662F JSON \u5BF9\u8C61\u3002");
+  }
+  const record2 = parsed;
+  if (!Array.isArray(record2.cells)) {
+    throw new AiToolError("INVALID_ARGS", "Notebook \u7F3A\u5C11 cells \u6570\u7EC4\uFF0C\u65E0\u6CD5\u6309\u7ED3\u6784\u5316\u65B9\u5F0F\u89E3\u6790\u3002");
+  }
+  const nbformat = typeof record2.nbformat === "number" && Number.isFinite(record2.nbformat) ? record2.nbformat : 4;
+  const nbformatMinor = typeof record2.nbformat_minor === "number" && Number.isFinite(record2.nbformat_minor) ? record2.nbformat_minor : 5;
+  const metadata = record2.metadata && typeof record2.metadata === "object" && !Array.isArray(record2.metadata) ? { ...record2.metadata } : {};
+  const cells = record2.cells.map((rawCell, idx) => {
+    if (!rawCell || typeof rawCell !== "object" || Array.isArray(rawCell)) {
+      throw new AiToolError("INVALID_ARGS", `Notebook \u7B2C ${idx} \u4E2A cell \u4E0D\u662F\u6709\u6548\u5BF9\u8C61\u3002`);
+    }
+    const cellRecord = rawCell;
+    const cellType = normalizeCellType(cellRecord.cell_type);
+    const cellMeta = cellRecord.metadata && typeof cellRecord.metadata === "object" && !Array.isArray(cellRecord.metadata) ? { ...cellRecord.metadata } : {};
+    const normalized = {
+      ...cellRecord,
+      cell_type: cellType,
+      metadata: cellMeta,
+      source: typeof cellRecord.source === "string" || Array.isArray(cellRecord.source) ? cellRecord.source : ""
+    };
+    if (typeof cellRecord.id === "string" && cellRecord.id.trim()) {
+      normalized.id = cellRecord.id;
+    }
+    if (cellType === "code") {
+      normalized.execution_count = typeof cellRecord.execution_count === "number" ? cellRecord.execution_count : null;
+      normalized.outputs = Array.isArray(cellRecord.outputs) ? cellRecord.outputs : [];
+    }
+    return normalized;
+  });
+  return {
+    ...record2,
+    nbformat,
+    nbformat_minor: nbformatMinor,
+    metadata,
+    cells
+  };
+}
+function serializeNotebookJson(doc) {
+  return `${JSON.stringify(doc, null, 1)}
+`;
+}
+function summarizeNotebookCells(doc, options = {}) {
+  const totalCells = doc.cells.length;
+  const startIndex = options.startIndex !== void 0 ? Math.max(0, Math.floor(options.startIndex)) : 0;
+  const endIndex = options.endIndex !== void 0 ? Math.min(totalCells - 1, Math.floor(options.endIndex)) : totalCells - 1;
+  if (options.endIndex !== void 0 && Math.floor(options.endIndex) < startIndex) {
+    throw new AiToolError(
+      "INVALID_ARGS",
+      `endIndex (${Math.floor(options.endIndex)}) \u4E0D\u80FD\u5C0F\u4E8E startIndex (${startIndex})\u3002`
+    );
+  }
+  const allowedTypes = options.cellTypes && options.cellTypes.length > 0 ? new Set(options.cellTypes) : void 0;
+  const includeOutputs = options.includeOutputs !== false;
+  const includeImages = options.includeImages === true;
+  const maxImages = clampMaxImages(options.maxImages);
+  const maxOutputChars = Math.max(256, options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS);
+  const summaries = [];
+  const images = [];
+  const omittedImages = [];
+  let totalImageBytes = 0;
+  for (let index = startIndex; index <= endIndex && index < totalCells; index += 1) {
+    const cell = doc.cells[index];
+    if (allowedTypes && !allowedTypes.has(cell.cell_type)) {
+      continue;
+    }
+    const source = joinJupyterText(cell.source);
+    const lineCount = source.length === 0 ? 0 : source.split(/\r?\n/).length;
+    const rawOutputs = Array.isArray(cell.outputs) ? cell.outputs : [];
+    let imageCount = 0;
+    let hasError = false;
+    const outputSummaries = [];
+    for (let outIdx = 0; outIdx < rawOutputs.length; outIdx += 1) {
+      const output3 = rawOutputs[outIdx];
+      if (!output3 || typeof output3 !== "object") {
+        continue;
+      }
+      if (output3.output_type === "error") {
+        hasError = true;
+      }
+      const imgMime = findPreferredImageMime(output3.data);
+      if (imgMime) {
+        imageCount += 1;
+        if (includeImages && output3.data) {
+          const extracted = tryExtractImage(output3.data[imgMime], imgMime, {
+            cellIndex: index,
+            outputIndex: outIdx,
+            currentCount: images.length,
+            maxImages,
+            totalImageBytes
+          });
+          if (extracted.image) {
+            images.push(extracted.image);
+            totalImageBytes += extracted.image.bytes;
+          } else if (extracted.omitted) {
+            omittedImages.push(extracted.omitted);
+          }
+        }
+      }
+      if (includeOutputs) {
+        outputSummaries.push(summarizeSingleOutput(output3, maxOutputChars));
+      }
+    }
+    const summary = {
+      index,
+      id: cell.id,
+      cellType: cell.cell_type,
+      executionCount: cell.cell_type === "code" ? cell.execution_count ?? null : void 0,
+      source,
+      lineCount,
+      outputCount: rawOutputs.length,
+      imageCount,
+      hasError
+    };
+    if (includeOutputs) {
+      summary.outputs = outputSummaries;
+    }
+    summaries.push(summary);
+  }
+  const kernelspec = doc.metadata?.kernelspec;
+  const languageInfo = doc.metadata?.language_info;
+  return {
+    nbformat: doc.nbformat,
+    nbformatMinor: doc.nbformat_minor,
+    kernelName: typeof kernelspec?.name === "string" ? kernelspec.name : void 0,
+    language: typeof languageInfo?.name === "string" ? languageInfo.name : typeof kernelspec?.language === "string" ? kernelspec.language : void 0,
+    totalCells,
+    returnedCells: summaries.length,
+    cells: summaries,
+    images,
+    omittedImages
+  };
+}
+function applyNotebookCellEdits(doc, operations) {
+  if (!Array.isArray(operations) || operations.length === 0) {
+    throw new AiToolError("INVALID_ARGS", "operations \u4E0D\u80FD\u4E3A\u7A7A\uFF0C\u81F3\u5C11\u9700\u8981\u63D0\u4F9B\u4E00\u9879 Cell \u7F16\u8F91\u64CD\u4F5C\u3002");
+  }
+  const nextCells = doc.cells.map((cell) => ({
+    ...cell,
+    metadata: { ...cell.metadata },
+    ...Array.isArray(cell.outputs) ? { outputs: [...cell.outputs] } : {}
+  }));
+  const affectedIndices = /* @__PURE__ */ new Set();
+  for (let opIdx = 0; opIdx < operations.length; opIdx += 1) {
+    const op = operations[opIdx];
+    switch (op.action) {
+      case "replace": {
+        const idx = resolveCellIndex(nextCells, op.index, op.cellId, opIdx);
+        const existing = nextCells[idx];
+        const nextType = op.cellType ? normalizeCellType(op.cellType) : existing.cell_type;
+        const updated = {
+          ...existing,
+          cell_type: nextType,
+          source: splitJupyterSourceLines(op.source)
+        };
+        if (nextType === "code") {
+          if (op.clearOutputs || existing.cell_type !== "code") {
+            updated.outputs = [];
+            updated.execution_count = null;
+          } else {
+            updated.outputs = Array.isArray(existing.outputs) ? existing.outputs : [];
+            updated.execution_count = existing.execution_count ?? null;
+          }
+        } else {
+          delete updated.outputs;
+          delete updated.execution_count;
+        }
+        nextCells[idx] = updated;
+        affectedIndices.add(idx);
+        break;
+      }
+      case "insert": {
+        const cellType = normalizeCellType(op.cellType ?? "code");
+        const targetIndex = op.index === void 0 ? nextCells.length : Math.max(0, Math.min(nextCells.length, Math.floor(op.index)));
+        const newCell = {
+          id: op.cellId?.trim() || createCellId(),
+          cell_type: cellType,
+          metadata: {},
+          source: splitJupyterSourceLines(op.source)
+        };
+        if (cellType === "code") {
+          newCell.execution_count = null;
+          newCell.outputs = [];
+        }
+        nextCells.splice(targetIndex, 0, newCell);
+        affectedIndices.add(targetIndex);
+        break;
+      }
+      case "delete": {
+        const idx = resolveCellIndex(nextCells, op.index, op.cellId, opIdx);
+        nextCells.splice(idx, 1);
+        affectedIndices.add(idx);
+        break;
+      }
+      case "move": {
+        const fromIdx = resolveCellIndex(nextCells, op.fromIndex, op.cellId, opIdx);
+        const [moved] = nextCells.splice(fromIdx, 1);
+        const toIdx = Math.max(0, Math.min(nextCells.length, Math.floor(op.toIndex)));
+        nextCells.splice(toIdx, 0, moved);
+        affectedIndices.add(fromIdx);
+        affectedIndices.add(toIdx);
+        break;
+      }
+      case "clearOutputs": {
+        if (op.all) {
+          for (let i = 0; i < nextCells.length; i += 1) {
+            if (nextCells[i].cell_type === "code") {
+              nextCells[i] = {
+                ...nextCells[i],
+                outputs: [],
+                execution_count: null
+              };
+              affectedIndices.add(i);
+            }
+          }
+        } else {
+          const idx = resolveCellIndex(nextCells, op.index, op.cellId, opIdx);
+          if (nextCells[idx].cell_type === "code") {
+            nextCells[idx] = {
+              ...nextCells[idx],
+              outputs: [],
+              execution_count: null
+            };
+          }
+          affectedIndices.add(idx);
+        }
+        break;
+      }
+    }
+  }
+  return {
+    document: {
+      ...doc,
+      cells: nextCells
+    },
+    appliedOperations: operations.length,
+    totalCells: nextCells.length,
+    affectedIndices: [...affectedIndices].sort((a, b) => a - b)
+  };
+}
+function buildNotebookOutputsFromExecution(execResult) {
+  if (execResult.outputs && execResult.outputs.length > 0) {
+    const converted = [];
+    for (const item of execResult.outputs) {
+      if (item.outputType === "stream") {
+        const text = item.text ?? "";
+        const name = item.name === "stderr" ? "stderr" : "stdout";
+        const prev = converted.at(-1);
+        if (prev && prev.output_type === "stream" && prev.name === name) {
+          prev.text = splitJupyterSourceLines(joinJupyterText(prev.text) + text);
+        } else {
+          converted.push({
+            output_type: "stream",
+            name,
+            text: splitJupyterSourceLines(text)
+          });
+        }
+      } else if (item.outputType === "execute_result") {
+        converted.push({
+          output_type: "execute_result",
+          execution_count: item.executionCount ?? execResult.executionCount ?? null,
+          data: item.data ?? {},
+          metadata: item.metadata ?? {}
+        });
+      } else if (item.outputType === "display_data") {
+        converted.push({
+          output_type: "display_data",
+          data: item.data ?? {},
+          metadata: item.metadata ?? {}
+        });
+      } else if (item.outputType === "error") {
+        converted.push({
+          output_type: "error",
+          ename: item.ename ?? execResult.errorName ?? "Error",
+          evalue: item.evalue ?? execResult.errorValue ?? "",
+          traceback: Array.isArray(item.traceback) ? [...item.traceback] : []
+        });
+      }
+    }
+    return converted;
+  }
+  const fallback = [];
+  if (execResult.stdout) {
+    fallback.push({
+      output_type: "stream",
+      name: "stdout",
+      text: splitJupyterSourceLines(execResult.stdout)
+    });
+  }
+  if (execResult.stderr) {
+    fallback.push({
+      output_type: "stream",
+      name: "stderr",
+      text: splitJupyterSourceLines(execResult.stderr)
+    });
+  }
+  if (execResult.errorName) {
+    fallback.push({
+      output_type: "error",
+      ename: execResult.errorName,
+      evalue: execResult.errorValue ?? "",
+      traceback: Array.isArray(execResult.traceback) ? [...execResult.traceback] : []
+    });
+  }
+  return fallback;
+}
+function applyCellExecutionResult(doc, cellIndex, execResult) {
+  if (cellIndex < 0 || cellIndex >= doc.cells.length) {
+    throw new AiToolError("INVALID_ARGS", `cellIndex (${cellIndex}) \u8D85\u51FA\u8303\u56F4\uFF08\u5171 ${doc.cells.length} \u4E2A cell\uFF09\u3002`);
+  }
+  const target = doc.cells[cellIndex];
+  const outputs = buildNotebookOutputsFromExecution(execResult);
+  const nextCells = [...doc.cells];
+  nextCells[cellIndex] = {
+    ...target,
+    execution_count: execResult.executionCount !== void 0 ? execResult.executionCount : target.execution_count ?? null,
+    outputs
+  };
+  return {
+    ...doc,
+    cells: nextCells
+  };
+}
+function extractImagesFromRichOutputs(outputs, options = {}) {
+  const images = [];
+  const omittedImages = [];
+  if (!outputs || outputs.length === 0) {
+    return { images, omittedImages, totalBytes: options.existingBytes ?? 0 };
+  }
+  const maxImages = clampMaxImages(options.maxImages);
+  let totalBytes = options.existingBytes ?? 0;
+  const baseCount = options.existingCount ?? 0;
+  for (let i = 0; i < outputs.length; i += 1) {
+    const out = outputs[i];
+    if (out.outputType !== "display_data" && out.outputType !== "execute_result") {
+      continue;
+    }
+    const mime = findPreferredImageMime(out.data);
+    if (!mime || !out.data) {
+      continue;
+    }
+    const res = tryExtractImage(out.data[mime], mime, {
+      cellIndex: options.cellIndex,
+      outputIndex: i,
+      currentCount: baseCount + images.length,
+      maxImages,
+      totalImageBytes: totalBytes
+    });
+    if (res.image) {
+      images.push(res.image);
+      totalBytes += res.image.bytes;
+    } else if (res.omitted) {
+      omittedImages.push(res.omitted);
+    }
+  }
+  return { images, omittedImages, totalBytes };
+}
+function clampMaxImages(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_MAX_NOTEBOOK_IMAGES;
+  }
+  return Math.min(MAX_NOTEBOOK_IMAGES_LIMIT, Math.max(1, Math.floor(value)));
+}
+function normalizeCellType(value) {
+  if (value === "markdown" || value === "raw") {
+    return value;
+  }
+  return "code";
+}
+function resolveCellIndex(cells, index, cellId, opIdx) {
+  if (typeof cellId === "string" && cellId.trim()) {
+    const found = cells.findIndex((c) => c.id === cellId.trim());
+    if (found < 0) {
+      throw new AiToolError("NOT_FOUND", `\u7B2C ${opIdx + 1} \u9879\u64CD\u4F5C\u672A\u627E\u5230 cellId="${cellId}"\u3002`);
+    }
+    return found;
+  }
+  if (typeof index !== "number" || !Number.isFinite(index)) {
+    throw new AiToolError("INVALID_ARGS", `\u7B2C ${opIdx + 1} \u9879\u64CD\u4F5C\u5FC5\u987B\u63D0\u4F9B index \u6216 cellId\u3002`);
+  }
+  const normalized = Math.floor(index);
+  if (normalized < 0 || normalized >= cells.length) {
+    throw new AiToolError(
+      "INVALID_ARGS",
+      `\u7B2C ${opIdx + 1} \u9879\u64CD\u4F5C\u7684 index (${normalized}) \u8D85\u51FA\u8303\u56F4\uFF08\u5F53\u524D\u5171 ${cells.length} \u4E2A cell\uFF09\u3002`
+    );
+  }
+  return normalized;
+}
+function findPreferredImageMime(data) {
+  if (!data || typeof data !== "object") {
+    return void 0;
+  }
+  for (const mime of SUPPORTED_IMAGE_MIMES) {
+    if (data[mime] !== void 0 && data[mime] !== null) {
+      return mime;
+    }
+  }
+  return void 0;
+}
+function tryExtractImage(rawValue, mimeType, ctx) {
+  if (ctx.currentCount >= ctx.maxImages) {
+    return {
+      omitted: {
+        cellIndex: ctx.cellIndex,
+        outputIndex: ctx.outputIndex,
+        mimeType,
+        reason: "maxImages"
+      }
+    };
+  }
+  const cleaned = joinJupyterText(rawValue).replace(/\s+/g, "");
+  if (!cleaned || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) {
+    return {
+      omitted: {
+        cellIndex: ctx.cellIndex,
+        outputIndex: ctx.outputIndex,
+        mimeType,
+        reason: "invalidBase64"
+      }
+    };
+  }
+  const approxBytes = Math.floor(cleaned.length * 3 / 4);
+  if (approxBytes > MAX_SINGLE_IMAGE_BYTES) {
+    return {
+      omitted: {
+        cellIndex: ctx.cellIndex,
+        outputIndex: ctx.outputIndex,
+        mimeType,
+        reason: "singleTooLarge",
+        bytes: approxBytes
+      }
+    };
+  }
+  if (ctx.totalImageBytes + approxBytes > MAX_TOTAL_IMAGE_BYTES) {
+    return {
+      omitted: {
+        cellIndex: ctx.cellIndex,
+        outputIndex: ctx.outputIndex,
+        mimeType,
+        reason: "totalTooLarge",
+        bytes: approxBytes
+      }
+    };
+  }
+  return {
+    image: {
+      data: cleaned,
+      mimeType,
+      cellIndex: ctx.cellIndex,
+      outputIndex: ctx.outputIndex,
+      bytes: approxBytes
+    }
+  };
+}
+function summarizeSingleOutput(output3, maxChars) {
+  const outputType = String(output3.output_type ?? "unknown");
+  if (outputType === "stream") {
+    const raw = stripAnsiCodes(joinJupyterText(output3.text));
+    const truncated2 = raw.length > maxChars;
+    return {
+      outputType,
+      streamName: typeof output3.name === "string" ? output3.name : "stdout",
+      text: truncated2 ? `${raw.slice(0, maxChars)}
+...[truncated ${raw.length - maxChars} chars]` : raw,
+      truncated: truncated2
+    };
+  }
+  if (outputType === "error") {
+    const traceback = Array.isArray(output3.traceback) ? output3.traceback.map((line) => stripAnsiCodes(String(line))) : [];
+    return {
+      outputType,
+      errorName: typeof output3.ename === "string" ? output3.ename : "Error",
+      errorValue: stripAnsiCodes(typeof output3.evalue === "string" ? output3.evalue : ""),
+      traceback
+    };
+  }
+  const data = output3.data && typeof output3.data === "object" ? output3.data : {};
+  const mimeTypes = Object.keys(data);
+  const hasImage = Boolean(findPreferredImageMime(data));
+  let text;
+  let truncated = false;
+  if (data["text/plain"] !== void 0) {
+    const plain = stripAnsiCodes(joinJupyterText(data["text/plain"]));
+    truncated = plain.length > maxChars;
+    text = truncated ? `${plain.slice(0, maxChars)}
+...[truncated ${plain.length - maxChars} chars]` : plain;
+  } else if (data["application/json"] !== void 0) {
+    const raw = JSON.stringify(data["application/json"]);
+    truncated = raw.length > maxChars;
+    text = truncated ? `${raw.slice(0, maxChars)}...` : raw;
+  }
+  return {
+    outputType,
+    mimeTypes,
+    hasImage,
+    text,
+    truncated
+  };
+}
+
+// src/core/keepAliveActivity.ts
+var KEEP_ALIVE_RECENT_WINDOW_MS = 6e4;
+var KAGGLE_MAIN_NOTEBOOK_NAME = "__notebook_source__.ipynb";
+function evaluateKeepAliveActivity(options) {
+  const raw = typeof options.lastActivity === "string" ? options.lastActivity.trim() : "";
+  if (!raw) {
+    return void 0;
+  }
+  const lastActivityMs = Date.parse(raw);
+  if (!Number.isFinite(lastActivityMs)) {
+    return void 0;
+  }
+  const prevRaw = typeof options.previousLastActivity === "string" ? options.previousLastActivity.trim() : "";
+  const prevMs = prevRaw ? Date.parse(prevRaw) : Number.NaN;
+  if (Number.isFinite(prevMs) && lastActivityMs > prevMs) {
+    return true;
+  }
+  const windowMs = options.recentWindowMs ?? KEEP_ALIVE_RECENT_WINDOW_MS;
+  const ageMs = options.serverNowMs - lastActivityMs;
+  if (ageMs >= -windowMs && ageMs <= windowMs) {
+    return true;
+  }
+  return false;
+}
+function extractStatusLastActivity(payload) {
+  if (!payload || typeof payload !== "object") {
+    return void 0;
+  }
+  const candidate = payload.last_activity;
+  if (typeof candidate !== "string") {
+    return void 0;
+  }
+  const trimmed = candidate.trim();
+  return trimmed && Number.isFinite(Date.parse(trimmed)) ? trimmed : void 0;
+}
+function parseJupyterSessions(payload) {
+  if (!Array.isArray(payload)) {
+    return [];
+  }
+  const result = [];
+  for (const item of payload) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record2 = item;
+    const kernel = record2.kernel;
+    if (!kernel || typeof kernel !== "object" || typeof kernel.id !== "string" || !kernel.id) {
+      continue;
+    }
+    result.push({
+      id: typeof record2.id === "string" ? record2.id : "",
+      path: typeof record2.path === "string" ? record2.path : "",
+      name: typeof record2.name === "string" ? record2.name : "",
+      kernelId: kernel.id,
+      kernelName: typeof kernel.name === "string" ? kernel.name : "",
+      executionState: typeof kernel.execution_state === "string" ? kernel.execution_state : void 0,
+      lastActivity: extractStatusLastActivity(kernel)
+    });
+  }
+  return result;
+}
+function sessionBasename(value) {
+  const normalized = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const idx = normalized.lastIndexOf("/");
+  return (idx >= 0 ? normalized.slice(idx + 1) : normalized).toLowerCase();
+}
+function selectPrimaryKeepAliveSession(sessions) {
+  const targetName = KAGGLE_MAIN_NOTEBOOK_NAME.toLowerCase();
+  return sessions.find((session) => {
+    const matchesPath = sessionBasename(session.path) === targetName;
+    const matchesName = sessionBasename(session.name) === targetName;
+    if (!matchesPath && !matchesName) {
+      return false;
+    }
+    return !session.kernelName || /python/i.test(session.kernelName);
+  });
+}
+
+// src/aiKernelOps.ts
+var KAGGLE_WORKING_ROOT = "/kaggle/working";
+var DEFAULT_EXEC_KERNEL_IDLE_MS = 30 * 60 * 1e3;
+var DEFAULT_UTILITY_KERNEL_IDLE_MS = 2 * 60 * 1e3;
+var DEFAULT_MAX_OUTPUT_CHARS2 = 32e3;
+var DEFAULT_SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
+var AiKernelOps = class {
+  constructor(deps) {
+    this.deps = deps;
+  }
+  lastServerUrl = "";
+  executionKernelId;
+  utilityKernelId;
+  execIdleTimer;
+  utilityIdleTimer;
+  disposed = false;
+  getActiveAiKernelId() {
+    return this.executionKernelId;
+  }
+  /**
+   * Shut down managed kernels when disconnecting, changing URLs, or disabling AI.
+   */
+  async resetForSessionChange() {
+    this.clearTimers();
+    const execId = this.executionKernelId;
+    const utilId = this.utilityKernelId;
+    const prevUrl = this.lastServerUrl;
+    this.executionKernelId = void 0;
+    this.utilityKernelId = void 0;
+    this.lastServerUrl = "";
+    if (!prevUrl || !execId && !utilId) {
+      return;
+    }
+    const client = this.deps.createClient(prevUrl);
+    try {
+      await Promise.all([
+        execId ? client.deleteKernel(execId).catch(() => void 0) : Promise.resolve(),
+        utilId ? client.deleteKernel(utilId).catch(() => void 0) : Promise.resolve()
+      ]);
+    } finally {
+      await client.dispose().catch(() => void 0);
+    }
+  }
+  async dispose() {
+    this.disposed = true;
+    await this.resetForSessionChange();
+  }
+  async listInput(args, signal) {
+    const inputPath = optionalString(args.path, "path");
+    const recursive2 = optionalBoolean(args.recursive, "recursive") ?? false;
+    const maxDepth = clampInt(optionalNumber(args.maxDepth, "maxDepth"), 2, 1, 5);
+    const maxEntries = clampInt(optionalNumber(args.maxEntries, "maxEntries"), 200, 1, 1e3);
+    const scoped = resolveKaggleInputPath(inputPath);
+    return this.withClient(async (client) => {
+      const script = buildListInputScript({
+        targetAbsPath: scoped.absolutePath,
+        recursive: recursive2,
+        maxDepth,
+        maxEntries
+      });
+      const res = await this.runUtilityJson(
+        client,
+        script,
+        3e4,
+        signal
+      );
+      this.assertScriptOk(res);
+      this.deps.log(`[AI] list_input path="${scoped.relativePath || "/"}"`);
+      return res;
+    });
+  }
+  async inspectData(args, settings, signal) {
+    const rawPath = requiredString(args.path, "path");
+    const rootRaw = optionalString(args.root, "root") ?? "kaggleInput";
+    if (rootRaw !== "kaggleInput" && rootRaw !== "remoteDir" && rootRaw !== "jupyterRoot") {
+      throw new AiToolError("INVALID_ARGS", `\u65E0\u6548\u7684 root \u53C2\u6570 "${rootRaw}"\u3002`);
+    }
+    const sampleRows = clampInt(optionalNumber(args.sampleRows, "sampleRows"), 5, 1, 20);
+    const delimiter = optionalString(args.delimiter, "delimiter");
+    const returnImage = optionalBoolean(args.returnImage, "returnImage") ?? false;
+    let allowedRootAbsPath;
+    let targetAbsPath;
+    if (rootRaw === "kaggleInput") {
+      const scoped = resolveKaggleInputPath(rawPath);
+      allowedRootAbsPath = "/kaggle/input";
+      targetAbsPath = scoped.absolutePath;
+    } else {
+      const resolvedRel = resolveScopedRemotePath(rawPath, {
+        remoteDir: settings.remoteDir,
+        allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+        allowEmptyAsRemoteDir: false,
+        pathRoot: rootRaw
+      });
+      const scopeRootRel = settings.allowOutsideRemoteDir ? "" : normalizeRemotePath(settings.remoteDir);
+      allowedRootAbsPath = toWorkingAbsPath(scopeRootRel);
+      targetAbsPath = toWorkingAbsPath(resolvedRel);
+    }
+    return this.withClient(async (client) => {
+      const script = buildInspectDataScript({
+        allowedRootAbsPath,
+        targetAbsPath,
+        sampleRows,
+        delimiter,
+        returnImage
+      });
+      const res = await this.runUtilityJson(client, script, 45e3, signal);
+      this.assertScriptOk(res);
+      this.deps.log(`[AI] inspect_data root=${rootRaw} target="${targetAbsPath}"`);
+      if (res.previewImage && typeof res.previewImage.data === "string") {
+        const mime = res.previewImage.mimeType === "image/png" || res.previewImage.mimeType === "image/webp" ? res.previewImage.mimeType : "image/jpeg";
+        const image = {
+          mimeType: mime,
+          data: res.previewImage.data
+        };
+        const rest = { ...res };
+        delete rest.previewImage;
+        rest.previewImageReturned = true;
+        return createRichToolResult(rest, [image]);
+      }
+      return res;
+    });
+  }
+  async searchFiles(args, settings, signal) {
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const inputPath = optionalString(args.path, "path");
+    const namePattern = optionalString(args.namePattern, "namePattern");
+    const query = optionalString(args.query, "query");
+    const isRegex = optionalBoolean(args.isRegex, "isRegex") ?? false;
+    const caseSensitive = optionalBoolean(args.caseSensitive, "caseSensitive") ?? false;
+    const includeGlobs = optionalStringArray(args.includeGlobs, "includeGlobs");
+    const excludeGlobs = optionalStringArray(args.excludeGlobs, "excludeGlobs");
+    const maxResults = clampInt(optionalNumber(args.maxResults, "maxResults"), 50, 1, 200);
+    const contextLines = clampInt(optionalNumber(args.contextLines, "contextLines"), 0, 0, 3);
+    const resolvedRel = resolveScopedRemotePath(inputPath, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: true,
+      pathRoot
+    });
+    const scopeRootRel = settings.allowOutsideRemoteDir ? "" : normalizeRemotePath(settings.remoteDir);
+    return this.withClient(async (client) => {
+      const script = buildSearchFilesScript({
+        allowedRootAbsPath: toWorkingAbsPath(scopeRootRel),
+        searchRootAbsPath: toWorkingAbsPath(resolvedRel),
+        workingRootAbsPath: KAGGLE_WORKING_ROOT,
+        namePattern,
+        query,
+        isRegex,
+        caseSensitive,
+        includeGlobs,
+        excludeGlobs,
+        maxResults,
+        contextLines,
+        maxFileBytes: DEFAULT_SEARCH_MAX_FILE_BYTES
+      });
+      const res = await this.runUtilityJson(
+        client,
+        script,
+        45e3,
+        signal
+      );
+      this.assertScriptOk(res);
+      this.deps.log(
+        `[AI] search_files path="${resolvedRel || "/"}" matches=${String(res.matchCount ?? 0)}`
+      );
+      return {
+        ...res,
+        searchPath: resolvedRel
+      };
+    });
+  }
+  async tailFile(args, settings, signal) {
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const rawPath = requiredString(args.path, "path");
+    const lines = clampInt(optionalNumber(args.lines, "lines"), 100, 1, 500);
+    const maxCap = clampAiMaxReadBytes(settings.maxReadBytes);
+    const requestedMaxBytes = optionalNumber(args.maxBytes, "maxBytes");
+    const maxBytes = requestedMaxBytes !== void 0 ? Math.min(maxCap, Math.max(1024, Math.floor(requestedMaxBytes))) : maxCap;
+    const resolvedRel = resolveScopedRemotePath(rawPath, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: false,
+      pathRoot
+    });
+    const scopeRootRel = settings.allowOutsideRemoteDir ? "" : normalizeRemotePath(settings.remoteDir);
+    return this.withClient(async (client) => {
+      const script = buildTailFileScript({
+        allowedRootAbsPath: toWorkingAbsPath(scopeRootRel),
+        targetAbsPath: toWorkingAbsPath(resolvedRel),
+        lines,
+        maxBytes
+      });
+      const res = await this.runUtilityJson(
+        client,
+        script,
+        3e4,
+        signal
+      );
+      this.assertScriptOk(res);
+      this.deps.log(`[AI] tail_file path="${resolvedRel}" lines=${String(res.returnedLines ?? 0)}`);
+      return {
+        path: resolvedRel,
+        ...res
+      };
+    });
+  }
+  async runCode(args, settings, signal) {
+    const code = requiredString(args.code, "code");
+    const target = optionalKernelTarget(args.target, args.kernelId);
+    const explicitKernelId = optionalString(args.kernelId, "kernelId");
+    const timeoutSeconds = clampExecutionTimeoutSeconds(
+      optionalNumber(args.timeoutSeconds, "timeoutSeconds")
+    );
+    const returnImages = optionalBoolean(args.returnImages, "returnImages") ?? true;
+    const maxImages = clampMaxImages(optionalNumber(args.maxImages, "maxImages"));
+    const maxOutputChars = clampInt(
+      optionalNumber(args.maxOutputChars, "maxOutputChars"),
+      DEFAULT_MAX_OUTPUT_CHARS2,
+      1e3,
+      2e5
+    );
+    return this.withClient(async (client) => {
+      const resolved = await this.resolveTargetKernel(
+        client,
+        target,
+        explicitKernelId,
+        settings.remoteDir,
+        signal
+      );
+      const startedAt = Date.now();
+      const execResult = await client.executeInKernel(resolved.kernelId, code, {
+        timeoutMs: timeoutSeconds * 1e3,
+        signal,
+        waitForReady: resolved.created,
+        silent: false,
+        storeHistory: true,
+        captureRichOutputs: true
+      });
+      const durationMs = Date.now() - startedAt;
+      if (resolved.target === "ai") {
+        this.touchExecutionKernelIdleTimer();
+      }
+      const formatted = formatRichExecutionPayload(execResult, {
+        maxOutputChars,
+        returnImages,
+        maxImages
+      });
+      this.deps.log(
+        `[AI] run_code target=${resolved.target} kernel=${resolved.kernelId} ok=${formatted.ok} durationMs=${durationMs}`
+      );
+      const payload = {
+        ok: formatted.ok,
+        kernelId: resolved.kernelId,
+        kernelTarget: resolved.target,
+        kernelCreated: resolved.created,
+        executionCount: execResult.executionCount ?? null,
+        stdout: formatted.stdout,
+        stderr: formatted.stderr,
+        resultText: formatted.resultText,
+        error: formatted.error,
+        outputTruncated: formatted.truncated,
+        imageCount: formatted.totalImageCount,
+        returnedImageCount: formatted.images.length,
+        omittedImages: formatted.omittedImages.length > 0 ? formatted.omittedImages : void 0,
+        durationMs
+      };
+      return formatted.images.length > 0 ? createRichToolResult(
+        payload,
+        formatted.images.map((img) => ({ data: img.data, mimeType: img.mimeType }))
+      ) : payload;
+    });
+  }
+  async runShell(args, settings, signal) {
+    const command = requiredString(args.command, "command");
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const cwdInput = optionalString(args.cwd, "cwd");
+    const timeoutSeconds = clampExecutionTimeoutSeconds(
+      optionalNumber(args.timeoutSeconds, "timeoutSeconds")
+    );
+    const maxOutputChars = clampInt(
+      optionalNumber(args.maxOutputChars, "maxOutputChars"),
+      DEFAULT_MAX_OUTPUT_CHARS2,
+      1e3,
+      2e5
+    );
+    const env3 = optionalStringRecord(args.env, "env");
+    const resolvedCwdRel = resolveScopedRemotePath(cwdInput, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: true,
+      pathRoot
+    });
+    return this.withClient(async (client) => {
+      const script = buildRunShellScript({
+        command,
+        cwdAbsPath: toWorkingAbsPath(resolvedCwdRel),
+        timeoutSeconds,
+        maxOutputChars,
+        env: env3
+      });
+      const res = await this.runUtilityJson(
+        client,
+        script,
+        (timeoutSeconds + 10) * 1e3,
+        signal
+      );
+      if (!res || typeof res !== "object" || typeof res.code === "string") {
+        this.assertScriptOk(res);
+      }
+      this.deps.log(
+        `[AI] run_shell cwd="${resolvedCwdRel || "/"}" exitCode=${String(res.exitCode ?? "")} timedOut=${String(res.timedOut ?? false)}`
+      );
+      return res;
+    });
+  }
+  async startJob(args, settings, signal) {
+    const command = requiredString(args.command, "command");
+    const name = optionalString(args.name, "name") ?? command.slice(0, 60);
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const cwdInput = optionalString(args.cwd, "cwd");
+    const logPathInput = optionalString(args.logPath, "logPath");
+    const env3 = optionalStringRecord(args.env, "env");
+    const resolvedCwdRel = resolveScopedRemotePath(cwdInput, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: true,
+      pathRoot
+    });
+    let logFileAbsPath;
+    if (logPathInput) {
+      const resolvedLogRel = resolveScopedRemotePath(logPathInput, {
+        remoteDir: settings.remoteDir,
+        allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+        allowEmptyAsRemoteDir: false,
+        pathRoot
+      });
+      logFileAbsPath = toWorkingAbsPath(resolvedLogRel);
+    }
+    const jobId = `job_${Date.now().toString(36)}_${(0, import_node_crypto5.randomBytes)(3).toString("hex")}`;
+    return this.withClient(async (client) => {
+      const script = buildStartJobScript({
+        jobId,
+        name,
+        command,
+        cwdAbsPath: toWorkingAbsPath(resolvedCwdRel),
+        logFileAbsPath,
+        env: env3
+      });
+      const res = await this.runUtilityJson(
+        client,
+        script,
+        3e4,
+        signal
+      );
+      this.assertScriptOk(res);
+      this.deps.log(`[AI] start_job id=${jobId} cwd="${resolvedCwdRel || "/"}"`);
+      return res;
+    });
+  }
+  async jobLogs(args, settings, signal) {
+    const rawJobId = optionalString(args.jobId, "jobId");
+    const jobId = rawJobId ? validateJobId(rawJobId) : void 0;
+    const tailLines = clampInt(optionalNumber(args.tailLines, "tailLines"), 100, 1, 500);
+    const maxCap = clampAiMaxReadBytes(settings.maxReadBytes);
+    const requestedMaxBytes = optionalNumber(args.maxBytes, "maxBytes");
+    const maxBytes = requestedMaxBytes !== void 0 ? Math.min(maxCap, Math.max(1024, Math.floor(requestedMaxBytes))) : maxCap;
+    return this.withClient(async (client) => {
+      const script = buildJobLogsScript({
+        jobId,
+        tailLines,
+        maxBytes
+      });
+      const res = await this.runUtilityJson(
+        client,
+        script,
+        3e4,
+        signal
+      );
+      this.assertScriptOk(res);
+      this.deps.log(`[AI] job_logs jobId=${jobId ?? "<list>"}`);
+      return res;
+    });
+  }
+  async stopJob(args, signal) {
+    const jobId = validateJobId(requiredString(args.jobId, "jobId"));
+    const force = optionalBoolean(args.force, "force") ?? false;
+    return this.withClient(async (client) => {
+      const script = buildStopJobScript({ jobId, force });
+      const res = await this.runUtilityJson(
+        client,
+        script,
+        3e4,
+        signal
+      );
+      this.assertScriptOk(res);
+      this.deps.log(`[AI] stop_job jobId=${jobId} force=${force}`);
+      return res;
+    });
+  }
+  async listKernels(signal) {
+    return this.withClient(async (client) => {
+      const [kernels, sessions] = await Promise.all([
+        client.listKernels(signal),
+        client.listSessions(1e4, signal).catch(() => [])
+      ]);
+      const primary = selectPrimaryKeepAliveSession(sessions);
+      const sessionByKernelId = /* @__PURE__ */ new Map();
+      for (const s of sessions) {
+        sessionByKernelId.set(s.kernelId, s);
+      }
+      const items = kernels.map((kernel) => {
+        const session = sessionByKernelId.get(kernel.id);
+        let role = "other";
+        if (primary && kernel.id === primary.kernelId) {
+          role = "primary";
+        } else if (kernel.id === this.executionKernelId) {
+          role = "ai-session";
+        } else if (kernel.id === this.utilityKernelId) {
+          role = "ai-utility";
+        }
+        return {
+          id: kernel.id,
+          name: kernel.name,
+          executionState: kernel.executionState,
+          role,
+          sessionPath: session?.path,
+          sessionName: session?.name,
+          lastActivity: session?.lastActivity
+        };
+      });
+      this.deps.log(`[AI] list_kernels count=${items.length}`);
+      return {
+        total: items.length,
+        activeAiKernelId: this.executionKernelId,
+        primaryKernelId: primary?.kernelId,
+        kernels: items
+      };
+    });
+  }
+  async controlKernel(args, settings, signal) {
+    const action = requiredString(args.action, "action");
+    if (action !== "interrupt" && action !== "restart" && action !== "shutdown") {
+      throw new AiToolError("INVALID_ARGS", `\u4E0D\u652F\u6301\u7684\u5185\u6838\u64CD\u4F5C "${action}"\u3002`);
+    }
+    const target = optionalKernelTarget(args.target, args.kernelId);
+    const explicitKernelId = optionalString(args.kernelId, "kernelId");
+    return this.withClient(async (client) => {
+      let kernelId;
+      let resolvedTarget = target;
+      if (explicitKernelId) {
+        kernelId = explicitKernelId;
+        resolvedTarget = "kernel";
+      } else if (target === "primary") {
+        if (action === "shutdown") {
+          throw new AiToolError(
+            "FORBIDDEN",
+            "\u51FA\u4E8E\u5B89\u5168\u4FDD\u62A4\uFF0C\u5173\u95ED Kaggle \u4E3B Notebook \u5185\u6838\u5FC5\u987B\u663E\u5F0F\u4F20\u5165 kernelId\u3002",
+            { hint: '\u8BF7\u5148\u8C03\u7528 kaggle_kernel(action="list") \u786E\u8BA4\u4E3B\u5185\u6838 ID\uFF0C\u518D\u663E\u5F0F\u6307\u5B9A kernelId \u6267\u884C\u3002' }
+          );
+        }
+        const sessions = await client.listSessions(1e4, signal);
+        const primary = selectPrimaryKeepAliveSession(sessions);
+        if (!primary) {
+          throw new AiToolError("NOT_FOUND", "\u672A\u627E\u5230\u8FD0\u884C\u4E2D\u7684 Kaggle \u4E3B Notebook \u5185\u6838\u3002");
+        }
+        kernelId = primary.kernelId;
+      } else {
+        if (!this.executionKernelId) {
+          if (action === "shutdown") {
+            return {
+              ok: true,
+              action,
+              target: "ai",
+              message: "\u5F53\u524D\u6CA1\u6709\u8FD0\u884C\u4E2D\u7684 AI \u6301\u4E45\u4F1A\u8BDD\u5185\u6838\u3002"
+            };
+          }
+          throw new AiToolError("NOT_FOUND", "\u5F53\u524D\u5C1A\u672A\u542F\u52A8 AI \u6301\u4E45\u4F1A\u8BDD\u5185\u6838\u3002", {
+            hint: '\u53EF\u5148\u6267\u884C kaggle_run_code\uFF0C\u6216\u901A\u8FC7 kaggle_kernel(action="list") \u67E5\u770B\u5176\u4ED6\u53EF\u7528\u5185\u6838\u3002'
+          });
+        }
+        kernelId = this.executionKernelId;
+      }
+      if (action === "interrupt") {
+        await client.interruptKernel(kernelId, signal);
+      } else if (action === "restart") {
+        await client.restartKernel(kernelId, signal);
+        if (settings.remoteDir) {
+          await this.syncKernelCwdBestEffort(client, kernelId, settings.remoteDir, signal);
+        }
+      } else {
+        await client.deleteKernel(kernelId);
+        if (kernelId === this.executionKernelId) {
+          this.executionKernelId = void 0;
+          if (this.execIdleTimer) {
+            clearTimeout(this.execIdleTimer);
+            this.execIdleTimer = void 0;
+          }
+        }
+        if (kernelId === this.utilityKernelId) {
+          this.utilityKernelId = void 0;
+          if (this.utilityIdleTimer) {
+            clearTimeout(this.utilityIdleTimer);
+            this.utilityIdleTimer = void 0;
+          }
+        }
+      }
+      this.deps.log(`[AI] control_kernel action=${action} target=${resolvedTarget} kernel=${kernelId}`);
+      return {
+        ok: true,
+        action,
+        target: resolvedTarget,
+        kernelId
+      };
+    });
+  }
+  async runNotebookCells(args, settings, signal) {
+    const pathRoot = optionalPathRoot(args.pathRoot);
+    const rawPath = requiredString(args.path, "path");
+    const resolvedPath = resolveScopedRemotePath(rawPath, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: false,
+      pathRoot
+    });
+    const saveOutputs = optionalBoolean(args.saveOutputs, "saveOutputs") ?? true;
+    const returnImages = optionalBoolean(args.returnImages, "returnImages") ?? true;
+    const maxImages = clampMaxImages(optionalNumber(args.maxImages, "maxImages"));
+    const stopOnError = optionalBoolean(args.stopOnError, "stopOnError") ?? true;
+    const timeoutSeconds = clampExecutionTimeoutSeconds(
+      optionalNumber(args.timeoutSeconds, "timeoutSeconds")
+    );
+    const target = optionalKernelTarget(args.target, args.kernelId);
+    const explicitKernelId = optionalString(args.kernelId, "kernelId");
+    if (saveOutputs && settings.permissionMode === "readOnly") {
+      throw new AiToolError(
+        "PERMISSION_DENIED",
+        '\u5F53\u524D AI \u6743\u9650\u6A21\u5F0F\u4E3A "readOnly"\uFF0C\u65E0\u6CD5\u5C06 Cell \u6267\u884C\u8F93\u51FA\u5199\u56DE .ipynb \u6587\u4EF6\u3002',
+        {
+          hint: "\u53EF\u4F20 saveOutputs: false \u4EC5\u6267\u884C\u4E0D\u843D\u76D8\uFF0C\u6216\u5728\u4FA7\u680F\u8BBE\u7F6E\u5C06\u6743\u9650\u7EA7\u522B\u8C03\u6574\u4E3A\u201C\u8BFB\u5199\u201D\u3002"
+        }
+      );
+    }
+    if (saveOutputs) {
+      const conflict = this.deps.checkRemoteEditorConflict?.(resolvedPath);
+      if (conflict) {
+        throw new AiToolError("CONFLICT", conflict, {
+          hint: "\u8BF7\u5148\u5728 VS Code \u4E2D\u4FDD\u5B58\u8FDC\u7AEF\u7F16\u8F91\u5668\u6539\u52A8\uFF0C\u6216\u4F20 saveOutputs: false\u3002",
+          details: { path: resolvedPath }
+        });
+      }
+    }
+    const cellIndexArg = optionalNumber(args.cellIndex, "cellIndex");
+    const cellIndicesArg = optionalNumberArray(args.cellIndices, "cellIndices");
+    const cellIdArg = optionalString(args.cellId, "cellId");
+    return this.withClient(async (client) => {
+      const bytes = await client.readFile(resolvedPath, signal);
+      let doc = parseNotebookJson(bytes.toString("utf8"));
+      const indices = [];
+      if (cellIdArg) {
+        const found = doc.cells.findIndex((c) => c.id === cellIdArg);
+        if (found < 0) {
+          throw new AiToolError("NOT_FOUND", `Notebook \u4E2D\u672A\u627E\u5230 cellId="${cellIdArg}"\u3002`);
+        }
+        indices.push(found);
+      } else if (cellIndicesArg && cellIndicesArg.length > 0) {
+        for (const idx of cellIndicesArg) {
+          const n = Math.floor(idx);
+          if (n < 0 || n >= doc.cells.length) {
+            throw new AiToolError(
+              "INVALID_ARGS",
+              `cellIndices \u4E2D\u7684\u7D22\u5F15 ${n} \u8D85\u51FA\u8303\u56F4\uFF08\u5171 ${doc.cells.length} \u4E2A cell\uFF09\u3002`
+            );
+          }
+          indices.push(n);
+        }
+      } else if (cellIndexArg !== void 0) {
+        const n = Math.floor(cellIndexArg);
+        if (n < 0 || n >= doc.cells.length) {
+          throw new AiToolError(
+            "INVALID_ARGS",
+            `cellIndex (${n}) \u8D85\u51FA\u8303\u56F4\uFF08\u5171 ${doc.cells.length} \u4E2A cell\uFF09\u3002`
+          );
+        }
+        indices.push(n);
+      } else {
+        throw new AiToolError(
+          "INVALID_ARGS",
+          "\u5FC5\u987B\u63D0\u4F9B cellIndex\u3001cellIndices \u6216 cellId \u4E4B\u4E00\u4EE5\u6307\u5B9A\u8981\u8FD0\u884C\u7684 Cell\u3002"
+        );
+      }
+      const resolvedKernel = await this.resolveTargetKernel(
+        client,
+        target,
+        explicitKernelId,
+        settings.remoteDir,
+        signal
+      );
+      const cellResults = [];
+      const collectedImages = [];
+      const omittedImages = [];
+      let totalImageBytes = 0;
+      let anyError = false;
+      let ranCount = 0;
+      for (const idx of indices) {
+        const cell = doc.cells[idx];
+        if (cell.cell_type !== "code") {
+          cellResults.push({
+            index: idx,
+            id: cell.id,
+            cellType: cell.cell_type,
+            skipped: true,
+            reason: "\u975E code \u7C7B\u578B Cell\uFF0C\u8DF3\u8FC7\u6267\u884C"
+          });
+          continue;
+        }
+        const source = joinJupyterText(cell.source);
+        const t0 = Date.now();
+        const execResult = await client.executeInKernel(resolvedKernel.kernelId, source, {
+          timeoutMs: timeoutSeconds * 1e3,
+          signal,
+          waitForReady: resolvedKernel.created && ranCount === 0,
+          silent: false,
+          storeHistory: true,
+          captureRichOutputs: true
+        });
+        const durationMs = Date.now() - t0;
+        ranCount += 1;
+        if (saveOutputs) {
+          doc = applyCellExecutionResult(doc, idx, execResult);
+        }
+        const formatted = formatRichExecutionPayload(execResult, {
+          maxOutputChars: DEFAULT_MAX_OUTPUT_CHARS2,
+          returnImages,
+          maxImages,
+          cellIndex: idx,
+          existingImageCount: collectedImages.length,
+          existingImageBytes: totalImageBytes
+        });
+        collectedImages.push(...formatted.images);
+        omittedImages.push(...formatted.omittedImages);
+        totalImageBytes = formatted.totalImageBytes;
+        cellResults.push({
+          index: idx,
+          id: cell.id,
+          ok: formatted.ok,
+          executionCount: execResult.executionCount ?? null,
+          stdout: formatted.stdout,
+          stderr: formatted.stderr,
+          resultText: formatted.resultText,
+          error: formatted.error,
+          imageCount: formatted.totalImageCount,
+          durationMs
+        });
+        if (!formatted.ok) {
+          anyError = true;
+          if (stopOnError) {
+            break;
+          }
+        }
+      }
+      if (resolvedKernel.target === "ai") {
+        this.touchExecutionKernelIdleTimer();
+      }
+      let saved = false;
+      if (saveOutputs && ranCount > 0) {
+        const serialized = serializeNotebookJson(doc);
+        await client.putFile(resolvedPath, Buffer.from(serialized, "utf8"), signal);
+        saved = true;
+        this.deps.onMutated?.({
+          invalidate: [resolvedPath],
+          changedPaths: [resolvedPath]
+        });
+      }
+      this.deps.log(
+        `[AI] notebook_run_cell path="${resolvedPath}" ran=${ranCount} saved=${saved} images=${collectedImages.length}`
+      );
+      const payload = {
+        ok: !anyError,
+        path: resolvedPath,
+        kernelId: resolvedKernel.kernelId,
+        kernelTarget: resolvedKernel.target,
+        executedCount: ranCount,
+        savedOutputs: saved,
+        returnedImageCount: collectedImages.length,
+        omittedImages: omittedImages.length > 0 ? omittedImages : void 0,
+        results: cellResults
+      };
+      return collectedImages.length > 0 ? createRichToolResult(
+        payload,
+        collectedImages.map((img) => ({ data: img.data, mimeType: img.mimeType }))
+      ) : payload;
+    });
+  }
+  async resolveTargetKernel(client, target, explicitKernelId, remoteDir, signal) {
+    if (explicitKernelId) {
+      const kernels = await client.listKernels(signal);
+      if (!kernels.some((k) => k.id === explicitKernelId)) {
+        throw new AiToolError("NOT_FOUND", `\u672A\u627E\u5230\u6307\u5B9A\u7684\u5185\u6838 kernelId="${explicitKernelId}"\u3002`, {
+          hint: '\u8BF7\u5148\u8C03\u7528 kaggle_kernel(action="list") \u67E5\u770B\u5F53\u524D\u6D3B\u8DC3\u5185\u6838\u5217\u8868\u3002'
+        });
+      }
+      return { kernelId: explicitKernelId, target: "kernel", created: false };
+    }
+    if (target === "primary") {
+      const sessions = await client.listSessions(1e4, signal);
+      const primary = selectPrimaryKeepAliveSession(sessions);
+      if (!primary) {
+        throw new AiToolError("NOT_FOUND", "\u5F53\u524D\u6CA1\u6709\u8FD0\u884C\u4E2D\u7684 Kaggle \u4E3B Notebook \u5185\u6838\u3002", {
+          hint: '\u8BF7\u6539\u7528\u9ED8\u8BA4\u7684 target="ai" \u5728\u6258\u7BA1 AI \u5185\u6838\u4E2D\u6267\u884C\uFF0C\u6216\u5148\u5728 Kaggle \u6253\u5F00 Notebook\u3002'
+        });
+      }
+      return { kernelId: primary.kernelId, target: "primary", created: false };
+    }
+    if (this.executionKernelId) {
+      const kernels = await client.listKernels(signal).catch(() => []);
+      if (kernels.some((k) => k.id === this.executionKernelId)) {
+        return { kernelId: this.executionKernelId, target: "ai", created: false };
+      }
+      this.executionKernelId = void 0;
+    }
+    const newId = await client.createPythonKernel(signal);
+    this.executionKernelId = newId;
+    this.touchExecutionKernelIdleTimer();
+    if (remoteDir) {
+      await this.syncKernelCwdBestEffort(client, newId, remoteDir, signal, true);
+    }
+    this.deps.log(`[AI] \u5DF2\u521B\u5EFA\u6301\u4E45 AI \u6267\u884C\u5185\u6838: ${newId}`);
+    return { kernelId: newId, target: "ai", created: true };
+  }
+  async ensureUtilityKernel(client, signal) {
+    if (this.utilityKernelId) {
+      return { kernelId: this.utilityKernelId, created: false };
+    }
+    const newId = await client.createPythonKernel(signal);
+    this.utilityKernelId = newId;
+    this.touchUtilityKernelIdleTimer();
+    return { kernelId: newId, created: true };
+  }
+  async runUtilityJson(client, code, timeoutMs, signal) {
+    let attempt = await this.ensureUtilityKernel(client, signal);
+    try {
+      const exec = await client.executeInKernel(attempt.kernelId, code, {
+        timeoutMs,
+        signal,
+        waitForReady: attempt.created,
+        silent: true,
+        storeHistory: false,
+        captureRichOutputs: false
+      });
+      this.touchUtilityKernelIdleTimer();
+      if (exec.errorName) {
+        throw new AiToolError(
+          "INTERNAL_ERROR",
+          `\u8FDC\u7AEF\u8F85\u52A9\u811A\u672C\u6267\u884C\u5F02\u5E38\uFF1A${exec.errorName}: ${exec.errorValue ?? ""}`
+        );
+      }
+      return parseMarkedJsonOutput(exec.stdout);
+    } catch (error62) {
+      if (attempt.created || error62 instanceof AiToolError || isSessionError(error62) || error62 instanceof KaggleError && error62.kind === "cancelled") {
+        throw error62;
+      }
+      this.utilityKernelId = void 0;
+      attempt = await this.ensureUtilityKernel(client, signal);
+      const retryExec = await client.executeInKernel(attempt.kernelId, code, {
+        timeoutMs,
+        signal,
+        waitForReady: true,
+        silent: true,
+        storeHistory: false,
+        captureRichOutputs: false
+      });
+      this.touchUtilityKernelIdleTimer();
+      if (retryExec.errorName) {
+        throw new AiToolError(
+          "INTERNAL_ERROR",
+          `\u8FDC\u7AEF\u8F85\u52A9\u811A\u672C\u6267\u884C\u5F02\u5E38\uFF1A${retryExec.errorName}: ${retryExec.errorValue ?? ""}`
+        );
+      }
+      return parseMarkedJsonOutput(retryExec.stdout);
+    }
+  }
+  async syncKernelCwdBestEffort(client, kernelId, remoteDir, signal, waitForReady = false) {
+    const normalized = normalizeRemotePath(remoteDir);
+    if (!normalized) {
+      return;
+    }
+    const targetDir = toWorkingAbsPath(normalized);
+    const payload = encodePythonJsonPayload({ targetDir });
+    const code = [
+      "import base64, json, os, sys",
+      `__kc_d = ${payload}["targetDir"]`,
+      "if os.path.isdir(__kc_d):",
+      "    os.chdir(__kc_d)",
+      "    if __kc_d not in sys.path:",
+      "        sys.path.insert(0, __kc_d)"
+    ].join("\n");
+    try {
+      await client.executeInKernel(kernelId, code, {
+        timeoutMs: 15e3,
+        signal,
+        waitForReady,
+        silent: true,
+        storeHistory: false
+      });
+    } catch (error62) {
+      this.deps.log(`[AI] \u540C\u6B65\u5185\u6838\u5DE5\u4F5C\u76EE\u5F55\u8DF3\u8FC7: ${shortError(error62)}`);
+    }
+  }
+  assertScriptOk(res) {
+    if (res && res.ok) {
+      return;
+    }
+    const code = res?.code;
+    const message = res?.message || "\u8FDC\u7AEF\u811A\u672C\u6267\u884C\u5931\u8D25";
+    if (code === "NOT_FOUND" || code === "OUT_OF_SCOPE" || code === "INVALID_ARGS" || code === "BINARY_FILE" || code === "FORBIDDEN") {
+      throw new AiToolError(code, message);
+    }
+    throw new AiToolError("INTERNAL_ERROR", message);
+  }
+  touchExecutionKernelIdleTimer() {
+    if (this.execIdleTimer) {
+      clearTimeout(this.execIdleTimer);
+    }
+    if (this.disposed || !this.executionKernelId) {
+      return;
+    }
+    const delayMs = this.deps.executionKernelIdleMs ?? DEFAULT_EXEC_KERNEL_IDLE_MS;
+    this.execIdleTimer = setTimeout(() => {
+      this.execIdleTimer = void 0;
+      void this.reapKernel("execution");
+    }, delayMs);
+    this.execIdleTimer.unref?.();
+  }
+  touchUtilityKernelIdleTimer() {
+    if (this.utilityIdleTimer) {
+      clearTimeout(this.utilityIdleTimer);
+    }
+    if (this.disposed || !this.utilityKernelId) {
+      return;
+    }
+    const delayMs = this.deps.utilityKernelIdleMs ?? DEFAULT_UTILITY_KERNEL_IDLE_MS;
+    this.utilityIdleTimer = setTimeout(() => {
+      this.utilityIdleTimer = void 0;
+      void this.reapKernel("utility");
+    }, delayMs);
+    this.utilityIdleTimer.unref?.();
+  }
+  clearTimers() {
+    if (this.execIdleTimer) {
+      clearTimeout(this.execIdleTimer);
+      this.execIdleTimer = void 0;
+    }
+    if (this.utilityIdleTimer) {
+      clearTimeout(this.utilityIdleTimer);
+      this.utilityIdleTimer = void 0;
+    }
+  }
+  async reapKernel(kind) {
+    const id = kind === "execution" ? this.executionKernelId : this.utilityKernelId;
+    const url2 = this.lastServerUrl;
+    if (!id || !url2) {
+      return;
+    }
+    if (kind === "execution") {
+      this.executionKernelId = void 0;
+    } else {
+      this.utilityKernelId = void 0;
+    }
+    const client = this.deps.createClient(url2);
+    try {
+      await client.deleteKernel(id);
+      this.deps.log(`[AI] \u7A7A\u95F2\u81EA\u52A8\u56DE\u6536\u8FDC\u7AEF\u5185\u6838 (${kind}): ${id}`);
+    } catch {
+    } finally {
+      await client.dispose().catch(() => void 0);
+    }
+  }
+  async withClient(action) {
+    if (this.deps.isManuallyDisconnected?.()) {
+      throw new AiToolError("NOT_CONNECTED", "\u5DF2\u624B\u52A8\u65AD\u5F00 Kaggle \u8FDE\u63A5\u3002", {
+        hint: "\u8BF7\u5728 VS Code \u7684 Kaggle Connector \u4FA7\u680F\u70B9\u51FB\u201C\u8FDE\u63A5\u201D\u6062\u590D\u4F1A\u8BDD\u540E\u518D\u91CD\u8BD5\u3002"
+      });
+    }
+    const url2 = await this.deps.loadServerUrl() ?? "";
+    if (!url2) {
+      throw new AiToolError("NOT_CONNECTED", "\u5C1A\u672A\u8BBE\u7F6E Kaggle Jupyter URL\u3002", {
+        hint: "\u8BF7\u5148\u5728 VS Code \u7684 Kaggle Connector \u4FA7\u680F\u7C98\u8D34\u8FD0\u884C\u4E2D\u7684 Jupyter URL \u5E76\u8FDE\u63A5\u3002"
+      });
+    }
+    if (this.lastServerUrl && this.lastServerUrl !== url2) {
+      this.clearTimers();
+      this.executionKernelId = void 0;
+      this.utilityKernelId = void 0;
+    }
+    this.lastServerUrl = url2;
+    const client = this.deps.createClient(url2);
+    try {
+      return await action(client);
+    } catch (error62) {
+      if (isConnectionError(error62)) {
+        this.deps.onConnectionError?.(error62);
+      }
+      throw error62;
+    } finally {
+      await client.dispose().catch(() => void 0);
+    }
+  }
+};
+function toWorkingAbsPath(relativePath) {
+  const normalized = normalizeRemotePath(relativePath);
+  return normalized ? `${KAGGLE_WORKING_ROOT}/${normalized}` : KAGGLE_WORKING_ROOT;
+}
+function formatRichExecutionPayload(execResult, options) {
+  let truncated = false;
+  const clip = (raw) => {
+    const clean = stripAnsiCodes(raw);
+    if (clean.length <= options.maxOutputChars) {
+      return clean;
+    }
+    truncated = true;
+    return `${clean.slice(0, options.maxOutputChars)}
+...[truncated ${clean.length - options.maxOutputChars} chars]`;
+  };
+  const stdout = clip(execResult.stdout ?? "");
+  const stderr = clip(execResult.stderr ?? "");
+  const resultTexts = [];
+  for (const out of execResult.outputs ?? []) {
+    if (out.outputType === "execute_result" && out.data && out.data["text/plain"] !== void 0) {
+      resultTexts.push(clip(joinJupyterText(out.data["text/plain"])));
+    }
+  }
+  const resultText = resultTexts.length > 0 ? resultTexts.join("\n") : void 0;
+  const error62 = execResult.errorName ? {
+    name: execResult.errorName,
+    value: stripAnsiCodes(execResult.errorValue ?? ""),
+    traceback: (execResult.traceback ?? []).map((line) => stripAnsiCodes(line))
+  } : void 0;
+  let images = [];
+  let omittedImages = [];
+  let totalImageBytes = options.existingImageBytes ?? 0;
+  let totalImageCount = 0;
+  for (const out of execResult.outputs ?? []) {
+    if ((out.outputType === "display_data" || out.outputType === "execute_result") && out.data && (out.data["image/png"] || out.data["image/jpeg"] || out.data["image/webp"])) {
+      totalImageCount += 1;
+    }
+  }
+  if (options.returnImages && execResult.outputs && execResult.outputs.length > 0) {
+    const extracted = extractImagesFromRichOutputs(execResult.outputs, {
+      maxImages: options.maxImages,
+      cellIndex: options.cellIndex,
+      existingCount: options.existingImageCount ?? 0,
+      existingBytes: options.existingImageBytes ?? 0
+    });
+    images = extracted.images;
+    omittedImages = extracted.omittedImages;
+    totalImageBytes = extracted.totalBytes;
+  }
+  return {
+    ok: !error62,
+    stdout,
+    stderr,
+    resultText,
+    error: error62,
+    truncated,
+    totalImageCount,
+    images,
+    omittedImages,
+    totalImageBytes
+  };
+}
+function requiredString(value, field) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new AiToolError("INVALID_ARGS", `${field} \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u3002`);
+  }
+  return value.trim();
+}
+function optionalString(value, field) {
+  if (value === void 0 || value === null) {
+    return void 0;
+  }
+  if (typeof value !== "string") {
+    throw new AiToolError("INVALID_ARGS", `${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u3002`);
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : void 0;
+}
+function optionalBoolean(value, field) {
+  if (value === void 0 || value === null) {
+    return void 0;
+  }
+  if (typeof value !== "boolean") {
+    throw new AiToolError("INVALID_ARGS", `${field} \u5FC5\u987B\u662F\u5E03\u5C14\u503C\u3002`);
+  }
+  return value;
+}
+function optionalNumber(value, field) {
+  if (value === void 0 || value === null) {
+    return void 0;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new AiToolError("INVALID_ARGS", `${field} \u5FC5\u987B\u662F\u6709\u6548\u6570\u5B57\u3002`);
+  }
+  return value;
+}
+function optionalStringArray(value, field) {
+  if (value === void 0 || value === null) {
+    return void 0;
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new AiToolError("INVALID_ARGS", `${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4\u3002`);
+  }
+  return value.map((item) => item.trim()).filter(Boolean);
+}
+function optionalNumberArray(value, field) {
+  if (value === void 0 || value === null) {
+    return void 0;
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "number" || !Number.isFinite(item))) {
+    throw new AiToolError("INVALID_ARGS", `${field} \u5FC5\u987B\u662F\u6570\u5B57\u6570\u7EC4\u3002`);
+  }
+  return value;
+}
+function optionalStringRecord(value, field) {
+  if (value === void 0 || value === null) {
+    return void 0;
+  }
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new AiToolError("INVALID_ARGS", `${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u952E\u503C\u5BF9\u5BF9\u8C61\u3002`);
+  }
+  const result = {};
+  for (const [k, v] of Object.entries(value)) {
+    result[k] = String(v);
+  }
+  return result;
+}
+function optionalPathRoot(value) {
+  if (value === void 0 || value === null) {
+    return void 0;
+  }
+  if (value === "remoteDir" || value === "jupyterRoot") {
+    return value;
+  }
+  throw new AiToolError("INVALID_ARGS", `\u65E0\u6548\u7684 pathRoot "${String(value)}"\u3002`);
+}
+function optionalKernelTarget(target, kernelId) {
+  if (typeof kernelId === "string" && kernelId.trim()) {
+    return "kernel";
+  }
+  if (target === void 0 || target === null || target === "ai") {
+    return "ai";
+  }
+  if (target === "primary" || target === "kernel") {
+    return target;
+  }
+  throw new AiToolError("INVALID_ARGS", `\u65E0\u6548\u7684 target \u53C2\u6570 "${String(target)}"\u3002`);
+}
+function clampInt(value, fallback, min, max) {
+  if (value === void 0 || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
 
 // node_modules/minimatch/dist/esm/index.js
 var import_brace_expansion = __toESM(require_brace_expansion(), 1);
@@ -44198,41 +46863,148 @@ var MAX_UPLOAD_WALK_DEPTH = 100;
 var AiRemoteFileOps = class {
   constructor(deps) {
     this.deps = deps;
+    this.kernelOps = new AiKernelOps({
+      loadServerUrl: deps.loadServerUrl,
+      createClient: deps.createClient,
+      isManuallyDisconnected: deps.isManuallyDisconnected,
+      checkRemoteEditorConflict: deps.checkRemoteEditorConflict,
+      onMutated: (event) => {
+        deps.onMutated?.(event);
+      },
+      onConnectionError: deps.onConnectionError,
+      log: deps.log
+    });
+  }
+  kernelOps;
+  async resetKernelSessions() {
+    await this.kernelOps.resetForSessionChange();
+  }
+  async dispose() {
+    await this.kernelOps.dispose();
   }
   async execute(toolName, args, signal) {
     const settings = this.deps.getSettings();
-    assertToolAllowed(toolName, settings.permissionMode);
+    const allowCodeExecution = Boolean(settings.allowCodeExecution);
+    assertToolAllowed(toolName, settings.permissionMode, args);
+    assertCodeExecutionAllowed(toolName, allowCodeExecution, args);
+    const kernelSettings = {
+      remoteDir: settings.remoteDir,
+      permissionMode: settings.permissionMode,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowCodeExecution,
+      maxReadBytes: settings.maxReadBytes
+    };
     switch (toolName) {
       case "kaggle_status":
-        return this.status(args);
+        return this.status(args, signal);
       case "kaggle_list_dir":
+        if (args.pathRoot === "kaggleInput") {
+          return this.kernelOps.listInput(args, signal);
+        }
         return this.listDir(args, settings, signal);
       case "kaggle_stat":
         return this.stat(args, settings, signal);
       case "kaggle_read_file":
+        if (args.tailLines !== void 0) {
+          return this.kernelOps.tailFile(
+            { ...args, lines: args.tailLines },
+            kernelSettings,
+            signal
+          );
+        }
         return this.readFile(args, settings, signal);
       case "kaggle_write_file":
         return this.writeFile(args, settings, signal);
       case "kaggle_edit_file":
         return this.editFile(args, settings, signal);
-      case "kaggle_mkdir":
-        return this.mkdir(args, settings, signal);
-      case "kaggle_move":
-        return this.move(args, settings, signal);
-      case "kaggle_copy":
-        return this.copy(args, settings, signal);
-      case "kaggle_delete":
-        return this.deletePath(args, settings, signal);
+      case "kaggle_fs_op":
+        return this.fsOp(args, settings, signal);
+      case "kaggle_search_files":
+        return this.kernelOps.searchFiles(args, kernelSettings, signal);
+      case "kaggle_inspect_data":
+        return this.kernelOps.inspectData(args, kernelSettings, signal);
       case "kaggle_upload":
+        if (args.dryRun === true) {
+          return this.diffSync(args, settings, signal);
+        }
         return this.upload(args, settings, signal);
       case "kaggle_download":
         return this.download(args, settings, signal);
+      case "kaggle_notebook":
+        return this.notebookOp(args, settings, kernelSettings, signal);
+      case "kaggle_run_code":
+        return this.kernelOps.runCode(args, kernelSettings, signal);
+      case "kaggle_run_shell":
+        return this.kernelOps.runShell(args, kernelSettings, signal);
+      case "kaggle_job":
+        return this.jobOp(args, kernelSettings, signal);
+      case "kaggle_kernel":
+        return this.kernelOp(args, kernelSettings, signal);
     }
   }
-  async status(args) {
+  async fsOp(args, settings, signal) {
+    const action = requireString(args.action, "action");
+    switch (action) {
+      case "mkdir":
+        return this.mkdir(args, settings, signal);
+      case "move":
+        return this.move(args, settings, signal);
+      case "copy":
+        return this.copy(args, settings, signal);
+      case "delete":
+        return this.deletePath(args, settings, signal);
+      default:
+        throw new AiToolError("INVALID_ARGS", `\u4E0D\u652F\u6301\u7684 fs_op action "${action}"\u3002`);
+    }
+  }
+  async notebookOp(args, settings, kernelSettings, signal) {
+    const action = requireString(args.action, "action");
+    switch (action) {
+      case "get":
+        return this.notebookGetCells(args, settings, signal);
+      case "edit":
+        return this.notebookEditCell(args, settings, signal);
+      case "run":
+        return this.kernelOps.runNotebookCells(args, kernelSettings, signal);
+      default:
+        throw new AiToolError("INVALID_ARGS", `\u4E0D\u652F\u6301\u7684 notebook action "${action}"\u3002`);
+    }
+  }
+  async jobOp(args, kernelSettings, signal) {
+    const action = requireString(args.action, "action");
+    switch (action) {
+      case "start":
+        return this.kernelOps.startJob(args, kernelSettings, signal);
+      case "list":
+        return this.kernelOps.jobLogs({ ...args, jobId: void 0 }, kernelSettings, signal);
+      case "logs":
+        requireString(args.jobId, "jobId");
+        return this.kernelOps.jobLogs(args, kernelSettings, signal);
+      case "stop":
+        return this.kernelOps.stopJob(args, signal);
+      default:
+        throw new AiToolError("INVALID_ARGS", `\u4E0D\u652F\u6301\u7684 job action "${action}"\u3002`);
+    }
+  }
+  async kernelOp(args, kernelSettings, signal) {
+    const action = requireString(args.action, "action");
+    if (action === "list") {
+      return this.kernelOps.listKernels(signal);
+    }
+    if (action === "interrupt" || action === "restart" || action === "shutdown") {
+      return this.kernelOps.controlKernel(args, kernelSettings, signal);
+    }
+    throw new AiToolError("INVALID_ARGS", `\u4E0D\u652F\u6301\u7684 kernel action "${action}"\u3002`);
+  }
+  async status(args, signal) {
     const settings = this.deps.getSettings();
+    const allowCodeExecution = Boolean(settings.allowCodeExecution);
+    const activeAiKernelId = this.kernelOps.getActiveAiKernelId();
+    const metricsAvailable = Boolean(this.deps.getMetricsState?.().snapshot);
     const url2 = await this.deps.loadServerUrl() ?? "";
-    const freshProbe = optionalBoolean(args.freshProbe, "freshProbe") ?? false;
+    const freshProbe = optionalBoolean2(args.freshProbe, "freshProbe") ?? false;
+    const refreshMetrics = optionalBoolean2(args.refreshMetrics, "refreshMetrics") ?? false;
+    const includeMetrics = (optionalBoolean2(args.includeMetrics, "includeMetrics") ?? false) || refreshMetrics;
     const workspaceRoots = [...this.deps.getWorkspaceRoots()];
     if (!url2) {
       return {
@@ -44241,43 +47013,139 @@ var AiRemoteFileOps = class {
         remoteDir: settings.remoteDir,
         permissionMode: settings.permissionMode,
         allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+        allowCodeExecution,
         maxReadBytes: clampAiMaxReadBytes(settings.maxReadBytes),
         workspaceRoots,
+        activeAiKernelId,
+        metricsAvailable,
         hint: "\u5C1A\u672A\u5728 VS Code \u4FA7\u680F\u914D\u7F6E Kaggle Jupyter URL\u3002"
+      };
+    }
+    if (this.deps.isManuallyDisconnected?.()) {
+      return {
+        connected: false,
+        urlConfigured: true,
+        serverUrl: displayServerUrl(url2),
+        remoteDir: settings.remoteDir,
+        permissionMode: settings.permissionMode,
+        allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+        allowCodeExecution,
+        maxReadBytes: clampAiMaxReadBytes(settings.maxReadBytes),
+        workspaceRoots,
+        activeAiKernelId,
+        metricsAvailable: false,
+        likelyExpired: false,
+        error: "\u5DF2\u624B\u52A8\u65AD\u5F00 Kaggle \u8FDE\u63A5\uFF0C\u8BF7\u5728 VS Code \u4FA7\u680F\u91CD\u65B0\u8FDE\u63A5\u3002"
       };
     }
     const probe = await this.deps.probeSession(url2, { fresh: freshProbe });
     this.deps.log(`[AI] status freshProbe=${freshProbe} alive=${probe.alive}`);
-    return {
+    const base = {
       connected: probe.alive,
       urlConfigured: true,
       serverUrl: displayServerUrl(url2),
       remoteDir: settings.remoteDir,
       permissionMode: settings.permissionMode,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowCodeExecution,
       maxReadBytes: clampAiMaxReadBytes(settings.maxReadBytes),
       workspaceRoots,
+      activeAiKernelId,
+      metricsAvailable,
       likelyExpired: probe.alive ? false : probe.likelyExpired,
       error: probe.alive ? void 0 : probe.error ? shortError(probe.error) : "\u8FDE\u63A5\u4E0D\u53EF\u7528"
     };
+    if (includeMetrics && probe.alive) {
+      base.metrics = await this.getMetrics({ refresh: refreshMetrics }, signal);
+    }
+    return base;
+  }
+  async getMetrics(args, signal) {
+    if (this.deps.isManuallyDisconnected?.()) {
+      throw new AiToolError("NOT_CONNECTED", "\u5DF2\u624B\u52A8\u65AD\u5F00 Kaggle \u8FDE\u63A5\u3002", {
+        hint: "\u8BF7\u5728 VS Code \u7684 Kaggle Connector \u4FA7\u680F\u70B9\u51FB\u201C\u8FDE\u63A5\u201D\u6062\u590D\u4F1A\u8BDD\u540E\u518D\u91CD\u8BD5\u3002"
+      });
+    }
+    const url2 = await this.deps.loadServerUrl() ?? "";
+    if (!url2) {
+      throw new AiToolError("NOT_CONNECTED", "\u5C1A\u672A\u8BBE\u7F6E Kaggle Jupyter URL\u3002", {
+        hint: "\u8BF7\u5148\u5728 VS Code \u7684 Kaggle Connector \u4FA7\u680F\u7C98\u8D34\u8FD0\u884C\u4E2D\u7684 Jupyter URL \u5E76\u8FDE\u63A5\u3002"
+      });
+    }
+    const refresh = optionalBoolean2(args.refresh, "refresh") ?? false;
+    const snap = this.deps.getMetricsSnapshot ? await this.deps.getMetricsSnapshot({ refresh, signal }) : this.deps.getMetricsState?.().snapshot;
+    const monitorState = this.deps.getMetricsState?.();
+    if (!snap) {
+      return {
+        connected: this.deps.isConnected(),
+        available: false,
+        status: monitorState?.status ?? "idle",
+        lastError: monitorState?.lastError,
+        hint: "\u6682\u672A\u91C7\u96C6\u5230\u8FD0\u884C\u72B6\u6001\u5FEB\u7167\uFF0C\u8BF7\u786E\u8BA4 Kaggle \u4F1A\u8BDD\u5DF2\u8FDE\u63A5\u540E\u4F20 refresh: true \u91CD\u8BD5\u3002"
+      };
+    }
+    const KAGGLE_MAX_SESSION_MS = 12 * 60 * 60 * 1e3;
+    const sessionDurationMs = snap.sessionDurationMs;
+    const estimatedRemainingMs = typeof sessionDurationMs === "number" ? Math.max(0, KAGGLE_MAX_SESSION_MS - sessionDurationMs) : void 0;
+    this.deps.log(`[AI] get_metrics refresh=${refresh} source=${snap.source} gpus=${snap.gpus.length}`);
+    return {
+      connected: this.deps.isConnected(),
+      available: true,
+      collectedAt: snap.collectedAt,
+      source: snap.source,
+      startedAt: snap.startedAt,
+      sessionDurationMs,
+      estimatedRemainingMs,
+      kernelsCount: snap.kernelsCount,
+      cpu: snap.cpu ? {
+        percent: snap.cpu.percent,
+        coresUsed: snap.cpu.coresUsed,
+        limitCores: snap.cpu.limitCores,
+        source: snap.cpu.source
+      } : void 0,
+      ram: snap.ram ? {
+        workingSetBytes: snap.ram.workingSetBytes,
+        limitBytes: snap.ram.limitBytes,
+        freeBytes: Math.max(0, snap.ram.limitBytes - snap.ram.workingSetBytes),
+        usedPercent: snap.ram.limitBytes > 0 ? Number((snap.ram.workingSetBytes / snap.ram.limitBytes * 100).toFixed(1)) : void 0,
+        source: snap.ram.source
+      } : void 0,
+      disk: snap.disk ? {
+        path: snap.disk.path,
+        usedBytes: snap.disk.usedBytes,
+        totalBytes: snap.disk.totalBytes,
+        freeBytes: Math.max(0, snap.disk.totalBytes - snap.disk.usedBytes),
+        usedPercent: snap.disk.totalBytes > 0 ? Number((snap.disk.usedBytes / snap.disk.totalBytes * 100).toFixed(1)) : void 0
+      } : void 0,
+      gpus: snap.gpus.map((gpu) => ({
+        index: gpu.index,
+        name: gpu.name,
+        utilPercent: gpu.utilPercent,
+        memUsedMiB: gpu.memUsedMiB,
+        memTotalMiB: gpu.memTotalMiB,
+        memFreeMiB: typeof gpu.memTotalMiB === "number" && typeof gpu.memUsedMiB === "number" ? Math.max(0, gpu.memTotalMiB - gpu.memUsedMiB) : void 0,
+        tempC: gpu.tempC
+      })),
+      tpuDetected: Boolean(snap.tpuDetected)
+    };
   }
   async listDir(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
-    const inputPath = optionalString(args.path, "path");
-    const recursive2 = optionalBoolean(args.recursive, "recursive") ?? false;
-    const maxDepth = clampInt(
-      optionalNumber(args.maxDepth, "maxDepth"),
+    const pathRoot = optionalPathRoot2(args.pathRoot);
+    const inputPath = optionalString2(args.path, "path");
+    const recursive2 = optionalBoolean2(args.recursive, "recursive") ?? false;
+    const maxDepth = clampInt2(
+      optionalNumber2(args.maxDepth, "maxDepth"),
       recursive2 ? 2 : 1,
       1,
       MAX_LIST_DEPTH
     );
-    const maxEntries = clampInt(
-      optionalNumber(args.maxEntries, "maxEntries"),
+    const maxEntries = clampInt2(
+      optionalNumber2(args.maxEntries, "maxEntries"),
       DEFAULT_LIST_ENTRIES,
       1,
       MAX_LIST_ENTRIES
     );
-    const includeSystem = optionalBoolean(args.includeSystem, "includeSystem") ?? false;
+    const includeSystem = optionalBoolean2(args.includeSystem, "includeSystem") ?? false;
     const targetPath = resolveScopedRemotePath(inputPath, {
       remoteDir: settings.remoteDir,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
@@ -44338,7 +47206,7 @@ var AiRemoteFileOps = class {
     });
   }
   async stat(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const inputPath = requireString(args.path, "path");
     const targetPath = resolveScopedRemotePath(inputPath, {
       remoteDir: settings.remoteDir,
@@ -44353,12 +47221,12 @@ var AiRemoteFileOps = class {
     });
   }
   async readFile(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const inputPath = requireString(args.path, "path");
     const startLine = optionalPositiveInt(args.startLine, "startLine");
     const endLine = optionalPositiveInt(args.endLine, "endLine");
     const requestedMaxBytes = optionalPositiveInt(args.maxBytes, "maxBytes");
-    const stripOutputs = optionalBoolean(args.stripOutputs, "stripOutputs") ?? true;
+    const stripOutputs = optionalBoolean2(args.stripOutputs, "stripOutputs") ?? true;
     const maxReadBytes = clampAiMaxReadBytes(settings.maxReadBytes);
     const effectiveMaxBytes = requestedMaxBytes !== void 0 ? Math.min(Math.max(1024, requestedMaxBytes), maxReadBytes) : maxReadBytes;
     const targetPath = resolveScopedRemotePath(inputPath, {
@@ -44435,15 +47303,15 @@ var AiRemoteFileOps = class {
     });
   }
   async writeFile(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const inputPath = requireString(args.path, "path");
     if (typeof args.content !== "string") {
       throw new AiToolError("INVALID_ARGS", "content \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u3002");
     }
     const content = args.content;
-    const overwrite = optionalBoolean(args.overwrite, "overwrite") ?? false;
-    const createParents = optionalBoolean(args.createParents, "createParents") ?? true;
-    const expectedMtime = optionalNumber(args.expectedMtime, "expectedMtime");
+    const overwrite = optionalBoolean2(args.overwrite, "overwrite") ?? false;
+    const createParents = optionalBoolean2(args.createParents, "createParents") ?? true;
+    const expectedMtime = optionalNumber2(args.expectedMtime, "expectedMtime");
     const targetPath = resolveScopedRemotePath(inputPath, {
       remoteDir: settings.remoteDir,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
@@ -44517,9 +47385,9 @@ var AiRemoteFileOps = class {
     });
   }
   async editFile(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const inputPath = requireString(args.path, "path");
-    const expectedMtime = optionalNumber(args.expectedMtime, "expectedMtime");
+    const expectedMtime = optionalNumber2(args.expectedMtime, "expectedMtime");
     const edits = parseEditOperations(args);
     const targetPath = resolveScopedRemotePath(inputPath, {
       remoteDir: settings.remoteDir,
@@ -44579,7 +47447,7 @@ var AiRemoteFileOps = class {
     });
   }
   async mkdir(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const inputPath = requireString(args.path, "path");
     const targetPath = resolveScopedRemotePath(inputPath, {
       remoteDir: settings.remoteDir,
@@ -44613,11 +47481,11 @@ var AiRemoteFileOps = class {
     });
   }
   async move(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const fromInput = requireString(args.from, "from");
     const toInput = requireString(args.to, "to");
-    const overwrite = optionalBoolean(args.overwrite, "overwrite") ?? false;
-    const createParents = optionalBoolean(args.createParents, "createParents") ?? true;
+    const overwrite = optionalBoolean2(args.overwrite, "overwrite") ?? false;
+    const createParents = optionalBoolean2(args.createParents, "createParents") ?? true;
     const from = resolveScopedRemotePath(fromInput, {
       remoteDir: settings.remoteDir,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
@@ -44651,7 +47519,7 @@ var AiRemoteFileOps = class {
         if (!overwrite) {
           throw new AiToolError("CONFLICT", `\u76EE\u6807\u8DEF\u5F84 "${to}" \u5DF2\u5B58\u5728\uFF0C\u4E14 overwrite \u4E3A false\u3002`);
         }
-        assertToolAllowed("kaggle_delete", settings.permissionMode);
+        assertToolAllowed("kaggle_fs_op", settings.permissionMode, { action: "delete" });
         assertDeletableRemotePath(to, settings.remoteDir);
         await deleteRemotePath(
           client,
@@ -44692,11 +47560,11 @@ var AiRemoteFileOps = class {
     });
   }
   async copy(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const fromInput = requireString(args.from, "from");
     const toInput = requireString(args.to, "to");
-    const overwrite = optionalBoolean(args.overwrite, "overwrite") ?? false;
-    const createParents = optionalBoolean(args.createParents, "createParents") ?? true;
+    const overwrite = optionalBoolean2(args.overwrite, "overwrite") ?? false;
+    const createParents = optionalBoolean2(args.createParents, "createParents") ?? true;
     const from = resolveScopedRemotePath(fromInput, {
       remoteDir: settings.remoteDir,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
@@ -44726,7 +47594,7 @@ var AiRemoteFileOps = class {
         if (!overwrite) {
           throw new AiToolError("CONFLICT", `\u76EE\u6807\u8DEF\u5F84 "${to}" \u5DF2\u5B58\u5728\uFF0C\u4E14 overwrite \u4E3A false\u3002`);
         }
-        assertToolAllowed("kaggle_delete", settings.permissionMode);
+        assertToolAllowed("kaggle_fs_op", settings.permissionMode, { action: "delete" });
         assertDeletableRemotePath(to, settings.remoteDir);
         await deleteRemotePath(
           client,
@@ -44787,9 +47655,9 @@ var AiRemoteFileOps = class {
     });
   }
   async deletePath(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const inputPath = requireString(args.path, "path");
-    const recursive2 = optionalBoolean(args.recursive, "recursive") ?? false;
+    const recursive2 = optionalBoolean2(args.recursive, "recursive") ?? false;
     const targetPath = resolveScopedRemotePath(inputPath, {
       remoteDir: settings.remoteDir,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
@@ -44854,21 +47722,21 @@ var AiRemoteFileOps = class {
       }
       rawLocalPaths.push(item);
     }
-    const pathRoot = optionalPathRoot(args.pathRoot);
-    const remoteTargetInput = optionalString(args.remoteTargetDir, "remoteTargetDir");
+    const pathRoot = optionalPathRoot2(args.pathRoot);
+    const remoteTargetInput = optionalString2(args.remoteTargetDir, "remoteTargetDir");
     const targetRemoteDir = resolveScopedRemotePath(remoteTargetInput, {
       remoteDir: settings.remoteDir,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
       allowEmptyAsRemoteDir: true,
       pathRoot
     });
-    const pathModeRaw = optionalString(args.pathMode, "pathMode");
+    const pathModeRaw = optionalString2(args.pathMode, "pathMode");
     if (pathModeRaw !== void 0 && pathModeRaw !== "workspaceRelative" && pathModeRaw !== "basename") {
       throw new AiToolError("INVALID_ARGS", "pathMode \u53EA\u652F\u6301 workspaceRelative \u6216 basename\u3002");
     }
     const pathMode = pathModeRaw ?? settings.pathMode;
-    const skipUnchanged = optionalBoolean(args.skipUnchanged, "skipUnchanged") ?? settings.skipUnchanged;
-    const conflictPolicyRaw = optionalString(args.conflictPolicy, "conflictPolicy") ?? "skipNewer";
+    const skipUnchanged = optionalBoolean2(args.skipUnchanged, "skipUnchanged") ?? settings.skipUnchanged;
+    const conflictPolicyRaw = optionalString2(args.conflictPolicy, "conflictPolicy") ?? "skipNewer";
     if (conflictPolicyRaw !== "skipNewer" && conflictPolicyRaw !== "overwrite" && conflictPolicyRaw !== "fail") {
       throw new AiToolError("INVALID_ARGS", "conflictPolicy \u53EA\u652F\u6301 skipNewer\u3001overwrite \u6216 fail\u3002");
     }
@@ -45199,10 +48067,10 @@ var AiRemoteFileOps = class {
     });
   }
   async download(args, settings, signal) {
-    const pathRoot = optionalPathRoot(args.pathRoot);
+    const pathRoot = optionalPathRoot2(args.pathRoot);
     const remoteInput = requireString(args.remotePath, "remotePath");
     const localInput = requireString(args.localPath, "localPath");
-    const overwrite = optionalBoolean(args.overwrite, "overwrite") ?? false;
+    const overwrite = optionalBoolean2(args.overwrite, "overwrite") ?? false;
     const remotePath = resolveScopedRemotePath(remoteInput, {
       remoteDir: settings.remoteDir,
       allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
@@ -45344,6 +48212,440 @@ var AiRemoteFileOps = class {
       };
     });
   }
+  async diffSync(args, settings, signal) {
+    const localPathsRaw = args.localPaths;
+    if (!Array.isArray(localPathsRaw) || localPathsRaw.length === 0) {
+      throw new AiToolError("INVALID_ARGS", "localPaths \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u6570\u7EC4\u3002");
+    }
+    const localInputs = localPathsRaw.map(
+      (item, idx) => requireString(item, `localPaths[${idx}]`)
+    );
+    const pathRoot = optionalPathRoot2(args.pathRoot);
+    const remoteTargetRaw = optionalString2(args.remoteTargetDir, "remoteTargetDir");
+    const pathModeRaw = optionalString2(args.pathMode, "pathMode");
+    const pathMode = pathModeRaw === "basename" || pathModeRaw === "workspaceRelative" ? pathModeRaw : settings.pathMode;
+    const includeRemoteOnly = optionalBoolean2(args.includeRemoteOnly, "includeRemoteOnly") ?? false;
+    const targetRemoteDir = resolveScopedRemotePath(remoteTargetRaw, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: true,
+      pathRoot
+    });
+    const workspaceRoots = this.deps.getWorkspaceRoots();
+    const resolvedSelections = [];
+    const failures = [];
+    let skipped = 0;
+    for (const input2 of localInputs) {
+      const scoped = await resolveScopedLocalPath(input2, workspaceRoots, (p) => fs2.realpath(p));
+      let stat2;
+      try {
+        stat2 = await fs2.lstat(scoped.resolvedPath);
+      } catch (error62) {
+        failures.push({
+          localPath: scoped.resolvedPath,
+          error: `\u8BFB\u53D6\u672C\u5730\u8DEF\u5F84\u5931\u8D25\uFF1A${error62 instanceof Error ? error62.message : String(error62)}`
+        });
+        continue;
+      }
+      if (stat2.isSymbolicLink() || !stat2.isDirectory() && !stat2.isFile()) {
+        skipped += 1;
+        continue;
+      }
+      resolvedSelections.push({
+        localPath: scoped.resolvedPath,
+        workspaceRoot: scoped.workspaceRoot,
+        isDirectory: stat2.isDirectory()
+      });
+    }
+    resolvedSelections.sort((a, b) => {
+      const order = Number(a.isDirectory) - Number(b.isDirectory);
+      return order !== 0 ? order : a.localPath.localeCompare(b.localPath);
+    });
+    const collectedFiles = [];
+    for (const sel of resolvedSelections) {
+      if (!sel.isDirectory) {
+        const stat2 = await fs2.stat(sel.localPath);
+        collectedFiles.push({
+          localPath: sel.localPath,
+          selectionRootPath: sel.localPath,
+          selectionIsDirectory: false,
+          workspaceRoot: sel.workspaceRoot,
+          size: stat2.size,
+          mtime: stat2.mtimeMs
+        });
+        continue;
+      }
+      await walkLocalDir(
+        sel.localPath,
+        sel.localPath,
+        sel.workspaceRoot,
+        settings.exclude,
+        0,
+        collectedFiles,
+        failures,
+        (count) => {
+          skipped += count;
+        },
+        signal
+      );
+    }
+    const uniqueFiles = /* @__PURE__ */ new Map();
+    for (const file2 of collectedFiles) {
+      if (!uniqueFiles.has(file2.localPath)) {
+        uniqueFiles.set(file2.localPath, file2);
+      }
+    }
+    const plans = [];
+    const remoteOwners = /* @__PURE__ */ new Map();
+    const maxBytes = settings.maxFileSizeMB > 0 ? settings.maxFileSizeMB * 1024 * 1024 : 0;
+    for (const file2 of uniqueFiles.values()) {
+      const base = selectionRemoteBase({
+        localPath: file2.selectionRootPath,
+        isDirectory: file2.selectionIsDirectory,
+        workspaceRoot: file2.workspaceRoot,
+        mode: pathMode
+      });
+      const relative2 = file2.selectionIsDirectory ? childRemoteBase(base, file2.selectionRootPath, file2.localPath) : base;
+      const remotePath = joinRemotePath(targetRemoteDir, relative2);
+      if (!remotePath) {
+        failures.push({ localPath: file2.localPath, error: "\u8BA1\u7B97\u51FA\u7684\u8FDC\u7AEF\u8DEF\u5F84\u4E3A\u7A7A" });
+        continue;
+      }
+      if (!settings.allowOutsideRemoteDir && settings.remoteDir && !isRemoteInsideOrEqual(settings.remoteDir, remotePath)) {
+        failures.push({
+          localPath: file2.localPath,
+          remotePath,
+          error: `\u76EE\u6807\u8DEF\u5F84\u8D85\u51FA\u5141\u8BB8\u7684\u5DE5\u4F5C\u76EE\u5F55 "${settings.remoteDir}"`
+        });
+        continue;
+      }
+      if (maxBytes > 0 && file2.size > maxBytes) {
+        failures.push({
+          localPath: file2.localPath,
+          remotePath,
+          error: `\u6587\u4EF6\u5927\u5C0F\u8D85\u8FC7\u4E0A\u9650 ${settings.maxFileSizeMB} MB`
+        });
+        continue;
+      }
+      const owner = remoteOwners.get(remotePath);
+      if (owner) {
+        failures.push({
+          localPath: file2.localPath,
+          remotePath,
+          error: `\u8FDC\u7AEF\u8DEF\u5F84\u51B2\u7A81\uFF1A\u5DF2\u88AB ${owner} \u5360\u7528`
+        });
+        continue;
+      }
+      const editorConflict = this.deps.checkRemoteEditorConflict?.(remotePath);
+      if (editorConflict) {
+        failures.push({
+          localPath: file2.localPath,
+          remotePath,
+          error: editorConflict
+        });
+        continue;
+      }
+      remoteOwners.set(remotePath, file2.localPath);
+      plans.push({
+        localPath: file2.localPath,
+        remotePath,
+        size: file2.size,
+        mtime: file2.mtime
+      });
+    }
+    return this.withClient(async (client) => {
+      const toUpload = [];
+      const unchanged = [];
+      const remoteNewer = [];
+      const dirCache = /* @__PURE__ */ new Map();
+      for (const plan of plans) {
+        if (signal?.aborted) {
+          throw new KaggleError("cancelled", "\u5DEE\u5F02\u9884\u89C8\u5DF2\u53D6\u6D88");
+        }
+        const dir = dirnameRemotePath(plan.remotePath);
+        if (!dirCache.has(dir)) {
+          try {
+            const entries2 = await client.listDirectory(dir, signal, { hash: true });
+            dirCache.set(dir, new Map(entries2.map((entry) => [entry.name, entry])));
+          } catch (error62) {
+            if (isSessionError(error62) || error62 instanceof KaggleError && error62.kind === "cancelled") {
+              throw error62;
+            }
+            if (error62 instanceof KaggleError && error62.kind === "notFound") {
+              dirCache.set(dir, /* @__PURE__ */ new Map());
+            } else {
+              dirCache.set(dir, null);
+            }
+          }
+        }
+        const entries = dirCache.get(dir) ?? null;
+        if (!entries) {
+          toUpload.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            reason: "unknown",
+            localSize: plan.size
+          });
+          continue;
+        }
+        const remote = entries.get(remoteBasename(plan.remotePath));
+        if (!remote) {
+          toUpload.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            reason: "new",
+            localSize: plan.size
+          });
+          continue;
+        }
+        const clockOffsetMs = client.getClockOffsetMs();
+        const remoteMtime = typeof remote.lastModified === "number" ? remote.lastModified - clockOffsetMs : void 0;
+        const mtimeSuggestsUnchanged = remoteMtime === void 0 || remoteMtime >= plan.mtime - UPLOAD_MTIME_TOLERANCE_MS;
+        let localHash;
+        if (remote.hash && remote.hashAlgorithm && (remote.size === void 0 || remote.size === plan.size) && mtimeSuggestsUnchanged) {
+          localHash = await hashLocalDiskFile(plan.localPath, remote.hashAlgorithm).catch(
+            () => void 0
+          );
+        }
+        const decision = decideUpload({
+          localSize: plan.size,
+          localMtime: plan.mtime,
+          remote,
+          localHash,
+          clockOffsetMs
+        });
+        if (decision === "unchanged") {
+          unchanged.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            size: plan.size
+          });
+        } else if (decision === "remoteNewer") {
+          remoteNewer.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            localSize: plan.size,
+            remoteSize: remote.size,
+            localMtime: Math.round(plan.mtime),
+            remoteMtime: remoteMtime !== void 0 ? Math.round(remoteMtime) : void 0
+          });
+        } else if (decision === "remoteIsDirectory") {
+          failures.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            error: `\u8FDC\u7AEF\u540C\u8DEF\u5F84\u5DF2\u5B58\u5728\u76EE\u5F55\uFF1A${plan.remotePath}`
+          });
+        } else {
+          toUpload.push({
+            localPath: plan.localPath,
+            remotePath: plan.remotePath,
+            reason: "modified",
+            localSize: plan.size,
+            remoteSize: remote.size
+          });
+        }
+      }
+      let remoteOnly;
+      let remoteOnlyTruncated = false;
+      if (includeRemoteOnly) {
+        remoteOnly = [];
+        const plannedSet = new Set(plans.map((p) => p.remotePath));
+        const walkRemote = async (dirPath, depth) => {
+          if (remoteOnly.length >= 500 || depth > 5) {
+            remoteOnlyTruncated = true;
+            return;
+          }
+          let entries;
+          try {
+            entries = await client.listDirectory(dirPath, signal);
+          } catch (error62) {
+            if (error62 instanceof KaggleError && error62.kind === "notFound") {
+              return;
+            }
+            throw error62;
+          }
+          for (const entry of entries) {
+            if (SYSTEM_ENTRIES.has(entry.name)) {
+              continue;
+            }
+            if (entry.type === "directory") {
+              await walkRemote(entry.path, depth + 1);
+            } else if (!plannedSet.has(entry.path)) {
+              remoteOnly.push({
+                path: entry.path,
+                size: entry.size,
+                lastModified: entry.lastModified
+              });
+              if (remoteOnly.length >= 500) {
+                remoteOnlyTruncated = true;
+                return;
+              }
+            }
+          }
+        };
+        await walkRemote(targetRemoteDir, 0);
+      }
+      this.deps.log(
+        `[AI] diff_sync target="${targetRemoteDir}" toUpload=${toUpload.length} unchanged=${unchanged.length} remoteNewer=${remoteNewer.length}`
+      );
+      return {
+        remoteTargetDir: targetRemoteDir,
+        summary: {
+          totalPlanned: plans.length,
+          toUpload: toUpload.length,
+          newFiles: toUpload.filter((i) => i.reason === "new").length,
+          modifiedFiles: toUpload.filter((i) => i.reason === "modified").length,
+          unknownFiles: toUpload.filter((i) => i.reason === "unknown").length,
+          unchanged: unchanged.length,
+          remoteNewer: remoteNewer.length,
+          remoteOnly: remoteOnly?.length ?? 0,
+          skipped,
+          failures: failures.length
+        },
+        toUpload,
+        unchanged,
+        remoteNewer,
+        remoteOnly,
+        remoteOnlyTruncated: includeRemoteOnly ? remoteOnlyTruncated : void 0,
+        failures
+      };
+    });
+  }
+  async notebookGetCells(args, settings, signal) {
+    const pathRoot = optionalPathRoot2(args.pathRoot);
+    const inputPath = requireString(args.path, "path");
+    const resolvedPath = resolveScopedRemotePath(inputPath, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: false,
+      pathRoot
+    });
+    const startIndex = optionalNumber2(args.startIndex, "startIndex");
+    const endIndex = optionalNumber2(args.endIndex, "endIndex");
+    const includeOutputs = optionalBoolean2(args.includeOutputs, "includeOutputs") ?? true;
+    const includeImages = optionalBoolean2(args.includeImages, "includeImages") ?? false;
+    const maxImages = optionalNumber2(args.maxImages, "maxImages");
+    let cellTypes;
+    if (args.cellTypes !== void 0) {
+      if (!Array.isArray(args.cellTypes)) {
+        throw new AiToolError("INVALID_ARGS", "cellTypes \u5FC5\u987B\u662F\u6570\u7EC4\u3002");
+      }
+      cellTypes = args.cellTypes.map((item) => {
+        if (item !== "code" && item !== "markdown" && item !== "raw") {
+          throw new AiToolError("INVALID_ARGS", `\u65E0\u6548\u7684 cellType "${String(item)}"\u3002`);
+        }
+        return item;
+      });
+    }
+    return this.withClient(async (client) => {
+      const meta3 = await fetchRemoteMeta(client, resolvedPath, settings.retryCount, signal);
+      if (!meta3.exists) {
+        throw new AiToolError("NOT_FOUND", `Notebook \u4E0D\u5B58\u5728\uFF1A${resolvedPath}`);
+      }
+      if (meta3.type === "directory") {
+        throw new AiToolError("INVALID_ARGS", `\u76EE\u6807 "${resolvedPath}" \u662F\u76EE\u5F55\u800C\u4E0D\u662F Notebook \u6587\u4EF6\u3002`);
+      }
+      const bytes = await withRetries(
+        () => client.readFile(resolvedPath, signal),
+        settings.retryCount,
+        signal
+      );
+      const doc = parseNotebookJson(bytes.toString("utf8"));
+      const summary = summarizeNotebookCells(doc, {
+        startIndex,
+        endIndex,
+        cellTypes,
+        includeOutputs,
+        includeImages,
+        maxImages
+      });
+      this.deps.log(
+        `[AI] notebook_get_cells path="${resolvedPath}" cells=${summary.returnedCells}/${summary.totalCells} images=${summary.images.length}`
+      );
+      const payload = {
+        path: resolvedPath,
+        lastModified: meta3.lastModified,
+        nbformat: summary.nbformat,
+        nbformatMinor: summary.nbformatMinor,
+        kernelName: summary.kernelName,
+        language: summary.language,
+        totalCells: summary.totalCells,
+        returnedCells: summary.returnedCells,
+        returnedImageCount: summary.images.length,
+        omittedImages: summary.omittedImages.length > 0 ? summary.omittedImages : void 0,
+        cells: summary.cells
+      };
+      return summary.images.length > 0 ? createRichToolResult(
+        payload,
+        summary.images.map((img) => ({ data: img.data, mimeType: img.mimeType }))
+      ) : payload;
+    });
+  }
+  async notebookEditCell(args, settings, signal) {
+    const pathRoot = optionalPathRoot2(args.pathRoot);
+    const inputPath = requireString(args.path, "path");
+    const resolvedPath = resolveScopedRemotePath(inputPath, {
+      remoteDir: settings.remoteDir,
+      allowOutsideRemoteDir: settings.allowOutsideRemoteDir,
+      allowEmptyAsRemoteDir: false,
+      pathRoot
+    });
+    const expectedMtime = optionalNumber2(args.expectedMtime, "expectedMtime");
+    if (!Array.isArray(args.operations) || args.operations.length === 0) {
+      throw new AiToolError("INVALID_ARGS", "operations \u5FC5\u987B\u662F\u975E\u7A7A\u6570\u7EC4\u3002");
+    }
+    const operations = parseNotebookCellEditOps(args.operations);
+    this.assertNoEditorConflict(resolvedPath);
+    return this.withClient(async (client) => {
+      const meta3 = await fetchRemoteMeta(client, resolvedPath, settings.retryCount, signal);
+      if (!meta3.exists) {
+        throw new AiToolError("NOT_FOUND", `Notebook \u4E0D\u5B58\u5728\uFF1A${resolvedPath}`);
+      }
+      if (meta3.type === "directory") {
+        throw new AiToolError("INVALID_ARGS", `\u76EE\u6807 "${resolvedPath}" \u662F\u76EE\u5F55\u800C\u4E0D\u662F Notebook \u6587\u4EF6\u3002`);
+      }
+      if (expectedMtime !== void 0 && meta3.lastModified !== void 0 && Math.abs(meta3.lastModified - expectedMtime) > 1e3) {
+        throw new AiToolError(
+          "CONFLICT",
+          `\u8FDC\u7AEF Notebook \u4FEE\u6539\u65F6\u95F4\uFF08${meta3.lastModified}\uFF09\u4E0E expectedMtime\uFF08${expectedMtime}\uFF09\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u4E2D\u6B62\u5199\u5165\u3002`,
+          { hint: '\u8BF7\u91CD\u65B0\u8C03\u7528 kaggle_notebook(action="get") \u8BFB\u53D6\u6700\u65B0\u5185\u5BB9\u540E\u518D\u4FEE\u6539\u3002' }
+        );
+      }
+      const bytes = await withRetries(
+        () => client.readFile(resolvedPath, signal),
+        settings.retryCount,
+        signal
+      );
+      const doc = parseNotebookJson(bytes.toString("utf8"));
+      const edited = applyNotebookCellEdits(doc, operations);
+      const serialized = serializeNotebookJson(edited.document);
+      const outBytes = Buffer.from(serialized, "utf8");
+      await withRetries(
+        () => client.putFile(resolvedPath, outBytes, signal),
+        settings.retryCount,
+        signal
+      );
+      this.deps.onMutated?.({
+        invalidate: [resolvedPath],
+        changedPaths: [resolvedPath]
+      });
+      const updatedMeta = await fetchRemoteMeta(client, resolvedPath, 0, signal).catch(
+        () => void 0
+      );
+      this.deps.log(
+        `[AI] notebook_edit_cell path="${resolvedPath}" ops=${edited.appliedOperations} totalCells=${edited.totalCells}`
+      );
+      return {
+        ok: true,
+        path: resolvedPath,
+        appliedOperations: edited.appliedOperations,
+        totalCells: edited.totalCells,
+        affectedIndices: edited.affectedIndices,
+        size: outBytes.length,
+        lastModified: updatedMeta?.lastModified
+      };
+    });
+  }
   assertNoEditorConflict(remotePath) {
     const conflict = this.deps.checkRemoteEditorConflict?.(remotePath);
     if (conflict) {
@@ -45354,6 +48656,11 @@ var AiRemoteFileOps = class {
     }
   }
   async withClient(action) {
+    if (this.deps.isManuallyDisconnected?.()) {
+      throw new AiToolError("NOT_CONNECTED", "\u5DF2\u624B\u52A8\u65AD\u5F00 Kaggle \u8FDE\u63A5\u3002", {
+        hint: "\u8BF7\u5728 VS Code \u7684 Kaggle Connector \u4FA7\u680F\u70B9\u51FB\u201C\u8FDE\u63A5\u201D\u6062\u590D\u4F1A\u8BDD\u540E\u518D\u91CD\u8BD5\u3002"
+      });
+    }
     const url2 = await this.deps.loadServerUrl() ?? "";
     if (!url2) {
       throw new AiToolError("NOT_CONNECTED", "\u5C1A\u672A\u8BBE\u7F6E Kaggle Jupyter URL\u3002", {
@@ -45542,11 +48849,11 @@ async function walkLocalDir(dirPath, selectionRootPath, workspaceRoot, excludes,
 }
 async function hashLocalDiskFile(localPath, algorithm) {
   const normalized = algorithm.trim().toLowerCase();
-  if (!(0, import_node_crypto4.getHashes)().includes(normalized)) {
+  if (!(0, import_node_crypto6.getHashes)().includes(normalized)) {
     return void 0;
   }
   const bytes = await fs2.readFile(localPath);
-  return (0, import_node_crypto4.createHash)(normalized).update(bytes).digest("hex");
+  return (0, import_node_crypto6.createHash)(normalized).update(bytes).digest("hex");
 }
 async function statLocalSafe(target) {
   try {
@@ -45562,6 +48869,62 @@ function parseIsoTimestamp(value) {
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : void 0;
 }
+function parseNotebookCellEditOps(rawOps) {
+  return rawOps.map((item, idx) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new AiToolError("INVALID_ARGS", `operations[${idx}] \u5FC5\u987B\u662F\u5BF9\u8C61\u3002`);
+    }
+    const r = item;
+    const action = requireString(r.action, `operations[${idx}].action`);
+    if (action === "replace") {
+      return {
+        action: "replace",
+        index: optionalNumber2(r.index, `operations[${idx}].index`),
+        cellId: optionalString2(r.cellId, `operations[${idx}].cellId`),
+        source: requireRawString(r.source, `operations[${idx}].source`),
+        cellType: r.cellType === "code" || r.cellType === "markdown" || r.cellType === "raw" ? r.cellType : void 0,
+        clearOutputs: optionalBoolean2(r.clearOutputs, `operations[${idx}].clearOutputs`)
+      };
+    }
+    if (action === "insert") {
+      return {
+        action: "insert",
+        index: optionalNumber2(r.index, `operations[${idx}].index`),
+        cellId: optionalString2(r.cellId, `operations[${idx}].cellId`),
+        source: requireRawString(r.source, `operations[${idx}].source`),
+        cellType: r.cellType === "code" || r.cellType === "markdown" || r.cellType === "raw" ? r.cellType : void 0
+      };
+    }
+    if (action === "delete") {
+      return {
+        action: "delete",
+        index: optionalNumber2(r.index, `operations[${idx}].index`),
+        cellId: optionalString2(r.cellId, `operations[${idx}].cellId`)
+      };
+    }
+    if (action === "move") {
+      const toIndex = optionalNumber2(r.toIndex, `operations[${idx}].toIndex`);
+      if (toIndex === void 0) {
+        throw new AiToolError("INVALID_ARGS", `operations[${idx}] (move) \u5FC5\u987B\u63D0\u4F9B toIndex\u3002`);
+      }
+      return {
+        action: "move",
+        fromIndex: optionalNumber2(r.fromIndex, `operations[${idx}].fromIndex`),
+        cellId: optionalString2(r.cellId, `operations[${idx}].cellId`),
+        toIndex
+      };
+    }
+    if (action === "clearOutputs") {
+      return {
+        action: "clearOutputs",
+        index: optionalNumber2(r.index, `operations[${idx}].index`),
+        cellId: optionalString2(r.cellId, `operations[${idx}].cellId`),
+        all: optionalBoolean2(r.all, `operations[${idx}].all`)
+      };
+    }
+    throw new AiToolError("INVALID_ARGS", `operations[${idx}] \u4E0D\u652F\u6301\u7684 action "${action}"\u3002`);
+  });
+}
 function parseEditOperations(args) {
   if (args.edits !== void 0) {
     if (!Array.isArray(args.edits) || args.edits.length === 0) {
@@ -45576,7 +48939,7 @@ function parseEditOperations(args) {
         oldText: requireString(record2.oldText, `edits[${idx}].oldText`, { allowWhitespaceOnly: true }),
         newText: requireRawString(record2.newText, `edits[${idx}].newText`),
         expectedMatches: optionalPositiveInt(record2.expectedMatches, `edits[${idx}].expectedMatches`),
-        replaceAll: optionalBoolean(record2.replaceAll, `edits[${idx}].replaceAll`)
+        replaceAll: optionalBoolean2(record2.replaceAll, `edits[${idx}].replaceAll`)
       };
     });
   }
@@ -45585,7 +48948,7 @@ function parseEditOperations(args) {
       oldText: requireString(args.oldText, "oldText", { allowWhitespaceOnly: true }),
       newText: requireRawString(args.newText, "newText"),
       expectedMatches: optionalPositiveInt(args.expectedMatches, "expectedMatches"),
-      replaceAll: optionalBoolean(args.replaceAll, "replaceAll")
+      replaceAll: optionalBoolean2(args.replaceAll, "replaceAll")
     }
   ];
 }
@@ -45604,7 +48967,7 @@ function requireRawString(value, field) {
   }
   return value;
 }
-function optionalString(value, field) {
+function optionalString2(value, field) {
   if (value === void 0) {
     return void 0;
   }
@@ -45613,7 +48976,7 @@ function optionalString(value, field) {
   }
   return value;
 }
-function optionalBoolean(value, field) {
+function optionalBoolean2(value, field) {
   if (value === void 0) {
     return void 0;
   }
@@ -45622,7 +48985,7 @@ function optionalBoolean(value, field) {
   }
   return value;
 }
-function optionalNumber(value, field) {
+function optionalNumber2(value, field) {
   if (value === void 0) {
     return void 0;
   }
@@ -45632,7 +48995,7 @@ function optionalNumber(value, field) {
   return value;
 }
 function optionalPositiveInt(value, field) {
-  const num = optionalNumber(value, field);
+  const num = optionalNumber2(value, field);
   if (num === void 0) {
     return void 0;
   }
@@ -45641,7 +49004,7 @@ function optionalPositiveInt(value, field) {
   }
   return num;
 }
-function optionalPathRoot(value) {
+function optionalPathRoot2(value) {
   if (value === void 0) {
     return void 0;
   }
@@ -45650,7 +49013,7 @@ function optionalPathRoot(value) {
   }
   throw new AiToolError("INVALID_ARGS", '\u53C2\u6570 pathRoot \u53EA\u652F\u6301 "remoteDir" \u6216 "jupyterRoot"\u3002');
 }
-function clampInt(value, fallback, min, max) {
+function clampInt2(value, fallback, min, max) {
   if (value === void 0) {
     return fallback;
   }
@@ -46485,6 +49848,10 @@ function getAiAllowOutsideRemoteDir() {
   const value = configuration().get("ai.allowOutsideRemoteDir", false);
   return typeof value === "boolean" ? value : false;
 }
+function getAiAllowCodeExecution() {
+  const value = configuration().get("ai.allowCodeExecution", false);
+  return typeof value === "boolean" ? value : false;
+}
 function getAiMaxReadBytes() {
   return clampAiMaxReadBytes(
     configuration().get("ai.maxReadBytes", DEFAULT_AI_MAX_READ_BYTES)
@@ -46506,6 +49873,9 @@ async function setAiPermissionMode(mode) {
 }
 async function setAiAllowOutsideRemoteDir(allow) {
   await updateWindowSetting("ai.allowOutsideRemoteDir", Boolean(allow));
+}
+async function setAiAllowCodeExecution(allow) {
+  await updateWindowSetting("ai.allowCodeExecution", Boolean(allow));
 }
 
 // src/aiBridgeHost.ts
@@ -46531,7 +49901,7 @@ var AiBridgeHost = class {
   constructor(options) {
     this.options = options;
     const pkg = options.context.extension.packageJSON;
-    this.extensionVersion = typeof pkg?.version === "string" ? pkg.version : "0.6.35";
+    this.extensionVersion = typeof pkg?.version === "string" ? pkg.version : "0.6.39";
     this.stableScriptPath = path6.join(
       options.context.globalStorageUri.fsPath,
       "bin",
@@ -46542,10 +49912,12 @@ var AiBridgeHost = class {
       createClient: options.clientFactory,
       probeSession: async (url2, probeOptions) => probeOptions?.fresh ? options.probes.probeFresh(url2) : options.probes.probe(url2),
       isConnected: () => options.connectionState.connected,
+      isManuallyDisconnected: () => options.connectionState.manuallyDisconnected,
       getSettings: () => ({
         remoteDir: getRemoteDir(),
         permissionMode: getAiPermissionMode(),
         allowOutsideRemoteDir: getAiAllowOutsideRemoteDir(),
+        allowCodeExecution: getAiAllowCodeExecution(),
         maxReadBytes: getAiMaxReadBytes(),
         pathMode: getPathMode(),
         exclude: getExclude(),
@@ -46555,6 +49927,8 @@ var AiBridgeHost = class {
         retryCount: getRetryCount()
       }),
       getWorkspaceRoots: () => this.getWorkspaceRoots(),
+      getMetricsState: options.metricsMonitor ? () => options.metricsMonitor.getState() : void 0,
+      getMetricsSnapshot: options.metricsMonitor ? (opts) => options.metricsMonitor.collectSnapshotForAi(opts) : void 0,
       checkRemoteEditorConflict: (remotePath) => options.remoteFs.getEditorConflictReason(remotePath),
       onMutated: (event) => {
         for (const p of event.changedPaths ?? []) {
@@ -46587,10 +49961,14 @@ var AiBridgeHost = class {
       enabled: getAiEnabled(),
       permissionMode: getAiPermissionMode(),
       allowOutsideRemoteDir: getAiAllowOutsideRemoteDir(),
+      allowCodeExecution: getAiAllowCodeExecution(),
       running: Boolean(status?.running),
       port: status?.port,
       scriptPath: this.stableScriptPath
     };
+  }
+  async resetKernelSessions() {
+    await this.ops.resetKernelSessions();
   }
   sync() {
     this.syncInFlight = this.syncInFlight.catch(() => void 0).then(() => this.applySync());
@@ -46647,6 +50025,7 @@ var AiBridgeHost = class {
       `\u72B6\u6001\uFF1A${state.running ? `\u8FD0\u884C\u4E2D\uFF08127.0.0.1:${state.port}\uFF09` : state.enabled ? "\u5DF2\u542F\u7528\u4F46\u672A\u542F\u52A8" : "\u672A\u5F00\u542F"}`,
       `\u6743\u9650\u6A21\u5F0F\uFF1A${state.permissionMode}`,
       `\u5141\u8BB8\u8BBF\u95EE\u5DE5\u4F5C\u76EE\u5F55\u5916\uFF1A${state.allowOutsideRemoteDir ? "\u662F" : "\u5426"}`,
+      `\u5141\u8BB8\u6267\u884C\u4E91\u7AEF\u4EE3\u7801\u4E0E\u63A7\u5236\u5185\u6838\uFF1A${state.allowCodeExecution ? "\u662F" : "\u5426"}`,
       `MCP \u542F\u52A8\u811A\u672C\uFF1A${state.scriptPath}`
     ];
     const choice = await vscode2.window.showInformationMessage(
@@ -46665,6 +50044,7 @@ var AiBridgeHost = class {
     this.mcpProviderDisposable?.dispose();
     this.mcpProviderDisposable = void 0;
     this.mcpProviderEmitter.dispose();
+    await this.ops.dispose().catch(() => void 0);
     if (this.server) {
       const target = this.server;
       this.server = void 0;
@@ -46683,6 +50063,7 @@ var AiBridgeHost = class {
     });
     const enabled = getAiEnabled();
     if (!enabled) {
+      await this.ops.resetKernelSessions().catch(() => void 0);
       if (this.server) {
         const target = this.server;
         this.server = void 0;
@@ -46746,7 +50127,7 @@ var AiBridgeHost = class {
       }
     } catch {
     }
-    const tempPath = `${targetPath}.tmp-${process.pid}-${(0, import_node_crypto5.randomBytes)(4).toString("hex")}`;
+    const tempPath = `${targetPath}.tmp-${process.pid}-${(0, import_node_crypto7.randomBytes)(4).toString("hex")}`;
     await fs3.writeFile(tempPath, sourceBytes);
     await fs3.rename(tempPath, targetPath);
     this.stableScriptPath = targetPath;
@@ -46806,85 +50187,7 @@ var AiBridgeHost = class {
   }
 };
 function sha256(bytes) {
-  return (0, import_node_crypto5.createHash)("sha256").update(bytes).digest("hex");
-}
-
-// src/core/keepAliveActivity.ts
-var KEEP_ALIVE_RECENT_WINDOW_MS = 6e4;
-var KAGGLE_MAIN_NOTEBOOK_NAME = "__notebook_source__.ipynb";
-function evaluateKeepAliveActivity(options) {
-  const raw = typeof options.lastActivity === "string" ? options.lastActivity.trim() : "";
-  if (!raw) {
-    return void 0;
-  }
-  const lastActivityMs = Date.parse(raw);
-  if (!Number.isFinite(lastActivityMs)) {
-    return void 0;
-  }
-  const prevRaw = typeof options.previousLastActivity === "string" ? options.previousLastActivity.trim() : "";
-  const prevMs = prevRaw ? Date.parse(prevRaw) : Number.NaN;
-  if (Number.isFinite(prevMs) && lastActivityMs > prevMs) {
-    return true;
-  }
-  const windowMs = options.recentWindowMs ?? KEEP_ALIVE_RECENT_WINDOW_MS;
-  const ageMs = options.serverNowMs - lastActivityMs;
-  if (ageMs >= -windowMs && ageMs <= windowMs) {
-    return true;
-  }
-  return false;
-}
-function extractStatusLastActivity(payload) {
-  if (!payload || typeof payload !== "object") {
-    return void 0;
-  }
-  const candidate = payload.last_activity;
-  if (typeof candidate !== "string") {
-    return void 0;
-  }
-  const trimmed = candidate.trim();
-  return trimmed && Number.isFinite(Date.parse(trimmed)) ? trimmed : void 0;
-}
-function parseJupyterSessions(payload) {
-  if (!Array.isArray(payload)) {
-    return [];
-  }
-  const result = [];
-  for (const item of payload) {
-    if (!item || typeof item !== "object") {
-      continue;
-    }
-    const record2 = item;
-    const kernel = record2.kernel;
-    if (!kernel || typeof kernel !== "object" || typeof kernel.id !== "string" || !kernel.id) {
-      continue;
-    }
-    result.push({
-      id: typeof record2.id === "string" ? record2.id : "",
-      path: typeof record2.path === "string" ? record2.path : "",
-      name: typeof record2.name === "string" ? record2.name : "",
-      kernelId: kernel.id,
-      kernelName: typeof kernel.name === "string" ? kernel.name : "",
-      executionState: typeof kernel.execution_state === "string" ? kernel.execution_state : void 0,
-      lastActivity: extractStatusLastActivity(kernel)
-    });
-  }
-  return result;
-}
-function sessionBasename(value) {
-  const normalized = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  const idx = normalized.lastIndexOf("/");
-  return (idx >= 0 ? normalized.slice(idx + 1) : normalized).toLowerCase();
-}
-function selectPrimaryKeepAliveSession(sessions) {
-  const targetName = KAGGLE_MAIN_NOTEBOOK_NAME.toLowerCase();
-  return sessions.find((session) => {
-    const matchesPath = sessionBasename(session.path) === targetName;
-    const matchesName = sessionBasename(session.name) === targetName;
-    if (!matchesPath && !matchesName) {
-      return false;
-    }
-    return !session.kernelName || /python/i.test(session.kernelName);
-  });
+  return (0, import_node_crypto7.createHash)("sha256").update(bytes).digest("hex");
 }
 
 // src/core/remoteCwd.ts
@@ -47186,7 +50489,7 @@ function httpRequest(url2, options) {
 }
 
 // src/ws.ts
-var import_node_crypto6 = require("node:crypto");
+var import_node_crypto8 = require("node:crypto");
 var http3 = __toESM(require("node:http"));
 var https2 = __toESM(require("node:https"));
 var import_https_proxy_agent2 = __toESM(require_dist3());
@@ -47333,7 +50636,7 @@ function encodeClientFrame(opcode, payload) {
     out.writeBigUInt64BE(BigInt(length), 2);
     offset = 10;
   }
-  const mask = (0, import_node_crypto6.randomBytes)(4);
+  const mask = (0, import_node_crypto8.randomBytes)(4);
   mask.copy(out, offset);
   offset += 4;
   for (let index = 0; index < length; index += 1) {
@@ -47400,8 +50703,8 @@ function openWebSocket(url2, options) {
   const isHttps = target.protocol === "https:" || target.protocol === "wss:";
   const httpTarget = new URL(target.toString());
   httpTarget.protocol = isHttps ? "https:" : "http:";
-  const key = (0, import_node_crypto6.randomBytes)(16).toString("base64");
-  const expectedAccept = (0, import_node_crypto6.createHash)("sha1").update(`${key}${WS_GUID}`).digest("base64");
+  const key = (0, import_node_crypto8.randomBytes)(16).toString("base64");
+  const expectedAccept = (0, import_node_crypto8.createHash)("sha1").update(`${key}${WS_GUID}`).digest("base64");
   const headers = {
     Connection: "Upgrade",
     Upgrade: "websocket",
@@ -47505,7 +50808,7 @@ function openWebSocket(url2, options) {
   });
 }
 function buildJupyterMessage(session, msgType, content) {
-  const msgId = (0, import_node_crypto6.randomUUID)();
+  const msgId = (0, import_node_crypto8.randomUUID)();
   return {
     msgId,
     payload: JSON.stringify({
@@ -47529,7 +50832,7 @@ var KernelChannelSession = class _KernelChannelSession {
     this.ws = ws;
     this.defaultTimeoutMs = defaultTimeoutMs;
   }
-  session = (0, import_node_crypto6.randomUUID)();
+  session = (0, import_node_crypto8.randomUUID)();
   queue = Promise.resolve();
   static async open(options) {
     const timeoutMs = options.timeoutMs ?? 3e4;
@@ -47559,7 +50862,11 @@ var KernelChannelSession = class _KernelChannelSession {
         throw new KaggleError("network", "WebSocket \u8FDE\u63A5\u5DF2\u5173\u95ED");
       }
       const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
-      return executeOnWebSocket(this.ws, this.session, code, timeoutMs, options.signal);
+      return executeOnWebSocket(this.ws, this.session, code, timeoutMs, options.signal, {
+        silent: options.silent,
+        storeHistory: options.storeHistory,
+        captureRichOutputs: options.captureRichOutputs
+      });
     };
     const next = this.queue.then(run, run);
     this.queue = next.catch(() => void 0);
@@ -47586,11 +50893,17 @@ async function waitForKernelReady(ws, session, timeoutMs, signal) {
     signal
   );
 }
-async function executeOnWebSocket(ws, session, code, timeoutMs, signal) {
+async function executeOnWebSocket(ws, session, code, timeoutMs, signal, execOptions = {}) {
+  const captureRich = Boolean(execOptions.captureRichOutputs);
+  const silent = execOptions.silent ?? !captureRich;
+  const storeHistory = execOptions.storeHistory ?? false;
   let stdout = "";
   let stderr = "";
   let errorName;
   let errorValue;
+  let traceback;
+  let executionCount;
+  const outputs = captureRich ? [] : void 0;
   let replyReceived = false;
   let iopubIdle = false;
   let settleTimer;
@@ -47599,8 +50912,8 @@ async function executeOnWebSocket(ws, session, code, timeoutMs, signal) {
     () => {
       const msg = buildJupyterMessage(session, "execute_request", {
         code,
-        silent: true,
-        store_history: false,
+        silent,
+        store_history: storeHistory,
         user_expressions: {},
         allow_stdin: false,
         stop_on_error: true
@@ -47612,14 +50925,52 @@ async function executeOnWebSocket(ws, session, code, timeoutMs, signal) {
       const content = parsed.content ?? {};
       if (parsed.msg_type === "stream") {
         const text = typeof content.text === "string" ? content.text : "";
-        if (content.name === "stderr") {
+        const streamName = content.name === "stderr" ? "stderr" : "stdout";
+        if (streamName === "stderr") {
           stderr += text;
         } else {
           stdout += text;
         }
+        if (outputs) {
+          outputs.push({
+            outputType: "stream",
+            name: streamName,
+            text
+          });
+        }
+      } else if (captureRich && parsed.msg_type === "execute_result") {
+        const execCount = typeof content.execution_count === "number" ? content.execution_count : null;
+        if (execCount !== null) {
+          executionCount = execCount;
+        }
+        const data = content.data && typeof content.data === "object" && !Array.isArray(content.data) ? content.data : {};
+        const metadata = content.metadata && typeof content.metadata === "object" && !Array.isArray(content.metadata) ? content.metadata : {};
+        outputs?.push({
+          outputType: "execute_result",
+          executionCount: execCount,
+          data,
+          metadata
+        });
+      } else if (captureRich && parsed.msg_type === "display_data") {
+        const data = content.data && typeof content.data === "object" && !Array.isArray(content.data) ? content.data : {};
+        const metadata = content.metadata && typeof content.metadata === "object" && !Array.isArray(content.metadata) ? content.metadata : {};
+        outputs?.push({
+          outputType: "display_data",
+          data,
+          metadata
+        });
       } else if (parsed.msg_type === "error") {
         errorName = typeof content.ename === "string" ? content.ename : "Error";
         errorValue = typeof content.evalue === "string" ? content.evalue : "";
+        traceback = Array.isArray(content.traceback) ? content.traceback.map((line) => String(line)) : [];
+        if (outputs) {
+          outputs.push({
+            outputType: "error",
+            ename: errorName,
+            evalue: errorValue,
+            traceback
+          });
+        }
       } else if (parsed.msg_type === "status" && content.execution_state === "idle") {
         iopubIdle = true;
         if (replyReceived) {
@@ -47631,6 +50982,9 @@ async function executeOnWebSocket(ws, session, code, timeoutMs, signal) {
         }
       } else if (parsed.msg_type === "execute_reply") {
         replyReceived = true;
+        if (typeof content.execution_count === "number") {
+          executionCount = content.execution_count;
+        }
         if (iopubIdle || errorName) {
           resolve4(void 0);
         } else {
@@ -47647,7 +51001,17 @@ async function executeOnWebSocket(ws, session, code, timeoutMs, signal) {
       }
     }
   );
-  return { stdout, stderr, errorName, errorValue };
+  const result = { stdout, stderr, errorName, errorValue };
+  if (traceback !== void 0) {
+    result.traceback = traceback;
+  }
+  if (executionCount !== void 0) {
+    result.executionCount = executionCount;
+  }
+  if (outputs !== void 0) {
+    result.outputs = outputs;
+  }
+  return result;
 }
 async function executePythonInKernel(options) {
   const timeoutMs = options.timeoutMs ?? 3e4;
@@ -47657,12 +51021,16 @@ async function executePythonInKernel(options) {
     timeoutMs,
     signal: options.signal
   });
-  const session = (0, import_node_crypto6.randomUUID)();
+  const session = (0, import_node_crypto8.randomUUID)();
   try {
     if (options.waitForReady) {
       await waitForKernelReady(ws, session, timeoutMs, options.signal);
     }
-    return await executeOnWebSocket(ws, session, options.code, timeoutMs, options.signal);
+    return await executeOnWebSocket(ws, session, options.code, timeoutMs, options.signal, {
+      silent: options.silent,
+      storeHistory: options.storeHistory,
+      captureRichOutputs: options.captureRichOutputs
+    });
   } finally {
     ws.close();
   }
@@ -47758,6 +51126,7 @@ var JupyterClient = class {
   helperKernelNeedsReady = false;
   helperKernelIdleTimer;
   helperKernelInFlight;
+  directoryHashUnsupported = false;
   constructor(serverUrl, options = {}) {
     this.baseUrl = normalizeServerUrl(serverUrl);
     this.proxy = options.proxy;
@@ -47980,9 +51349,9 @@ var JupyterClient = class {
     const baseline = firstCheck.lastActivity ?? options.previousLastActivity;
     return this.checkKeepAliveStatus(deadlineMs, baseline, "contents");
   }
-  async listSessions(deadlineMs) {
-    const payload = await this.requestUrl("GET", sessionsUrl(this.baseUrl), void 0, void 0, {
-      deadlineMs
+  async listSessions(deadlineMs, signal) {
+    const payload = await this.requestUrl("GET", sessionsUrl(this.baseUrl), void 0, signal, {
+      deadlineMs: deadlineMs ?? Math.min(this.timeoutMs, 1e4)
     });
     return parseJupyterSessions(payload);
   }
@@ -48080,12 +51449,24 @@ var JupyterClient = class {
    * Directories are returned first, then entries by name.
    */
   async listDirectory(remotePath, signal, options = {}) {
+    const requestHash = Boolean(options.hash) && !this.directoryHashUnsupported;
     const url2 = new URL(this.contentsUrl(remotePath));
     url2.searchParams.set("content", "1");
-    if (options.hash) {
+    if (requestHash) {
       url2.searchParams.set("hash", "1");
     }
-    const model = await this.requestUrl("GET", url2.toString(), void 0, signal);
+    let model;
+    try {
+      model = await this.requestUrl("GET", url2.toString(), void 0, signal);
+    } catch (error62) {
+      if (requestHash && error62 instanceof KaggleError && (error62.kind === "server" || error62.kind === "badRequest")) {
+        this.directoryHashUnsupported = true;
+        url2.searchParams.delete("hash");
+        model = await this.requestUrl("GET", url2.toString(), void 0, signal);
+      } else {
+        throw error62;
+      }
+    }
     if (!model || typeof model !== "object") {
       throw new KaggleError("badRequest", "\u76EE\u5F55\u8FD4\u56DE\u5185\u5BB9\u65E0\u6548");
     }
@@ -48212,6 +51593,28 @@ var JupyterClient = class {
     }
   }
   /**
+   * Interrupt execution on a specific Jupyter kernel via REST API.
+   */
+  async interruptKernel(kernelId, signal) {
+    if (!kernelId) {
+      throw new KaggleError("badRequest", "kernelId \u4E0D\u80FD\u4E3A\u7A7A");
+    }
+    await this.requestUrl("POST", kernelInterruptUrl(this.baseUrl, kernelId), "{}", signal, {
+      deadlineMs: Math.min(this.timeoutMs, 15e3)
+    });
+  }
+  /**
+   * Restart a specific Jupyter kernel via REST API.
+   */
+  async restartKernel(kernelId, signal) {
+    if (!kernelId) {
+      throw new KaggleError("badRequest", "kernelId \u4E0D\u80FD\u4E3A\u7A7A");
+    }
+    await this.requestUrl("POST", kernelRestartUrl(this.baseUrl, kernelId), "{}", signal, {
+      deadlineMs: Math.min(this.timeoutMs, 3e4)
+    });
+  }
+  /**
    * Open a reusable WebSocket channel session to an existing kernel.
    */
   openKernelChannel(kernelId, options = {}) {
@@ -48225,7 +51628,7 @@ var JupyterClient = class {
     });
   }
   /**
-   * Run a one-shot silent Python snippet on a specific kernel over WebSocket.
+   * Run a one-shot Python snippet on a specific kernel over WebSocket.
    */
   executeInKernel(kernelId, code, options = {}) {
     return executePythonInKernel({
@@ -48235,7 +51638,10 @@ var JupyterClient = class {
       timeoutMs: options.timeoutMs ?? this.timeoutMs,
       signal: options.signal,
       code,
-      waitForReady: options.waitForReady
+      waitForReady: options.waitForReady,
+      silent: options.silent,
+      storeHistory: options.storeHistory,
+      captureRichOutputs: options.captureRichOutputs
     });
   }
   /**
@@ -48941,12 +52347,17 @@ function looksLikeHtmlResponse(contentType3, body) {
 // src/core/connectionState.ts
 var ConnectionState = class {
   connectedValue = false;
+  manuallyDisconnectedValue = false;
   currentUrl = "";
   generation = 0;
   probeSeq = 0;
   listeners = /* @__PURE__ */ new Set();
   get connected() {
     return this.connectedValue;
+  }
+  /** True after the user explicitly disconnected until they reconnect or change URL. */
+  get manuallyDisconnected() {
+    return this.manuallyDisconnectedValue;
   }
   /** The normalized URL currently treated as persisted ('' when unset). */
   get url() {
@@ -48968,6 +52379,7 @@ var ConnectionState = class {
       return;
     }
     this.currentUrl = url2;
+    this.manuallyDisconnectedValue = false;
     this.generation += 1;
     this.probeSeq = 0;
     this.setConnected(false);
@@ -48976,10 +52388,10 @@ var ConnectionState = class {
   captureTicket() {
     return { generation: this.generation, url: this.currentUrl };
   }
-  /** Start a probe for `url`; returns undefined when there is no URL. */
+  /** Start a probe for `url`; returns undefined when there is no URL or manually disconnected. */
   beginProbe(url2) {
     this.syncUrl(url2);
-    if (!this.currentUrl) {
+    if (!this.currentUrl || this.manuallyDisconnectedValue) {
       return void 0;
     }
     this.probeSeq += 1;
@@ -48989,9 +52401,9 @@ var ConnectionState = class {
       probeSeq: this.probeSeq
     };
   }
-  /** Apply a probe result unless a newer URL/probe has superseded it. */
+  /** Apply a probe result unless a newer URL/probe or manual disconnect superseded it. */
   completeProbe(ticket, alive) {
-    if (!this.isCurrentProbe(ticket)) {
+    if (this.manuallyDisconnectedValue || !this.isCurrentProbe(ticket)) {
       return false;
     }
     this.setConnected(alive);
@@ -48999,7 +52411,7 @@ var ConnectionState = class {
   }
   /** Mark connected after a non-probe operation succeeded. */
   markConnected(ticket) {
-    if (!this.isCurrentOperation(ticket)) {
+    if (this.manuallyDisconnectedValue || !this.isCurrentOperation(ticket)) {
       return false;
     }
     this.probeSeq += 1;
@@ -49014,6 +52426,21 @@ var ConnectionState = class {
     this.probeSeq += 1;
     this.setConnected(false);
     return true;
+  }
+  /**
+   * Explicitly disconnect the current session while keeping the persisted URL.
+   * Blocks background probes/reconnects until `clearManualDisconnect()` or a
+   * URL change happens.
+   */
+  disconnectManually() {
+    this.manuallyDisconnectedValue = true;
+    this.probeSeq += 1;
+    this.setConnected(false);
+    return true;
+  }
+  /** Allow probing and connecting again after a manual disconnect. */
+  clearManualDisconnect() {
+    this.manuallyDisconnectedValue = false;
   }
   isCurrentOperation(ticket) {
     return ticket.generation === this.generation && ticket.url === this.currentUrl;
@@ -49704,6 +53131,69 @@ var NotebookMetricsManager = class {
     this.inFlight = task;
     return task;
   }
+  /**
+   * Return a recent full hardware snapshot for AI MCP consumers, or trigger an
+   * on-demand full collection (CPU/RAM/GPU/Disk/sessionDuration) regardless of
+   * which checkboxes are currently toggled in the sidebar UI.
+   */
+  async collectSnapshotForAi(options = {}) {
+    if (this.disposed || !this.options.state.connected) {
+      return void 0;
+    }
+    const maxCacheAgeMs = 15e3;
+    const snap = this.snapshot;
+    if (!options.refresh && snap && snap.source !== "status-only" && snap.cpu !== void 0 && snap.ram !== void 0 && snap.disk !== void 0 && this.now() - snap.collectedAt < maxCacheAgeMs) {
+      return snap;
+    }
+    if (this.inFlight) {
+      await this.inFlight;
+      const updated = this.snapshot;
+      if (!options.refresh && updated && updated.source !== "status-only" && updated.cpu !== void 0 && updated.ram !== void 0 && updated.disk !== void 0) {
+        return updated;
+      }
+    }
+    const fullSelection = {
+      cpu: true,
+      ram: true,
+      gpu: true,
+      disk: true,
+      sessionDuration: true
+    };
+    const fullConfig = {
+      refreshIntervalSeconds: this.options.getConfig().refreshIntervalSeconds,
+      sidebar: fullSelection,
+      statusBar: fullSelection
+    };
+    const ticket = this.generation;
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (options.signal) {
+      if (options.signal.aborted) {
+        return void 0;
+      }
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    this.activeAbort = controller;
+    this.clearPollTimer();
+    this.clearHelperIdleTimer();
+    const task = this.runOnce(ticket, controller.signal, fullConfig).finally(() => {
+      options.signal?.removeEventListener("abort", onExternalAbort);
+      if (this.inFlight === task) {
+        this.inFlight = void 0;
+      }
+      if (this.activeAbort === controller) {
+        this.activeAbort = void 0;
+      }
+      if (!this.disposed && ticket === this.generation) {
+        this.refreshing = false;
+        this.rescheduleAfterRefresh();
+        this.notifyChange();
+      }
+    });
+    this.inFlight = task;
+    await task;
+    return this.snapshot;
+  }
   async dispose() {
     if (this.disposed) {
       return;
@@ -50096,7 +53586,7 @@ var ProbeCoordinator = class {
   /** Probe using the 20s success cache. */
   async probe(url2) {
     this.options.state.syncUrl(url2);
-    if (!url2) {
+    if (!url2 || this.options.state.manuallyDisconnected) {
       return { alive: false, likelyExpired: false };
     }
     const cached2 = this.cache;
@@ -50112,7 +53602,7 @@ var ProbeCoordinator = class {
   /** Bypass the cache (used right before an upload or an explicit test). */
   async probeFresh(url2) {
     this.options.state.syncUrl(url2);
-    if (!url2) {
+    if (!url2 || this.options.state.manuallyDisconnected) {
       return { alive: false, likelyExpired: false };
     }
     this.cache = void 0;
@@ -50579,7 +54069,7 @@ var path8 = __toESM(require("node:path"));
 var vscode7 = __toESM(require("vscode"));
 
 // src/upload.ts
-var import_node_crypto7 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var path7 = __toESM(require("node:path"));
 var vscode6 = __toESM(require("vscode"));
 var MAX_DEPTH = 100;
@@ -50949,11 +54439,11 @@ async function hashLocalFile(uri, algorithm) {
     return void 0;
   }
   const bytes = await vscode6.workspace.fs.readFile(uri);
-  return (0, import_node_crypto7.createHash)(name).update(bytes).digest("hex");
+  return (0, import_node_crypto9.createHash)(name).update(bytes).digest("hex");
 }
 function normalizeHashAlgorithm(value) {
   const algorithm = value.trim().toLowerCase();
-  return (0, import_node_crypto7.getHashes)().includes(algorithm) ? algorithm : void 0;
+  return (0, import_node_crypto9.getHashes)().includes(algorithm) ? algorithm : void 0;
 }
 async function executeUpload(client, plans, initialFailures, config2, progress, token, log2) {
   const controller = new AbortController();
@@ -52355,7 +55845,7 @@ ${escapeInlineStyle(css)}
 
 // src/webview.ts
 var ConnectionViewProvider = class {
-  constructor(context, extensionUri, clientFactory, onChanged, onUrlChange, log2, connectionState, probes, onWorkingDirSync, embeddedWorkspace, showOutput, metricsHooks, aiHooks) {
+  constructor(context, extensionUri, clientFactory, onChanged, onUrlChange, log2, connectionState, probes, onWorkingDirSync, embeddedWorkspace, showOutput, metricsHooks, aiHooks, onDisconnect) {
     this.context = context;
     this.extensionUri = extensionUri;
     this.clientFactory = clientFactory;
@@ -52369,6 +55859,7 @@ var ConnectionViewProvider = class {
     this.showOutput = showOutput;
     this.metricsHooks = metricsHooks;
     this.aiHooks = aiHooks;
+    this.onDisconnect = onDisconnect;
   }
   static viewType = "kaggleConnector.connection";
   view;
@@ -52496,7 +55987,7 @@ var ConnectionViewProvider = class {
     await this.handleMessage(message);
   }
   async handleMessage(message) {
-    const isAction = message.type === "save" || message.type === "test";
+    const isAction = message.type === "save" || message.type === "test" || message.type === "disconnect";
     try {
       if (message.type === "ready") {
         await this.refresh();
@@ -52518,6 +56009,9 @@ var ConnectionViewProvider = class {
         }
         if (typeof message.allowOutsideRemoteDir === "boolean") {
           await setAiAllowOutsideRemoteDir(message.allowOutsideRemoteDir);
+        }
+        if (typeof message.allowCodeExecution === "boolean") {
+          await setAiAllowCodeExecution(message.allowCodeExecution);
         }
         return;
       }
@@ -52571,6 +56065,15 @@ var ConnectionViewProvider = class {
         await this.autosave(message);
         return;
       }
+      if (message.type === "disconnect") {
+        if (this.onDisconnect) {
+          this.onDisconnect();
+        } else {
+          this.connectionState.disconnectManually();
+          this.probes.invalidate();
+        }
+        return;
+      }
       const url2 = normalizeServerUrl(message.url ?? "");
       const remoteDir = normalizeRemotePath(message.remoteDir ?? "");
       if (message.type === "save") {
@@ -52588,6 +56091,7 @@ var ConnectionViewProvider = class {
           },
           async () => {
             await this.context.secrets.store(SECRET_KEY, url2);
+            this.connectionState.clearManualDisconnect();
             this.connectionState.syncUrl(url2);
             this.probes.invalidate();
             this.onUrlChange(url2, true);
@@ -52649,6 +56153,9 @@ var ConnectionViewProvider = class {
           async () => {
             const client = this.clientFactory(url2);
             const persistedUrl = await this.context.secrets.get(SECRET_KEY) ?? "";
+            if (persistedUrl === url2) {
+              this.connectionState.clearManualDisconnect();
+            }
             const probe = persistedUrl === url2 ? await this.probes.probeFresh(url2) : await client.probeSession(getProbeTimeoutMs());
             if (!probe.alive) {
               this.notify("error", `\u8FDE\u63A5\u5931\u8D25\uFF1A${shortError(probe.error)}`);
@@ -53015,16 +56522,16 @@ var ConnectionViewProvider = class {
 
         <div class="drawer-divider" role="separator"></div>
 
-        <section class="drawer-section" aria-label="AI \u6587\u4EF6\u63A5\u5165\u8BBE\u7F6E">
+        <section class="drawer-section" aria-label="MCP \u8BBE\u7F6E">
           <div class="setting-header-row">
             <div class="label-group">
-              <label class="section-heading" for="aiEnabled">AI \u6587\u4EF6\u63A5\u5165 (MCP)</label>
-              <button class="info-button" type="button" data-help="aiMcp" aria-label="AI \u6587\u4EF6\u63A5\u5165\u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
+              <label class="section-heading" for="aiEnabled">Kaggle Connector MCP</label>
+              <button class="info-button" type="button" data-help="aiMcp" aria-label="MCP \u8BF4\u660E" aria-expanded="false" title="\u67E5\u770B\u8BF4\u660E">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.15 6.3c0-1.15.85-1.95 1.9-1.95s1.9.8 1.9 1.9c0 1.5-1.9 1.6-1.9 3.05" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.05" cy="11.3" r="0.95" fill="currentColor"/></svg>
               </button>
             </div>
             <label class="vscode-switch" title="\u5F00\u542F\u6216\u5173\u95ED\u672C\u5730 AI MCP Bridge">
-              <input id="aiEnabled" type="checkbox" role="switch" aria-label="AI \u6587\u4EF6\u63A5\u5165\u5F00\u5173">
+              <input id="aiEnabled" type="checkbox" role="switch" aria-label="MCP \u5F00\u5173">
               <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
             </label>
           </div>
@@ -53062,6 +56569,17 @@ var ConnectionViewProvider = class {
               </div>
               <label class="vscode-switch">
                 <input id="aiAllowOutsideRemoteDir" type="checkbox" role="switch" aria-label="\u5141\u8BB8\u8BBF\u95EE\u5DE5\u4F5C\u76EE\u5F55\u5916\u7684\u8DEF\u5F84">
+                <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="switch-row">
+              <div class="switch-row-text">
+                <label class="switch-row-title" for="aiAllowCodeExecution" title="\u5141\u8BB8 AI \u5728\u8FDC\u7AEF Kaggle \u5185\u6838\u6267\u884C Python/Shell \u4EE3\u7801\u3001\u8FD0\u884C Notebook Cell\u3001\u542F\u505C\u540E\u53F0\u4EFB\u52A1\u53CA\u4E2D\u65AD/\u91CD\u542F\u5185\u6838\uFF08\u9ED8\u8BA4\u5173\u95ED\uFF09">\u5141\u8BB8\u6267\u884C\u4E91\u7AEF\u4EE3\u7801\u4E0E\u63A7\u5236\u5185\u6838</label>
+                <span class="switch-row-sub">\u4EE3\u7801\u6267\u884C \xB7 \u540E\u53F0\u4EFB\u52A1 \xB7 \u5185\u6838\u63A7\u5236</span>
+              </div>
+              <label class="vscode-switch">
+                <input id="aiAllowCodeExecution" type="checkbox" role="switch" aria-label="\u5141\u8BB8\u6267\u884C\u4E91\u7AEF\u4EE3\u7801\u4E0E\u63A7\u5236\u5185\u6838">
                 <span class="vscode-switch-track" aria-hidden="true"><span class="vscode-switch-thumb"></span></span>
               </label>
             </div>
@@ -53281,7 +56799,7 @@ function mergeSyncOptions(current, incoming) {
 var vscode10 = __toESM(require("vscode"));
 
 // src/fileIcons.ts
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto10 = require("node:crypto");
 var path9 = __toESM(require("node:path"));
 var vscode9 = __toESM(require("vscode"));
 var FileIconThemeResolver = class {
@@ -53504,7 +57022,7 @@ var FileIconThemeResolver = class {
       try {
         const bytes = await vscode9.workspace.fs.readFile(vscode9.Uri.file(absolutePath));
         const dataUri = `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
-        const fingerprint = (0, import_node_crypto8.createHash)("sha1").update(dataUri).digest("hex").slice(0, 8);
+        const fingerprint = (0, import_node_crypto10.createHash)("sha1").update(dataUri).digest("hex").slice(0, 8);
         fonts.set(id, {
           family: `kg-icon-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}-${fingerprint}`,
           dataUri
@@ -53810,6 +57328,12 @@ var WorkspaceViewController = class {
       }
       return;
     }
+    if (this.options.connectionState.manuallyDisconnected) {
+      if (generation === this.contentsGeneration) {
+        await this.post({ type: "contentsEmpty", reason: "disconnected" });
+      }
+      return;
+    }
     const remoteDir = getRemoteDir();
     const client = this.options.clientFactory(url2);
     const probe = await this.options.probes.probe(url2);
@@ -53884,7 +57408,7 @@ var WorkspaceViewController = class {
       }
       return true;
     }
-    if (message.type !== "listContents" && message.type !== "refreshContents" && message.type !== "resolveFileIcon" && message.type !== "openUrlSettings" && message.type !== "focusConnection" && message.type !== "workspaceNewFile" && message.type !== "workspaceNewFolder" && message.type !== "remoteAction") {
+    if (message.type !== "listContents" && message.type !== "refreshContents" && message.type !== "resolveFileIcon" && message.type !== "openUrlSettings" && message.type !== "focusConnection" && message.type !== "reconnect" && message.type !== "workspaceNewFile" && message.type !== "workspaceNewFolder" && message.type !== "remoteAction") {
       return false;
     }
     try {
@@ -53907,6 +57431,10 @@ var WorkspaceViewController = class {
       }
       if (message.type === "focusConnection") {
         await vscode10.commands.executeCommand("kaggleConnector.connection.focus");
+        return true;
+      }
+      if (message.type === "reconnect") {
+        await vscode10.commands.executeCommand("kaggleConnector.saveAndConnect");
         return true;
       }
       if (message.type === "workspaceNewFile") {
@@ -54000,6 +57528,10 @@ var WorkspaceViewController = class {
     if (!url2) {
       this.options.connectionState.syncUrl("");
       await this.post({ type: "contentsEmpty", reason: "no-url" });
+      return;
+    }
+    if (this.options.connectionState.manuallyDisconnected) {
+      await this.post({ type: "contentsEmpty", reason: "disconnected" });
       return;
     }
     try {
@@ -54312,6 +57844,7 @@ function activate(context) {
     if (url2 !== lastAppliedUrl) {
       lastAppliedUrl = url2;
       metrics.resetForUrlChange();
+      void aiBridgeHost?.resetKernelSessions();
     }
     if (!url2) {
       workingDirSync.reset();
@@ -54383,6 +57916,15 @@ function activate(context) {
       "kaggleConnector.statusMonitor"
     );
   };
+  const disconnectSession = () => {
+    connectionState.disconnectManually();
+    probes.invalidate();
+    applyUrlToJupyter("", false);
+    updateStatusBar();
+    void workspaceView.refreshContents();
+    log("\u5DF2\u624B\u52A8\u65AD\u5F00 Kaggle \u8FDE\u63A5\u3002");
+    vscode11.window.setStatusBarMessage("$(debug-disconnect) \u5DF2\u65AD\u5F00 Kaggle \u8FDE\u63A5", 3e3);
+  };
   provider = new ConnectionViewProvider(
     context,
     context.extensionUri,
@@ -54415,7 +57957,8 @@ function activate(context) {
       onCopyMcpConfig: async (format) => {
         await aiBridgeHost?.copyMcpConfig(format);
       }
-    }
+    },
+    disconnectSession
   );
   context.subscriptions.push(
     vscode11.window.registerWebviewViewProvider(ConnectionViewProvider.viewType, provider, {
@@ -54546,6 +58089,11 @@ function activate(context) {
   }
   const remoteFs = new KaggleRemoteFileSystemProvider(
     async () => {
+      if (connectionState.manuallyDisconnected) {
+        throw new KaggleError("network", "\u5DF2\u624B\u52A8\u65AD\u5F00 Kaggle \u8FDE\u63A5", {
+          hint: "\u8BF7\u5728\u4FA7\u680F\u70B9\u51FB\u201C\u8FDE\u63A5\u201D\u6062\u590D\u4F1A\u8BDD\u540E\u518D\u64CD\u4F5C\u8FDC\u7AEF\u6587\u4EF6\u3002"
+        });
+      }
       const url2 = await context.secrets.get(SECRET_KEY);
       if (!url2) {
         throw new KaggleError("badRequest", "\u5C1A\u672A\u8BBE\u7F6E Jupyter URL", {
@@ -54569,6 +58117,7 @@ function activate(context) {
     connectionState,
     probes,
     remoteFs,
+    metricsMonitor: metrics,
     onMutated: (event) => {
       void workspaceView.handleMutationHint({
         invalidate: event.invalidate,
@@ -54673,6 +58222,9 @@ ${keepAliveText}
   }
   async function initializeConnectionState() {
     const url2 = await context.secrets.get(SECRET_KEY) ?? "";
+    if (connectionState.manuallyDisconnected) {
+      return;
+    }
     lastAppliedUrl = url2;
     connectionState.syncUrl(url2);
     if (!url2) {
@@ -54701,6 +58253,7 @@ ${keepAliveText}
     }
     const normalized = normalizeServerUrl(value);
     await context.secrets.store(SECRET_KEY, normalized);
+    connectionState.clearManualDisconnect();
     connectionState.syncUrl(normalized);
     probes.invalidate();
     applyUrlToJupyter(normalized, true);
@@ -54781,6 +58334,7 @@ ${keepAliveText}
       },
       async () => {
         try {
+          connectionState.clearManualDisconnect();
           connectionState.syncUrl(url2);
           const client = createClient(url2);
           const probe = await probes.probeFresh(url2);
@@ -54791,6 +58345,7 @@ ${keepAliveText}
             return;
           }
           connectionState.markConnected(connectionState.captureTicket());
+          applyUrlToJupyter(url2, true);
           let result = await client.test(remoteDir);
           if (!result.exists && remoteDir) {
             await client.ensureDirectories([remoteDir]);
@@ -54868,6 +58423,7 @@ ${keepAliveText}
       `\u5F00\u59CB\u4E0A\u4F20\uFF1A${candidates.length} \u4E2A\u9009\u62E9\uFF0CREMOTE_DIR=${remoteDir}\uFF0C\u8DEF\u5F84\u6A21\u5F0F=${config2.pathMode}\uFF0C\u6392\u9664\u89C4\u5219=${config2.exclude.length} \u6761\uFF0C\u8DF3\u8FC7\u672A\u4FEE\u6539=${config2.skipUnchanged}\uFF0C\u51B2\u7A81\u7B56\u7565=${config2.conflictPolicy}\uFF0C\u91CD\u8BD5=${config2.retryCount}`
     );
     const client = createClient(url2);
+    connectionState.clearManualDisconnect();
     connectionState.syncUrl(url2);
     const probe = await probes.probeFresh(url2);
     if (!probe.alive) {
@@ -54876,6 +58432,7 @@ ${keepAliveText}
       await offerProbeRecovery(probe);
       return;
     }
+    applyUrlToJupyter(url2, false);
     const summary = await vscode11.window.withProgress(
       {
         location: vscode11.ProgressLocation.Notification,
@@ -55042,6 +58599,7 @@ ${keepAliveText}
         cancellable: false
       },
       async () => {
+        connectionState.clearManualDisconnect();
         connectionState.syncUrl(url2);
         const probe = await probes.probeFresh(url2);
         if (!probe.alive) {
@@ -55050,6 +58608,7 @@ ${keepAliveText}
           await offerProbeRecovery(probe);
           return;
         }
+        applyUrlToJupyter(url2, false);
         if (!getAutoCdRemoteDir()) {
           const choice = await vscode11.window.showWarningMessage(
             "\u5DF2\u5173\u95ED\u201C\u81EA\u52A8\u5207\u6362\u8FDC\u7AEF\u5185\u6838\u5DE5\u4F5C\u76EE\u5F55\u201D\uFF0C\u5982\u9700\u540C\u6B65\u8BF7\u5148\u5728\u8BBE\u7F6E\u4E2D\u542F\u7528\u3002",

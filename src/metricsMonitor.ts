@@ -275,6 +275,92 @@ export class NotebookMetricsManager {
     return task;
   }
 
+  /**
+   * Return a recent full hardware snapshot for AI MCP consumers, or trigger an
+   * on-demand full collection (CPU/RAM/GPU/Disk/sessionDuration) regardless of
+   * which checkboxes are currently toggled in the sidebar UI.
+   */
+  async collectSnapshotForAi(
+    options: { refresh?: boolean; signal?: AbortSignal } = {}
+  ): Promise<NotebookMetricsSnapshot | undefined> {
+    if (this.disposed || !this.options.state.connected) {
+      return undefined;
+    }
+    const maxCacheAgeMs = 15_000;
+    const snap = this.snapshot;
+    if (
+      !options.refresh &&
+      snap &&
+      snap.source !== 'status-only' &&
+      snap.cpu !== undefined &&
+      snap.ram !== undefined &&
+      snap.disk !== undefined &&
+      this.now() - snap.collectedAt < maxCacheAgeMs
+    ) {
+      return snap;
+    }
+
+    if (this.inFlight) {
+      await this.inFlight;
+      const updated = this.snapshot;
+      if (
+        !options.refresh &&
+        updated &&
+        updated.source !== 'status-only' &&
+        updated.cpu !== undefined &&
+        updated.ram !== undefined &&
+        updated.disk !== undefined
+      ) {
+        return updated;
+      }
+    }
+
+    const fullSelection = {
+      cpu: true,
+      ram: true,
+      gpu: true,
+      disk: true,
+      sessionDuration: true
+    };
+    const fullConfig: StatusMonitorConfig = {
+      refreshIntervalSeconds: this.options.getConfig().refreshIntervalSeconds,
+      sidebar: fullSelection,
+      statusBar: fullSelection
+    };
+
+    const ticket = this.generation;
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (options.signal) {
+      if (options.signal.aborted) {
+        return undefined;
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    this.activeAbort = controller;
+    this.clearPollTimer();
+    this.clearHelperIdleTimer();
+
+    const task = this.runOnce(ticket, controller.signal, fullConfig).finally(() => {
+      options.signal?.removeEventListener('abort', onExternalAbort);
+      if (this.inFlight === task) {
+        this.inFlight = undefined;
+      }
+      if (this.activeAbort === controller) {
+        this.activeAbort = undefined;
+      }
+      if (!this.disposed && ticket === this.generation) {
+        this.refreshing = false;
+        this.rescheduleAfterRefresh();
+        this.notifyChange();
+      }
+    });
+
+    this.inFlight = task;
+    await task;
+    return this.snapshot;
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) {
       return;
