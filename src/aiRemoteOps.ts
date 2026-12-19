@@ -28,7 +28,13 @@ import {
   type TextEditOperation
 } from './core/aiPolicy';
 import { isConnectionError, isSessionError, KaggleError, shortError } from './core/errors';
-import { isExcluded } from './core/exclude';
+import {
+  isExcluded,
+  isSensitivePath,
+  isSelectionExcluded,
+  loadWorkspaceKaggleIgnore,
+  mergeExcludePatterns
+} from './core/exclude';
 import { createRichToolResult } from './core/mcpProtocol';
 import type {
   MetricsMonitorState,
@@ -101,7 +107,9 @@ export interface AiRemoteOpsDeps {
    * Optional hook returning a human-readable reason when the remote path has
    * unsaved edits or pending debounced uploads in an open VS Code editor.
    */
-  checkRemoteEditorConflict?: (remotePath: string) => string | undefined;
+  checkRemoteEditorConflict?: (
+    remotePath: string
+  ) => string | undefined | Promise<string | undefined>;
   onMutated?: (event: AiRemoteMutationEvent) => void;
   onConnectionError?: (error: unknown) => void;
   log: (message: string) => void;
@@ -253,7 +261,7 @@ export class AiRemoteFileOps {
       case 'delete':
         return this.deletePath(args, settings, signal);
       default:
-        throw new AiToolError('INVALID_ARGS', `不支持的 fs_op action "${action}"。`);
+        throw new AiToolError('INVALID_ARGS', `Unsupported fs_op action "${action}".`);
     }
   }
 
@@ -278,7 +286,7 @@ export class AiRemoteFileOps {
       case 'run':
         return this.kernelOps.runNotebookCells(args, kernelSettings, signal);
       default:
-        throw new AiToolError('INVALID_ARGS', `不支持的 notebook action "${action}"。`);
+        throw new AiToolError('INVALID_ARGS', `Unsupported notebook action "${action}".`);
     }
   }
 
@@ -302,10 +310,13 @@ export class AiRemoteFileOps {
       case 'logs':
         requireString(args.jobId, 'jobId');
         return this.kernelOps.jobLogs(args, kernelSettings, signal);
+      case 'wait':
+        requireString(args.jobId, 'jobId');
+        return this.kernelOps.waitJob(args, kernelSettings, signal);
       case 'stop':
         return this.kernelOps.stopJob(args, signal);
       default:
-        throw new AiToolError('INVALID_ARGS', `不支持的 job action "${action}"。`);
+        throw new AiToolError('INVALID_ARGS', `Unsupported job action "${action}".`);
     }
   }
 
@@ -327,7 +338,7 @@ export class AiRemoteFileOps {
     if (action === 'interrupt' || action === 'restart' || action === 'shutdown') {
       return this.kernelOps.controlKernel(args, kernelSettings, signal);
     }
-    throw new AiToolError('INVALID_ARGS', `不支持的 kernel action "${action}"。`);
+    throw new AiToolError('INVALID_ARGS', `Unsupported kernel action "${action}".`);
   }
 
   private async status(args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
@@ -354,7 +365,7 @@ export class AiRemoteFileOps {
         workspaceRoots,
         activeAiKernelId,
         metricsAvailable,
-        hint: '尚未在 VS Code 侧栏配置 Kaggle Jupyter URL。'
+        hint: 'Kaggle Jupyter URL has not been configured via kaggle-connector connect or the sidebar.'
       };
     }
 
@@ -372,12 +383,12 @@ export class AiRemoteFileOps {
         activeAiKernelId,
         metricsAvailable: false,
         likelyExpired: false,
-        error: '已手动断开 Kaggle 连接，请在 VS Code 侧栏重新连接。'
+        error: 'Kaggle connection is manually disconnected. Reconnect via kaggle-connector connect or the sidebar.'
       };
     }
 
     const probe = await this.deps.probeSession(url, { fresh: freshProbe });
-    this.deps.log(`[AI] status freshProbe=${freshProbe} alive=${probe.alive}`);
+    this.deps.log(`[MCP] status freshProbe=${freshProbe} alive=${probe.alive}`);
     const base: Record<string, unknown> = {
       connected: probe.alive,
       urlConfigured: true,
@@ -391,7 +402,7 @@ export class AiRemoteFileOps {
       activeAiKernelId,
       metricsAvailable,
       likelyExpired: probe.alive ? false : probe.likelyExpired,
-      error: probe.alive ? undefined : probe.error ? shortError(probe.error) : '连接不可用'
+      error: probe.alive ? undefined : probe.error ? shortError(probe.error) : 'Connection unavailable'
     };
 
     if (includeMetrics && probe.alive) {
@@ -405,14 +416,14 @@ export class AiRemoteFileOps {
     signal?: AbortSignal
   ): Promise<unknown> {
     if (this.deps.isManuallyDisconnected?.()) {
-      throw new AiToolError('NOT_CONNECTED', '已手动断开 Kaggle 连接。', {
-        hint: '请在 VS Code 的 Kaggle Connector 侧栏点击“连接”恢复会话后再重试。'
+      throw new AiToolError('NOT_CONNECTED', 'Kaggle connection is manually disconnected.', {
+        hint: 'Run kaggle-connector connect or reconnect from the sidebar.'
       });
     }
     const url = (await this.deps.loadServerUrl()) ?? '';
     if (!url) {
-      throw new AiToolError('NOT_CONNECTED', '尚未设置 Kaggle Jupyter URL。', {
-        hint: '请先在 VS Code 的 Kaggle Connector 侧栏粘贴运行中的 Jupyter URL 并连接。'
+      throw new AiToolError('NOT_CONNECTED', 'Kaggle Jupyter URL is not configured.', {
+        hint: 'Run kaggle-connector connect or enter the Jupyter URL in the sidebar.'
       });
     }
     const refresh = optionalBoolean(args.refresh, 'refresh') ?? false;
@@ -427,7 +438,7 @@ export class AiRemoteFileOps {
         available: false,
         status: monitorState?.status ?? 'idle',
         lastError: monitorState?.lastError,
-        hint: '暂未采集到运行状态快照，请确认 Kaggle 会话已连接后传 refresh: true 重试。'
+        hint: 'No runtime metrics snapshot available yet. Confirm the Kaggle session is connected and retry with refresh: true.'
       };
     }
 
@@ -438,7 +449,7 @@ export class AiRemoteFileOps {
         ? Math.max(0, KAGGLE_MAX_SESSION_MS - sessionDurationMs)
         : undefined;
 
-    this.deps.log(`[AI] get_metrics refresh=${refresh} source=${snap.source} gpus=${snap.gpus.length}`);
+    this.deps.log(`[MCP] get_metrics refresh=${refresh} source=${snap.source} gpus=${snap.gpus.length}`);
 
     return {
       connected: this.deps.isConnected(),
@@ -576,7 +587,7 @@ export class AiRemoteFileOps {
 
       await walk(targetPath, 1);
       this.deps.log(
-        `[AI] list_dir ${targetPath || '/'} (${results.length} 项${truncated ? '，已截断' : ''})`
+        `[MCP] list_dir ${targetPath || '/'} (${results.length} entries${truncated ? ', truncated' : ''})`
       );
 
       return {
@@ -607,7 +618,7 @@ export class AiRemoteFileOps {
 
     return this.withClient(async (client) => {
       const meta = await fetchRemoteMeta(client, targetPath, settings.retryCount, signal);
-      this.deps.log(`[AI] stat ${targetPath} exists=${meta.exists}`);
+      this.deps.log(`[MCP] stat ${targetPath} exists=${meta.exists}`);
       return meta;
     });
   }
@@ -640,23 +651,23 @@ export class AiRemoteFileOps {
     return this.withClient(async (client) => {
       const meta = await fetchRemoteMeta(client, targetPath, settings.retryCount, signal);
       if (!meta.exists) {
-        throw new KaggleError('notFound', `远端文件不存在：${targetPath}`);
+        throw new KaggleError('notFound', `Remote file not found: ${targetPath}`);
       }
       if (meta.type === 'directory') {
-        throw new AiToolError('INVALID_ARGS', `"${targetPath}" 是目录，请使用 kaggle_list_dir 查看。`);
+        throw new AiToolError('INVALID_ARGS', `"${targetPath}" is a directory; use kaggle_list_dir instead.`);
       }
       if (detectBinaryBuffer(new Uint8Array(0), targetPath)) {
-        throw new AiToolError('BINARY_FILE', `"${targetPath}" 是二进制文件，无法按文本读取。`, {
-          hint: '如需获取该文件，请使用 kaggle_download 下载到本地工作区。',
+        throw new AiToolError('BINARY_FILE', `"${targetPath}" is a binary file and cannot be read as text.`, {
+          hint: 'Use kaggle_download to download this file into the local workspace.',
           details: { path: targetPath, size: meta.size }
         });
       }
       if (typeof meta.size === 'number' && meta.size > MAX_READ_RAW_BYTES) {
         throw new AiToolError(
           'TOO_LARGE',
-          `远端文件 "${targetPath}" 体积过大（${meta.size} 字节，超过在线读取上限 ${MAX_READ_RAW_BYTES} 字节）。`,
+          `Remote file "${targetPath}" is too large (${meta.size} bytes, limit ${MAX_READ_RAW_BYTES} bytes).`,
           {
-            hint: '请使用 kaggle_download 将大文件下载到本地工作区后再分析。',
+            hint: 'Use kaggle_download to download large files to the local workspace before inspecting.',
             details: { path: targetPath, size: meta.size, limitBytes: MAX_READ_RAW_BYTES }
           }
         );
@@ -668,8 +679,8 @@ export class AiRemoteFileOps {
         signal
       );
       if (detectBinaryBuffer(bytes, targetPath)) {
-        throw new AiToolError('BINARY_FILE', `"${targetPath}" 包含二进制数据，无法按文本读取。`, {
-          hint: '如需获取该文件，请使用 kaggle_download 下载到本地工作区。',
+        throw new AiToolError('BINARY_FILE', `"${targetPath}" contains binary data and cannot be read as text.`, {
+          hint: 'Use kaggle_download to download this file into the local workspace.',
           details: { path: targetPath, size: bytes.length }
         });
       }
@@ -695,7 +706,7 @@ export class AiRemoteFileOps {
       });
 
       this.deps.log(
-        `[AI] read_file ${targetPath} lines=${sliced.startLine}-${sliced.endLine}/${sliced.totalLines} (${sliced.returnedBytes} B)`
+        `[MCP] read_file ${targetPath} lines=${sliced.startLine}-${sliced.endLine}/${sliced.totalLines} (${sliced.returnedBytes} B)`
       );
 
       return {
@@ -719,7 +730,7 @@ export class AiRemoteFileOps {
     const pathRoot = optionalPathRoot(args.pathRoot);
     const inputPath = requireString(args.path, 'path');
     if (typeof args.content !== 'string') {
-      throw new AiToolError('INVALID_ARGS', 'content 必须是字符串。');
+      throw new AiToolError('INVALID_ARGS', 'content must be a string.');
     }
     const content = args.content;
     const overwrite = optionalBoolean(args.overwrite, 'overwrite') ?? false;
@@ -733,7 +744,7 @@ export class AiRemoteFileOps {
       pathRoot
     });
 
-    this.assertNoEditorConflict(targetPath);
+    await this.assertNoEditorConflict(targetPath);
 
     const payloadText =
       /\.ipynb$/i.test(targetPath) && content.trim() === ''
@@ -745,7 +756,7 @@ export class AiRemoteFileOps {
     if (maxBytes > 0 && bytes.length > maxBytes) {
       throw new AiToolError(
         'TOO_LARGE',
-        `写入内容大小（${bytes.length} 字节）超过上限 ${settings.maxFileSizeMB} MB。`,
+        `Write payload size (${bytes.length} bytes) exceeds limit (${settings.maxFileSizeMB} MB).`,
         { details: { bytes: bytes.length, maxFileSizeMB: settings.maxFileSizeMB } }
       );
     }
@@ -754,14 +765,14 @@ export class AiRemoteFileOps {
       const existing = await fetchRemoteMeta(client, targetPath, settings.retryCount, signal);
       if (existing.exists) {
         if (existing.type === 'directory') {
-          throw new AiToolError('CONFLICT', `远端路径 "${targetPath}" 已存在且是一个目录。`);
+          throw new AiToolError('CONFLICT', `Remote path "${targetPath}" already exists and is a directory.`);
         }
         if (!overwrite) {
           throw new AiToolError(
             'CONFLICT',
-            `远端文件 "${targetPath}" 已存在，且 overwrite 为 false。`,
+            `Remote file "${targetPath}" already exists and overwrite is false.`,
             {
-              hint: '如需覆盖请传 overwrite: true；如只需修改部分内容建议使用 kaggle_edit_file。',
+              hint: 'Pass overwrite: true to replace it, or use kaggle_edit_file for targeted changes.',
               details: { path: targetPath, lastModified: existing.lastModified }
             }
           );
@@ -773,8 +784,8 @@ export class AiRemoteFileOps {
         ) {
           throw new AiToolError(
             'CONFLICT',
-            `远端文件 "${targetPath}" 已被修改（expectedMtime=${expectedMtime}，actual=${existing.lastModified}）。`,
-            { hint: '请先调用 kaggle_read_file 读取最新版本后再写入。' }
+            `Remote file "${targetPath}" was modified (expectedMtime=${expectedMtime}, actual=${existing.lastModified}).`,
+            { hint: 'Call kaggle_read_file to read the latest version before writing.' }
           );
         }
       }
@@ -795,7 +806,7 @@ export class AiRemoteFileOps {
       );
 
       const updated = await fetchRemoteMeta(client, targetPath, 0, signal).catch(() => undefined);
-      this.deps.log(`[AI] write_file ${targetPath} (${bytes.length} B, overwrite=${existing.exists})`);
+      this.deps.log(`[MCP] write_file ${targetPath} (${bytes.length} B, overwrite=${existing.exists})`);
       this.deps.onMutated?.({
         parents: [parent],
         changedPaths: existing.exists ? [targetPath] : undefined,
@@ -830,15 +841,15 @@ export class AiRemoteFileOps {
       pathRoot
     });
 
-    this.assertNoEditorConflict(targetPath);
+    await this.assertNoEditorConflict(targetPath);
 
     return this.withClient(async (client) => {
       const meta = await fetchRemoteMeta(client, targetPath, settings.retryCount, signal);
       if (!meta.exists) {
-        throw new KaggleError('notFound', `远端文件不存在：${targetPath}`);
+        throw new KaggleError('notFound', `Remote file not found: ${targetPath}`);
       }
       if (meta.type === 'directory') {
-        throw new AiToolError('INVALID_ARGS', `"${targetPath}" 是目录，不能编辑。`);
+        throw new AiToolError('INVALID_ARGS', `"${targetPath}" is a directory and cannot be edited.`);
       }
       if (
         expectedMtime !== undefined &&
@@ -847,8 +858,8 @@ export class AiRemoteFileOps {
       ) {
         throw new AiToolError(
           'CONFLICT',
-          `远端文件 "${targetPath}" 已被修改（expectedMtime=${expectedMtime}，actual=${meta.lastModified}）。`,
-          { hint: '请先调用 kaggle_read_file 读取最新版本后再编辑。' }
+          `Remote file "${targetPath}" was modified (expectedMtime=${expectedMtime}, actual=${meta.lastModified}).`,
+          { hint: 'Call kaggle_read_file to read the latest version before editing.' }
         );
       }
 
@@ -858,7 +869,7 @@ export class AiRemoteFileOps {
         signal
       );
       if (detectBinaryBuffer(rawBytes, targetPath)) {
-        throw new AiToolError('BINARY_FILE', `"${targetPath}" 是二进制文件，不能执行文本替换编辑。`);
+        throw new AiToolError('BINARY_FILE', `"${targetPath}" is a binary file and cannot be edited as text.`);
       }
 
       const original = rawBytes.toString('utf8');
@@ -873,7 +884,7 @@ export class AiRemoteFileOps {
 
       const updated = await fetchRemoteMeta(client, targetPath, 0, signal).catch(() => undefined);
       this.deps.log(
-        `[AI] edit_file ${targetPath} (${applied.totalReplacements} 处替换，${rawBytes.length} -> ${nextBytes.length} B)`
+        `[MCP] edit_file ${targetPath} (${applied.totalReplacements} replacements, ${rawBytes.length} -> ${nextBytes.length} B)`
       );
       this.deps.onMutated?.({
         parents: [dirnameRemotePath(targetPath)],
@@ -909,7 +920,7 @@ export class AiRemoteFileOps {
     return this.withClient(async (client) => {
       const existing = await fetchRemoteMeta(client, targetPath, settings.retryCount, signal);
       if (existing.exists && existing.type !== 'directory') {
-        throw new AiToolError('CONFLICT', `远端路径 "${targetPath}" 已存在且不是目录。`);
+        throw new AiToolError('CONFLICT', `Remote path "${targetPath}" already exists and is not a directory.`);
       }
       if (!existing.exists) {
         await withRetries(
@@ -919,7 +930,7 @@ export class AiRemoteFileOps {
         );
       }
 
-      this.deps.log(`[AI] mkdir ${targetPath} (created=${!existing.exists})`);
+      this.deps.log(`[MCP] mkdir ${targetPath} (created=${!existing.exists})`);
       this.deps.onMutated?.({
         parents: [dirnameRemotePath(targetPath)],
         createdPaths: existing.exists ? undefined : [targetPath],
@@ -962,25 +973,25 @@ export class AiRemoteFileOps {
       return { ok: true, from, to, unchanged: true };
     }
     if (settings.remoteDir && from === normalizeRemotePath(settings.remoteDir)) {
-      throw new AiToolError('OUT_OF_SCOPE', `禁止移动整个工作目录根目录 "${from}"。`);
+      throw new AiToolError('OUT_OF_SCOPE', `Moving the working directory root "${from}" is forbidden.`);
     }
 
-    this.assertNoEditorConflict(from);
-    this.assertNoEditorConflict(to);
+    await this.assertNoEditorConflict(from);
+    await this.assertNoEditorConflict(to);
 
     return this.withClient(async (client) => {
       const sourceMeta = await fetchRemoteMeta(client, from, settings.retryCount, signal);
       if (!sourceMeta.exists) {
-        throw new KaggleError('notFound', `源路径不存在：${from}`);
+        throw new KaggleError('notFound', `Source path not found: ${from}`);
       }
       if (sourceMeta.type === 'directory' && isRemoteInsideOrEqual(from, to)) {
-        throw new AiToolError('INVALID_ARGS', `不能把目录 "${from}" 移动到它自己内部（"${to}"）。`);
+        throw new AiToolError('INVALID_ARGS', `Cannot move directory "${from}" into itself ("${to}").`);
       }
 
       const targetMeta = await fetchRemoteMeta(client, to, settings.retryCount, signal);
       if (targetMeta.exists) {
         if (!overwrite) {
-          throw new AiToolError('CONFLICT', `目标路径 "${to}" 已存在，且 overwrite 为 false。`);
+          throw new AiToolError('CONFLICT', `Destination path "${to}" already exists and overwrite is false.`);
         }
         assertToolAllowed('kaggle_fs_op', settings.permissionMode, { action: 'delete' });
         assertDeletableRemotePath(to, settings.remoteDir);
@@ -1009,7 +1020,7 @@ export class AiRemoteFileOps {
         signal
       );
 
-      this.deps.log(`[AI] move ${from} -> ${to}`);
+      this.deps.log(`[MCP] move ${from} -> ${to}`);
       this.deps.onMutated?.({
         invalidate: [from],
         parents: [dirnameRemotePath(from), targetParent],
@@ -1052,24 +1063,24 @@ export class AiRemoteFileOps {
     });
 
     if (from === to) {
-      throw new AiToolError('INVALID_ARGS', '源路径与目标路径相同，无法复制。');
+      throw new AiToolError('INVALID_ARGS', 'Source and destination paths are identical.');
     }
 
-    this.assertNoEditorConflict(to);
+    await this.assertNoEditorConflict(to);
 
     return this.withClient(async (client) => {
       const sourceMeta = await fetchRemoteMeta(client, from, settings.retryCount, signal);
       if (!sourceMeta.exists) {
-        throw new KaggleError('notFound', `源路径不存在：${from}`);
+        throw new KaggleError('notFound', `Source path not found: ${from}`);
       }
       if (sourceMeta.type === 'directory' && isRemoteInsideOrEqual(from, to)) {
-        throw new AiToolError('INVALID_ARGS', `不能把目录 "${from}" 复制到它自己内部（"${to}"）。`);
+        throw new AiToolError('INVALID_ARGS', `Cannot copy directory "${from}" into itself ("${to}").`);
       }
 
       const targetMeta = await fetchRemoteMeta(client, to, settings.retryCount, signal);
       if (targetMeta.exists) {
         if (!overwrite) {
-          throw new AiToolError('CONFLICT', `目标路径 "${to}" 已存在，且 overwrite 为 false。`);
+          throw new AiToolError('CONFLICT', `Destination path "${to}" already exists and overwrite is false.`);
         }
         assertToolAllowed('kaggle_fs_op', settings.permissionMode, { action: 'delete' });
         assertDeletableRemotePath(to, settings.remoteDir);
@@ -1120,7 +1131,7 @@ export class AiRemoteFileOps {
       }
 
       this.deps.log(
-        `[AI] copy ${from} -> ${to} (${stats.filesCopied} 文件，${stats.bytesCopied} B)`
+        `[MCP] copy ${from} -> ${to} (${stats.filesCopied} files, ${stats.bytesCopied} B)`
       );
       this.deps.onMutated?.({
         parents: [targetParent],
@@ -1155,12 +1166,12 @@ export class AiRemoteFileOps {
     });
 
     assertDeletableRemotePath(targetPath, settings.remoteDir);
-    this.assertNoEditorConflict(targetPath);
+    await this.assertNoEditorConflict(targetPath);
 
     return this.withClient(async (client) => {
       const meta = await fetchRemoteMeta(client, targetPath, settings.retryCount, signal);
       if (!meta.exists) {
-        throw new KaggleError('notFound', `远端路径不存在：${targetPath}`);
+        throw new KaggleError('notFound', `Remote path not found: ${targetPath}`);
       }
 
       const isDirectory = meta.type === 'directory';
@@ -1173,9 +1184,9 @@ export class AiRemoteFileOps {
         if (entries.length > 0) {
           throw new AiToolError(
             'CONFLICT',
-            `目录 "${targetPath}" 非空（含 ${entries.length} 项），已阻止删除。`,
+            `Directory "${targetPath}" is not empty (${entries.length} entries); deletion blocked.`,
             {
-              hint: '确认需要递归删除目录及其所有子内容时，请显式传入 recursive: true。',
+              hint: 'Pass recursive: true to confirm recursive deletion of the directory and its contents.',
               details: { path: targetPath, childCount: entries.length }
             }
           );
@@ -1191,7 +1202,7 @@ export class AiRemoteFileOps {
         signal
       );
 
-      this.deps.log(`[AI] delete ${targetPath}${isDirectory ? ' (dir)' : ''}`);
+      this.deps.log(`[MCP] delete ${targetPath}${isDirectory ? ' (dir)' : ''}`);
       this.deps.onMutated?.({
         invalidate: [targetPath],
         parents: [dirnameRemotePath(targetPath)],
@@ -1213,12 +1224,12 @@ export class AiRemoteFileOps {
     signal?: AbortSignal
   ): Promise<unknown> {
     if (!Array.isArray(args.localPaths) || args.localPaths.length === 0) {
-      throw new AiToolError('INVALID_ARGS', 'localPaths 必须是非空字符串数组。');
+      throw new AiToolError('INVALID_ARGS', 'localPaths must be a non-empty array of strings.');
     }
     const rawLocalPaths: string[] = [];
     for (const item of args.localPaths) {
       if (typeof item !== 'string' || !item.trim()) {
-        throw new AiToolError('INVALID_ARGS', 'localPaths 中的每一项必须是非空字符串。');
+        throw new AiToolError('INVALID_ARGS', 'Every item in localPaths must be a non-empty string.');
       }
       rawLocalPaths.push(item);
     }
@@ -1238,7 +1249,7 @@ export class AiRemoteFileOps {
       pathModeRaw !== 'workspaceRelative' &&
       pathModeRaw !== 'basename'
     ) {
-      throw new AiToolError('INVALID_ARGS', 'pathMode 只支持 workspaceRelative 或 basename。');
+      throw new AiToolError('INVALID_ARGS', 'pathMode must be "workspaceRelative" or "basename".');
     }
     const pathMode: PathMode = pathModeRaw ?? settings.pathMode;
     const skipUnchanged =
@@ -1249,8 +1260,9 @@ export class AiRemoteFileOps {
       conflictPolicyRaw !== 'overwrite' &&
       conflictPolicyRaw !== 'fail'
     ) {
-      throw new AiToolError('INVALID_ARGS', 'conflictPolicy 只支持 skipNewer、overwrite 或 fail。');
+      throw new AiToolError('INVALID_ARGS', 'conflictPolicy must be "skipNewer", "overwrite", or "fail".');
     }
+    const extraExcludeGlobs = optionalStringArray(args.excludeGlobs, 'excludeGlobs', 50);
 
     const workspaceRoots = this.deps.getWorkspaceRoots();
     const resolvedSelections: Array<{
@@ -1275,7 +1287,7 @@ export class AiRemoteFileOps {
       } catch (error) {
         failures.push({
           localPath: scoped.resolvedPath,
-          error: `读取本地路径失败：${error instanceof Error ? error.message : String(error)}`
+          error: `Failed to read local path: ${error instanceof Error ? error.message : String(error)}`
         });
         continue;
       }
@@ -1302,34 +1314,10 @@ export class AiRemoteFileOps {
       return order !== 0 ? order : a.localPath.localeCompare(b.localPath);
     });
 
-    const collectedFiles: LocalCollectedFile[] = [];
-    for (const sel of resolvedSelections) {
-      if (!sel.isDirectory) {
-        const stat = await fs.stat(sel.localPath);
-        collectedFiles.push({
-          localPath: sel.localPath,
-          selectionRootPath: sel.localPath,
-          selectionIsDirectory: false,
-          workspaceRoot: sel.workspaceRoot,
-          size: stat.size,
-          mtime: stat.mtimeMs
-        });
-        continue;
-      }
-      await walkLocalDir(
-        sel.localPath,
-        sel.localPath,
-        sel.workspaceRoot,
-        settings.exclude,
-        0,
-        collectedFiles,
-        failures,
-        (count) => {
-          skipped += count;
-        },
-        signal
-      );
-    }
+    const collectedFiles = await collectLocalUploads(
+      resolvedSelections, settings.exclude, extraExcludeGlobs, failures,
+      (count) => { skipped += count; }, (message) => this.deps.log(message), signal
+    );
 
     // Plan remote paths and check size/collisions.
     const uniqueFiles = new Map<string, LocalCollectedFile>();
@@ -1355,7 +1343,7 @@ export class AiRemoteFileOps {
         : base;
       const remotePath = joinRemotePath(targetRemoteDir, relative);
       if (!remotePath) {
-        failures.push({ localPath: file.localPath, error: '计算出的远端路径为空' });
+        failures.push({ localPath: file.localPath, error: 'Computed remote path is empty' });
         continue;
       }
       if (
@@ -1366,7 +1354,7 @@ export class AiRemoteFileOps {
         failures.push({
           localPath: file.localPath,
           remotePath,
-          error: `目标路径超出允许的工作目录 "${settings.remoteDir}"`
+          error: `Target path is outside the allowed working directory "${settings.remoteDir}"`
         });
         continue;
       }
@@ -1374,7 +1362,7 @@ export class AiRemoteFileOps {
         failures.push({
           localPath: file.localPath,
           remotePath,
-          error: `文件大小超过上限 ${settings.maxFileSizeMB} MB`
+          error: `File size exceeds limit (${settings.maxFileSizeMB} MB)`
         });
         continue;
       }
@@ -1383,11 +1371,11 @@ export class AiRemoteFileOps {
         failures.push({
           localPath: file.localPath,
           remotePath,
-          error: `远端路径冲突：已被 ${owner} 占用`
+          error: `Remote path conflict: already mapped by ${owner}`
         });
         continue;
       }
-      const editorConflict = this.deps.checkRemoteEditorConflict?.(remotePath);
+      const editorConflict = await this.deps.checkRemoteEditorConflict?.(remotePath);
       if (editorConflict) {
         failures.push({
           localPath: file.localPath,
@@ -1431,7 +1419,7 @@ export class AiRemoteFileOps {
         const dirCache = new Map<string, Map<string, JupyterContentsEntry> | null>();
         for (const plan of plans) {
           if (signal?.aborted) {
-            throw new KaggleError('cancelled', '上传已取消');
+            throw new KaggleError('cancelled', 'Upload cancelled');
           }
           const dir = dirnameRemotePath(plan.remotePath);
           if (!dirCache.has(dir)) {
@@ -1505,7 +1493,7 @@ export class AiRemoteFileOps {
             failures.push({
               localPath: plan.localPath,
               remotePath: plan.remotePath,
-              error: `远端同路径已存在目录：${plan.remotePath}`
+              error: `A directory already exists at remote path: ${plan.remotePath}`
             });
           } else {
             toUpload.push(plan);
@@ -1516,9 +1504,9 @@ export class AiRemoteFileOps {
       if (remoteNewer.length > 0 && conflictPolicyRaw === 'fail') {
         throw new AiToolError(
           'CONFLICT',
-          `检测到 ${remoteNewer.length} 个远端文件比本地更新，已按 conflictPolicy="fail" 中止上传。`,
+          `${remoteNewer.length} remote file(s) are newer than local; upload aborted by conflictPolicy="fail".`,
           {
-            hint: '如需覆盖请传 conflictPolicy="overwrite"，如需跳过请传 conflictPolicy="skipNewer"。',
+            hint: 'Pass conflictPolicy="overwrite" to overwrite or conflictPolicy="skipNewer" to skip.',
             details: { remoteNewerPaths: remoteNewer.map((item) => item.remotePath) }
           }
         );
@@ -1610,7 +1598,7 @@ export class AiRemoteFileOps {
       }
 
       this.deps.log(
-        `[AI] upload -> ${targetRemoteDir} (uploaded=${uploaded}, unchanged=${unchanged.length}, skippedNewer=${remoteNewer.length}, failed=${failures.length})`
+        `[MCP] upload -> ${targetRemoteDir} (uploaded=${uploaded}, unchanged=${unchanged.length}, skippedNewer=${remoteNewer.length}, failed=${failures.length})`
       );
 
       return {
@@ -1653,7 +1641,7 @@ export class AiRemoteFileOps {
     return this.withClient(async (client) => {
       const meta = await fetchRemoteMeta(client, remotePath, settings.retryCount, signal);
       if (!meta.exists) {
-        throw new KaggleError('notFound', `远端路径不存在：${remotePath}`);
+        throw new KaggleError('notFound', `Remote path not found: ${remotePath}`);
       }
 
       if (meta.type !== 'directory') {
@@ -1669,13 +1657,13 @@ export class AiRemoteFileOps {
         const finalStat = await statLocalSafe(finalLocalPath);
         if (finalStat) {
           if (finalStat.isDirectory()) {
-            throw new AiToolError('CONFLICT', `本地目标已存在且是一个目录：${finalLocalPath}`);
+            throw new AiToolError('CONFLICT', `Local destination already exists and is a directory: ${finalLocalPath}`);
           }
           if (!overwrite) {
             throw new AiToolError(
               'CONFLICT',
-              `本地文件已存在且 overwrite 为 false：${finalLocalPath}`,
-              { hint: '如需覆盖请设置 overwrite: true。' }
+              `Local file already exists and overwrite is false: ${finalLocalPath}`,
+              { hint: 'Pass overwrite: true to overwrite.' }
             );
           }
         }
@@ -1693,7 +1681,7 @@ export class AiRemoteFileOps {
         await fs.mkdir(path.dirname(finalLocalPath), { recursive: true });
         await fs.writeFile(finalLocalPath, bytes);
 
-        this.deps.log(`[AI] download file ${remotePath} -> ${finalLocalPath} (${bytes.length} B)`);
+        this.deps.log(`[MCP] download file ${remotePath} -> ${finalLocalPath} (${bytes.length} B)`);
         return {
           ok: true,
           remotePath,
@@ -1708,7 +1696,7 @@ export class AiRemoteFileOps {
       if (existingDirStat && !existingDirStat.isDirectory()) {
         throw new AiToolError(
           'CONFLICT',
-          `本地目标已存在且不是目录：${scopedLocal.resolvedPath}`
+          `Local destination already exists and is not a directory: ${scopedLocal.resolvedPath}`
         );
       }
       if (existingDirStat && !overwrite) {
@@ -1716,8 +1704,8 @@ export class AiRemoteFileOps {
         if (existingChildren.length > 0) {
           throw new AiToolError(
             'CONFLICT',
-            `本地目标目录非空且 overwrite 为 false：${scopedLocal.resolvedPath}`,
-            { hint: '如需覆盖其中的同名文件，请设置 overwrite: true。' }
+            `Local destination directory is not empty and overwrite is false: ${scopedLocal.resolvedPath}`,
+            { hint: 'Pass overwrite: true to overwrite existing files.' }
           );
         }
       }
@@ -1743,19 +1731,19 @@ export class AiRemoteFileOps {
             ensureDirectory: async (parts) => {
               const dir = path.join(scopedLocal.resolvedPath, ...parts);
               if (!isInsideOrEqual(scopedLocal.workspaceRoot, dir)) {
-                throw new AiToolError('OUT_OF_SCOPE', `本地下载目录超出工作区：${dir}`);
+                throw new AiToolError('OUT_OF_SCOPE', `Local download directory is outside workspace: ${dir}`);
               }
               await fs.mkdir(dir, { recursive: true });
             },
             writeFile: async (parts, bytes) => {
               const targetFile = path.join(scopedLocal.resolvedPath, ...parts);
               if (!isInsideOrEqual(scopedLocal.workspaceRoot, targetFile)) {
-                throw new AiToolError('OUT_OF_SCOPE', `本地下载文件超出工作区：${targetFile}`);
+                throw new AiToolError('OUT_OF_SCOPE', `Local download file is outside workspace: ${targetFile}`);
               }
               await fs.writeFile(targetFile, bytes);
             },
             formatLocalPath: (parts) => path.join(scopedLocal.resolvedPath, ...parts),
-            log: (msg) => this.deps.log(`[AI] ${msg}`)
+            log: (msg) => this.deps.log(`[MCP] ${msg}`)
           });
         } finally {
           signal?.removeEventListener('abort', onExternalAbort);
@@ -1765,18 +1753,18 @@ export class AiRemoteFileOps {
       if (summary.sessionExpired) {
         throw (
           summary.fatalError ??
-          new KaggleError('auth', '下载中断：Kaggle 会话可能已过期。')
+          new KaggleError('auth', 'Download interrupted: Kaggle session may have expired.')
         );
       }
       if (summary.abortedByConnection) {
         throw (
           summary.fatalError ??
-          new KaggleError('network', '下载中断：与 Kaggle 服务器的连接异常。')
+          new KaggleError('network', 'Download interrupted: connection error to Kaggle server.')
         );
       }
 
       this.deps.log(
-        `[AI] download dir ${remotePath} -> ${scopedLocal.resolvedPath} (downloaded=${summary.downloaded}, failed=${summary.failed})`
+        `[MCP] download dir ${remotePath} -> ${scopedLocal.resolvedPath} (downloaded=${summary.downloaded}, failed=${summary.failed})`
       );
 
       return {
@@ -1804,7 +1792,7 @@ export class AiRemoteFileOps {
   ): Promise<unknown> {
     const localPathsRaw = args.localPaths;
     if (!Array.isArray(localPathsRaw) || localPathsRaw.length === 0) {
-      throw new AiToolError('INVALID_ARGS', 'localPaths 必须是非空字符串数组。');
+      throw new AiToolError('INVALID_ARGS', 'localPaths must be a non-empty array of strings.');
     }
     const localInputs = localPathsRaw.map((item, idx) =>
       requireString(item, `localPaths[${idx}]`)
@@ -1817,6 +1805,7 @@ export class AiRemoteFileOps {
         ? pathModeRaw
         : settings.pathMode;
     const includeRemoteOnly = optionalBoolean(args.includeRemoteOnly, 'includeRemoteOnly') ?? false;
+    const extraExcludeGlobs = optionalStringArray(args.excludeGlobs, 'excludeGlobs', 50);
 
     const targetRemoteDir = resolveScopedRemotePath(remoteTargetRaw, {
       remoteDir: settings.remoteDir,
@@ -1842,7 +1831,7 @@ export class AiRemoteFileOps {
       } catch (error) {
         failures.push({
           localPath: scoped.resolvedPath,
-          error: `读取本地路径失败：${error instanceof Error ? error.message : String(error)}`
+          error: `Failed to read local path: ${error instanceof Error ? error.message : String(error)}`
         });
         continue;
       }
@@ -1862,34 +1851,10 @@ export class AiRemoteFileOps {
       return order !== 0 ? order : a.localPath.localeCompare(b.localPath);
     });
 
-    const collectedFiles: LocalCollectedFile[] = [];
-    for (const sel of resolvedSelections) {
-      if (!sel.isDirectory) {
-        const stat = await fs.stat(sel.localPath);
-        collectedFiles.push({
-          localPath: sel.localPath,
-          selectionRootPath: sel.localPath,
-          selectionIsDirectory: false,
-          workspaceRoot: sel.workspaceRoot,
-          size: stat.size,
-          mtime: stat.mtimeMs
-        });
-        continue;
-      }
-      await walkLocalDir(
-        sel.localPath,
-        sel.localPath,
-        sel.workspaceRoot,
-        settings.exclude,
-        0,
-        collectedFiles,
-        failures,
-        (count) => {
-          skipped += count;
-        },
-        signal
-      );
-    }
+    const collectedFiles = await collectLocalUploads(
+      resolvedSelections, settings.exclude, extraExcludeGlobs, failures,
+      (count) => { skipped += count; }, (message) => this.deps.log(message), signal
+    );
 
     const uniqueFiles = new Map<string, LocalCollectedFile>();
     for (const file of collectedFiles) {
@@ -1914,7 +1879,7 @@ export class AiRemoteFileOps {
         : base;
       const remotePath = joinRemotePath(targetRemoteDir, relative);
       if (!remotePath) {
-        failures.push({ localPath: file.localPath, error: '计算出的远端路径为空' });
+        failures.push({ localPath: file.localPath, error: 'Computed remote path is empty' });
         continue;
       }
       if (
@@ -1925,7 +1890,7 @@ export class AiRemoteFileOps {
         failures.push({
           localPath: file.localPath,
           remotePath,
-          error: `目标路径超出允许的工作目录 "${settings.remoteDir}"`
+          error: `Target path is outside the allowed working directory "${settings.remoteDir}"`
         });
         continue;
       }
@@ -1933,7 +1898,7 @@ export class AiRemoteFileOps {
         failures.push({
           localPath: file.localPath,
           remotePath,
-          error: `文件大小超过上限 ${settings.maxFileSizeMB} MB`
+          error: `File size exceeds limit (${settings.maxFileSizeMB} MB)`
         });
         continue;
       }
@@ -1942,11 +1907,11 @@ export class AiRemoteFileOps {
         failures.push({
           localPath: file.localPath,
           remotePath,
-          error: `远端路径冲突：已被 ${owner} 占用`
+          error: `Remote path conflict: already mapped by ${owner}`
         });
         continue;
       }
-      const editorConflict = this.deps.checkRemoteEditorConflict?.(remotePath);
+      const editorConflict = await this.deps.checkRemoteEditorConflict?.(remotePath);
       if (editorConflict) {
         failures.push({
           localPath: file.localPath,
@@ -1985,7 +1950,7 @@ export class AiRemoteFileOps {
 
       for (const plan of plans) {
         if (signal?.aborted) {
-          throw new KaggleError('cancelled', '差异预览已取消');
+          throw new KaggleError('cancelled', 'Diff preview cancelled');
         }
         const dir = dirnameRemotePath(plan.remotePath);
         if (!dirCache.has(dir)) {
@@ -2072,7 +2037,7 @@ export class AiRemoteFileOps {
           failures.push({
             localPath: plan.localPath,
             remotePath: plan.remotePath,
-            error: `远端同路径已存在目录：${plan.remotePath}`
+            error: `A directory already exists at remote path: ${plan.remotePath}`
           });
         } else {
           toUpload.push({
@@ -2127,7 +2092,7 @@ export class AiRemoteFileOps {
       }
 
       this.deps.log(
-        `[AI] diff_sync target="${targetRemoteDir}" toUpload=${toUpload.length} unchanged=${unchanged.length} remoteNewer=${remoteNewer.length}`
+        `[MCP] diff_sync target="${targetRemoteDir}" toUpload=${toUpload.length} unchanged=${unchanged.length} remoteNewer=${remoteNewer.length}`
       );
 
       return {
@@ -2176,11 +2141,11 @@ export class AiRemoteFileOps {
     let cellTypes: NotebookCellType[] | undefined;
     if (args.cellTypes !== undefined) {
       if (!Array.isArray(args.cellTypes)) {
-        throw new AiToolError('INVALID_ARGS', 'cellTypes 必须是数组。');
+        throw new AiToolError('INVALID_ARGS', 'cellTypes must be an array.');
       }
       cellTypes = args.cellTypes.map((item) => {
         if (item !== 'code' && item !== 'markdown' && item !== 'raw') {
-          throw new AiToolError('INVALID_ARGS', `无效的 cellType "${String(item)}"。`);
+          throw new AiToolError('INVALID_ARGS', `Invalid cellType "${String(item)}".`);
         }
         return item;
       });
@@ -2189,10 +2154,10 @@ export class AiRemoteFileOps {
     return this.withClient(async (client) => {
       const meta = await fetchRemoteMeta(client, resolvedPath, settings.retryCount, signal);
       if (!meta.exists) {
-        throw new AiToolError('NOT_FOUND', `Notebook 不存在：${resolvedPath}`);
+        throw new AiToolError('NOT_FOUND', `Notebook not found: ${resolvedPath}`);
       }
       if (meta.type === 'directory') {
-        throw new AiToolError('INVALID_ARGS', `目标 "${resolvedPath}" 是目录而不是 Notebook 文件。`);
+        throw new AiToolError('INVALID_ARGS', `"${resolvedPath}" is a directory, not a notebook file.`);
       }
 
       const bytes = await withRetries(
@@ -2211,7 +2176,7 @@ export class AiRemoteFileOps {
       });
 
       this.deps.log(
-        `[AI] notebook_get_cells path="${resolvedPath}" cells=${summary.returnedCells}/${summary.totalCells} images=${summary.images.length}`
+        `[MCP] notebook_get_cells path="${resolvedPath}" cells=${summary.returnedCells}/${summary.totalCells} images=${summary.images.length}`
       );
 
       const payload: Record<string, unknown> = {
@@ -2253,19 +2218,19 @@ export class AiRemoteFileOps {
     const expectedMtime = optionalNumber(args.expectedMtime, 'expectedMtime');
 
     if (!Array.isArray(args.operations) || args.operations.length === 0) {
-      throw new AiToolError('INVALID_ARGS', 'operations 必须是非空数组。');
+      throw new AiToolError('INVALID_ARGS', 'operations must be a non-empty array.');
     }
     const operations = parseNotebookCellEditOps(args.operations);
 
-    this.assertNoEditorConflict(resolvedPath);
+    await this.assertNoEditorConflict(resolvedPath);
 
     return this.withClient(async (client) => {
       const meta = await fetchRemoteMeta(client, resolvedPath, settings.retryCount, signal);
       if (!meta.exists) {
-        throw new AiToolError('NOT_FOUND', `Notebook 不存在：${resolvedPath}`);
+        throw new AiToolError('NOT_FOUND', `Notebook not found: ${resolvedPath}`);
       }
       if (meta.type === 'directory') {
-        throw new AiToolError('INVALID_ARGS', `目标 "${resolvedPath}" 是目录而不是 Notebook 文件。`);
+        throw new AiToolError('INVALID_ARGS', `"${resolvedPath}" is a directory, not a notebook file.`);
       }
       if (
         expectedMtime !== undefined &&
@@ -2274,8 +2239,8 @@ export class AiRemoteFileOps {
       ) {
         throw new AiToolError(
           'CONFLICT',
-          `远端 Notebook 修改时间（${meta.lastModified}）与 expectedMtime（${expectedMtime}）不一致，已中止写入。`,
-          { hint: '请重新调用 kaggle_notebook(action="get") 读取最新内容后再修改。' }
+          `Remote notebook mtime (${meta.lastModified}) does not match expectedMtime (${expectedMtime}); write aborted.`,
+          { hint: 'Call kaggle_notebook(action="get") to read the latest content before editing.' }
         );
       }
 
@@ -2305,7 +2270,7 @@ export class AiRemoteFileOps {
       );
 
       this.deps.log(
-        `[AI] notebook_edit_cell path="${resolvedPath}" ops=${edited.appliedOperations} totalCells=${edited.totalCells}`
+        `[MCP] notebook_edit_cell path="${resolvedPath}" ops=${edited.appliedOperations} totalCells=${edited.totalCells}`
       );
 
       return {
@@ -2320,11 +2285,11 @@ export class AiRemoteFileOps {
     });
   }
 
-  private assertNoEditorConflict(remotePath: string): void {
-    const conflict = this.deps.checkRemoteEditorConflict?.(remotePath);
+  private async assertNoEditorConflict(remotePath: string): Promise<void> {
+    const conflict = await this.deps.checkRemoteEditorConflict?.(remotePath);
     if (conflict) {
       throw new AiToolError('CONFLICT', conflict, {
-        hint: '请先在 VS Code 中按 Ctrl+S 保存远端编辑器改动后再重试。',
+        hint: 'Save the open remote editor in VS Code (Ctrl+S) and retry.',
         details: { path: remotePath }
       });
     }
@@ -2332,14 +2297,14 @@ export class AiRemoteFileOps {
 
   private async withClient<T>(action: (client: JupyterClient) => Promise<T>): Promise<T> {
     if (this.deps.isManuallyDisconnected?.()) {
-      throw new AiToolError('NOT_CONNECTED', '已手动断开 Kaggle 连接。', {
-        hint: '请在 VS Code 的 Kaggle Connector 侧栏点击“连接”恢复会话后再重试。'
+      throw new AiToolError('NOT_CONNECTED', 'Kaggle connection is manually disconnected.', {
+        hint: 'Run kaggle-connector connect or reconnect from the sidebar.'
       });
     }
     const url = (await this.deps.loadServerUrl()) ?? '';
     if (!url) {
-      throw new AiToolError('NOT_CONNECTED', '尚未设置 Kaggle Jupyter URL。', {
-        hint: '请先在 VS Code 的 Kaggle Connector 侧栏粘贴运行中的 Jupyter URL 并连接。'
+      throw new AiToolError('NOT_CONNECTED', 'Kaggle Jupyter URL is not configured.', {
+        hint: 'Run kaggle-connector connect or enter the Jupyter URL in the sidebar.'
       });
     }
 
@@ -2364,22 +2329,29 @@ async function fetchRemoteMeta(
   signal?: AbortSignal
 ): Promise<RemoteContentsMeta> {
   try {
-    const model = (await withRetries(
+    const rawModel = await withRetries(
       () => client.getContents(remotePath, signal),
       retryCount,
       signal
-    )) as Record<string, unknown> | undefined;
+    );
+    if (!rawModel || typeof rawModel !== 'object' || Array.isArray(rawModel)) {
+      throw new KaggleError('badRequest', 'Invalid remote metadata response');
+    }
+    const model = rawModel as Record<string, unknown>;
+    if (typeof model.type !== 'string') {
+      throw new KaggleError('badRequest', 'Remote metadata response is missing a valid type');
+    }
     const type =
-      model?.type === 'directory' || model?.type === 'notebook' ? model.type : 'file';
-    const lastModified = parseIsoTimestamp(model?.last_modified);
+      model.type === 'directory' || model.type === 'notebook' ? model.type : 'file';
+    const lastModified = parseIsoTimestamp(model.last_modified);
     return {
       exists: true,
-      path: typeof model?.path === 'string' ? normalizeRemotePath(model.path) : remotePath,
-      name: typeof model?.name === 'string' ? model.name : remoteBasename(remotePath),
+      path: typeof model.path === 'string' ? normalizeRemotePath(model.path) : remotePath,
+      name: typeof model.name === 'string' ? model.name : remoteBasename(remotePath),
       type,
-      size: typeof model?.size === 'number' ? model.size : undefined,
+      size: typeof model.size === 'number' ? model.size : undefined,
       lastModified,
-      writable: typeof model?.writable === 'boolean' ? model.writable : undefined
+      writable: typeof model.writable === 'boolean' ? model.writable : undefined
     };
   } catch (error) {
     if (error instanceof KaggleError && error.kind === 'notFound') {
@@ -2407,7 +2379,7 @@ async function deleteRemotePath(
     if (!isDirectory || !isNonEmpty) {
       throw error;
     }
-    log(`[AI] 服务器拒绝直接删除非空目录，改为逐项递归删除: ${remotePath}`);
+    log(`[MCP] Server rejected direct delete of non-empty directory; falling back to recursive delete: ${remotePath}`);
     await deleteRemoteTreeRecursive(client, remotePath, retryCount, signal);
   }
 }
@@ -2425,7 +2397,7 @@ async function deleteRemoteTreeRecursive(
   );
   for (const entry of entries) {
     if (signal?.aborted) {
-      throw new KaggleError('cancelled', '删除已取消');
+      throw new KaggleError('cancelled', 'Delete cancelled');
     }
     if (entry.type === 'directory') {
       await deleteRemoteTreeRecursive(client, entry.path, retryCount, signal);
@@ -2446,7 +2418,7 @@ async function copyRemoteTreeBounded(
   signal?: AbortSignal
 ): Promise<void> {
   if (signal?.aborted) {
-    throw new KaggleError('cancelled', '复制已取消');
+    throw new KaggleError('cancelled', 'Copy cancelled');
   }
   if (isDirectory) {
     await withRetries(() => client.putDirectory(target, signal), retryCount, signal);
@@ -2473,18 +2445,76 @@ async function copyRemoteTreeBounded(
   }
 
   if (stats.filesCopied + 1 > MAX_COPY_FILES) {
-    throw new AiToolError('TOO_LARGE', `单次复制文件数量超过上限（${MAX_COPY_FILES} 个）。`, {
-      hint: '请拆分目录分批复制，或避免复制包含大量小文件的数据集目录。'
+    throw new AiToolError('TOO_LARGE', `Copy file count exceeds limit (${MAX_COPY_FILES}).`, {
+      hint: 'Split the directory into smaller batches or avoid copying large datasets.'
     });
   }
 
   const bytes = await withRetries(() => client.readFile(source, signal), retryCount, signal);
   if (stats.bytesCopied + bytes.length > MAX_COPY_BYTES) {
-    throw new AiToolError('TOO_LARGE', `单次复制总大小超过上限（${MAX_COPY_BYTES} 字节）。`);
+    throw new AiToolError('TOO_LARGE', `Total copy size exceeds limit (${MAX_COPY_BYTES} bytes).`);
   }
   await withRetries(() => client.putFile(target, bytes, signal), retryCount, signal);
   stats.filesCopied += 1;
   stats.bytesCopied += bytes.length;
+}
+
+async function collectLocalUploads(
+  resolvedSelections: Array<{ localPath: string; workspaceRoot: string; isDirectory: boolean }>,
+  projectExcludes: string[],
+  extraExcludeGlobs: string[] | undefined,
+  failures: Array<{ localPath: string; remotePath?: string; error: string }>,
+  addSkipped: (count: number) => void,
+  log: (message: string) => void,
+  signal?: AbortSignal
+): Promise<LocalCollectedFile[]> {
+  const collectedFiles: LocalCollectedFile[] = [];
+  const workspaceExcludesCache = new Map<string, string[]>();
+  const getExcludesForRoot = async (workspaceRoot: string): Promise<string[]> => {
+    let cached = workspaceExcludesCache.get(workspaceRoot);
+    if (!cached) {
+      const ignorePatterns = await loadWorkspaceKaggleIgnore(workspaceRoot);
+      cached = mergeExcludePatterns(projectExcludes, ignorePatterns, extraExcludeGlobs);
+      workspaceExcludesCache.set(workspaceRoot, cached);
+    }
+    return cached;
+  };
+
+  for (const sel of resolvedSelections) {
+    const excludes = await getExcludesForRoot(sel.workspaceRoot);
+    const relative = localRelative(sel.workspaceRoot, sel.localPath) || path.basename(sel.localPath);
+    if (isSensitivePath(sel.localPath) || isSelectionExcluded(relative, excludes, sel.isDirectory)) {
+      addSkipped(1);
+      log('[MCP] Skipped by upload exclusion rules: ' + relative);
+      continue;
+    }
+    if (!sel.isDirectory) {
+      const stat = await fs.stat(sel.localPath);
+      collectedFiles.push({
+        localPath: sel.localPath,
+        selectionRootPath: sel.localPath,
+        selectionIsDirectory: false,
+        workspaceRoot: sel.workspaceRoot,
+        size: stat.size,
+        mtime: stat.mtimeMs
+      });
+      continue;
+    }
+    await walkLocalDir(
+      sel.localPath,
+      sel.localPath,
+      sel.workspaceRoot,
+      excludes,
+      0,
+      collectedFiles,
+      failures,
+      addSkipped,
+      log,
+      signal
+    );
+  }
+
+  return collectedFiles;
 }
 
 async function walkLocalDir(
@@ -2496,13 +2526,14 @@ async function walkLocalDir(
   files: LocalCollectedFile[],
   failures: Array<{ localPath: string; remotePath?: string; error: string }>,
   addSkipped: (count: number) => void,
+  log: (message: string) => void,
   signal?: AbortSignal
 ): Promise<void> {
   if (signal?.aborted) {
-    throw new KaggleError('cancelled', '上传已取消');
+    throw new KaggleError('cancelled', 'Upload cancelled');
   }
   if (depth > MAX_UPLOAD_WALK_DEPTH) {
-    failures.push({ localPath: dirPath, error: `目录层级超过 ${MAX_UPLOAD_WALK_DEPTH} 层，已跳过` });
+    failures.push({ localPath: dirPath, error: `Directory depth exceeds ${MAX_UPLOAD_WALK_DEPTH}; skipped` });
     return;
   }
   let entries;
@@ -2511,14 +2542,14 @@ async function walkLocalDir(
   } catch (error) {
     failures.push({
       localPath: dirPath,
-      error: `读取本地目录失败：${error instanceof Error ? error.message : String(error)}`
+      error: `Failed to read local directory: ${error instanceof Error ? error.message : String(error)}`
     });
     return;
   }
 
   for (const entry of entries) {
     if (signal?.aborted) {
-      throw new KaggleError('cancelled', '上传已取消');
+      throw new KaggleError('cancelled', 'Upload cancelled');
     }
     const childPath = path.join(dirPath, entry.name);
     if (entry.isSymbolicLink()) {
@@ -2530,7 +2561,8 @@ async function walkLocalDir(
       : localRelative(selectionRootPath, childPath) || path.basename(childPath);
 
     if (entry.isDirectory()) {
-      if (isExcluded(relative, excludes, true)) {
+      if (isSensitivePath(childPath) || isExcluded(relative, excludes, true)) {
+        log('[MCP] Skipped by upload exclusion rules: ' + relative);
         addSkipped(1);
         continue;
       }
@@ -2543,6 +2575,7 @@ async function walkLocalDir(
         files,
         failures,
         addSkipped,
+        log,
         signal
       );
       continue;
@@ -2552,7 +2585,8 @@ async function walkLocalDir(
       addSkipped(1);
       continue;
     }
-    if (isExcluded(relative, excludes, false)) {
+    if (isSensitivePath(childPath) || isExcluded(relative, excludes, false)) {
+      log('[MCP] Skipped by upload exclusion rules: ' + relative);
       addSkipped(1);
       continue;
     }
@@ -2570,7 +2604,7 @@ async function walkLocalDir(
     } catch (error) {
       failures.push({
         localPath: childPath,
-        error: `读取本地文件信息失败：${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to stat local file: ${error instanceof Error ? error.message : String(error)}`
       });
     }
   }
@@ -2604,7 +2638,7 @@ function parseIsoTimestamp(value: unknown): number | undefined {
 function parseNotebookCellEditOps(rawOps: unknown[]): NotebookCellEditOp[] {
   return rawOps.map((item, idx) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new AiToolError('INVALID_ARGS', `operations[${idx}] 必须是对象。`);
+      throw new AiToolError('INVALID_ARGS', `operations[${idx}] must be an object.`);
     }
     const r = item as Record<string, unknown>;
     const action = requireString(r.action, `operations[${idx}].action`);
@@ -2643,7 +2677,7 @@ function parseNotebookCellEditOps(rawOps: unknown[]): NotebookCellEditOp[] {
     if (action === 'move') {
       const toIndex = optionalNumber(r.toIndex, `operations[${idx}].toIndex`);
       if (toIndex === undefined) {
-        throw new AiToolError('INVALID_ARGS', `operations[${idx}] (move) 必须提供 toIndex。`);
+        throw new AiToolError('INVALID_ARGS', `operations[${idx}] (move) must provide toIndex.`);
       }
       return {
         action: 'move',
@@ -2660,18 +2694,18 @@ function parseNotebookCellEditOps(rawOps: unknown[]): NotebookCellEditOp[] {
         all: optionalBoolean(r.all, `operations[${idx}].all`)
       };
     }
-    throw new AiToolError('INVALID_ARGS', `operations[${idx}] 不支持的 action "${action}"。`);
+    throw new AiToolError('INVALID_ARGS', `operations[${idx}] has unsupported action "${action}".`);
   });
 }
 
 function parseEditOperations(args: Record<string, unknown>): TextEditOperation[] {
   if (args.edits !== undefined) {
     if (!Array.isArray(args.edits) || args.edits.length === 0) {
-      throw new AiToolError('INVALID_ARGS', 'edits 必须是非空数组。');
+      throw new AiToolError('INVALID_ARGS', 'edits must be a non-empty array.');
     }
     return args.edits.map((item, idx) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        throw new AiToolError('INVALID_ARGS', `edits[${idx}] 必须是对象。`);
+        throw new AiToolError('INVALID_ARGS', `edits[${idx}] must be an object.`);
       }
       const record = item as Record<string, unknown>;
       return {
@@ -2699,17 +2733,17 @@ function requireString(
   options: { allowWhitespaceOnly?: boolean } = {}
 ): string {
   if (typeof value !== 'string') {
-    throw new AiToolError('INVALID_ARGS', `参数 ${field} 必须是字符串。`);
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} must be a string.`);
   }
   if (options.allowWhitespaceOnly ? value.length === 0 : value.trim().length === 0) {
-    throw new AiToolError('INVALID_ARGS', `参数 ${field} 不能为空。`);
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} cannot be empty.`);
   }
   return value;
 }
 
 function requireRawString(value: unknown, field: string): string {
   if (typeof value !== 'string') {
-    throw new AiToolError('INVALID_ARGS', `参数 ${field} 必须是字符串。`);
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} must be a string.`);
   }
   return value;
 }
@@ -2719,9 +2753,34 @@ function optionalString(value: unknown, field: string): string | undefined {
     return undefined;
   }
   if (typeof value !== 'string') {
-    throw new AiToolError('INVALID_ARGS', `参数 ${field} 必须是字符串。`);
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} must be a string.`);
   }
   return value;
+}
+
+function optionalStringArray(
+  value: unknown,
+  field: string,
+  maxItems: number
+): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} must be an array of strings.`);
+  }
+  if (value.length > maxItems) {
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} supports at most ${maxItems} items.`);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (typeof item !== 'string' || !item.trim()) {
+      throw new AiToolError('INVALID_ARGS', `Parameter ${field}[${i}] must be a non-empty string.`);
+    }
+    out.push(item);
+  }
+  return out;
 }
 
 function optionalBoolean(value: unknown, field: string): boolean | undefined {
@@ -2729,7 +2788,7 @@ function optionalBoolean(value: unknown, field: string): boolean | undefined {
     return undefined;
   }
   if (typeof value !== 'boolean') {
-    throw new AiToolError('INVALID_ARGS', `参数 ${field} 必须是布尔值。`);
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} must be a boolean.`);
   }
   return value;
 }
@@ -2739,7 +2798,7 @@ function optionalNumber(value: unknown, field: string): number | undefined {
     return undefined;
   }
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new AiToolError('INVALID_ARGS', `参数 ${field} 必须是有效数字。`);
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} must be a finite number.`);
   }
   return value;
 }
@@ -2750,7 +2809,7 @@ function optionalPositiveInt(value: unknown, field: string): number | undefined 
     return undefined;
   }
   if (num < 1 || !Number.isInteger(num)) {
-    throw new AiToolError('INVALID_ARGS', `参数 ${field} 必须是正整数。`);
+    throw new AiToolError('INVALID_ARGS', `Parameter ${field} must be a positive integer.`);
   }
   return num;
 }
@@ -2762,7 +2821,7 @@ function optionalPathRoot(value: unknown): 'remoteDir' | 'jupyterRoot' | undefin
   if (value === 'remoteDir' || value === 'jupyterRoot') {
     return value;
   }
-  throw new AiToolError('INVALID_ARGS', '参数 pathRoot 只支持 "remoteDir" 或 "jupyterRoot"。');
+  throw new AiToolError('INVALID_ARGS', 'Parameter pathRoot must be "remoteDir" or "jupyterRoot".');
 }
 
 function clampInt(

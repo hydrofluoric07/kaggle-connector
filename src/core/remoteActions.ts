@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { dirnameRemotePath, joinRemotePath, normalizeRemotePath } from './url';
 
 export interface RemoteSelectionItem {
@@ -89,13 +90,13 @@ export function uniqueCopyPath(
 export function validateEntryName(value: string): string | undefined {
   const name = value.trim();
   if (!name) {
-    return '名称不能为空';
+    return t('remote.nameEmpty');
   }
   if (name === '.' || name === '..') {
-    return '名称无效';
+    return t('remote.nameInvalid');
   }
   if (/[\\/]/.test(name)) {
-    return '名称不能包含斜杠；如需子目录请先创建文件夹';
+    return t('remote.nameSlash');
   }
   return undefined;
 }
@@ -249,7 +250,10 @@ export function planBatchTransfer(
 
     if (isDirectory && isRemoteInsideOrEqual(source, normalizedTarget)) {
       selfContainmentErrors.push(
-        `不能把文件夹“${source}”${mode === 'move' ? '移动' : '复制'}到它自己内部`
+        t('remote.intoSelf', {
+          source,
+          mode: mode === 'move' ? t('remote.modeMove') : t('remote.modeCopy')
+        })
       );
       continue;
     }
@@ -275,7 +279,7 @@ export function planBatchTransfer(
     const target = joinRemotePath(normalizedTarget, baseName);
     if (mode === 'move') {
       if (seenMoveTargets.has(target)) {
-        duplicateTargetErrors.push(`多个选中项同名，无法同时移动到同一目录：${baseName}`);
+        duplicateTargetErrors.push(t('remote.duplicateMoveName', { baseName }));
         continue;
       }
       seenMoveTargets.add(target);

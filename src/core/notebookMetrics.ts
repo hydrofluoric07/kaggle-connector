@@ -1,4 +1,5 @@
 import { KaggleError } from './errors';
+import { getLocale, t } from './i18n';
 
 export const KERNEL_METRICS_MARKER = '__KC_METRICS__:';
 
@@ -13,6 +14,7 @@ export interface MetricsDisplaySelection {
 }
 
 export interface StatusMonitorConfig {
+  enabled: boolean;
   refreshIntervalSeconds: number;
   sidebar: MetricsDisplaySelection;
   statusBar: MetricsDisplaySelection;
@@ -415,11 +417,11 @@ export function parseKernelMetricsResult(
   const markerLine = lines.find((line) => line.startsWith(KERNEL_METRICS_MARKER));
   if (!markerLine) {
     if (result.errorName) {
-      throw new KaggleError('badRequest', `状态采集执行失败：${result.errorName}`, {
+      throw new KaggleError('badRequest', t('metrics.execFailed', { errorName: result.errorName }), {
         detail: result.errorValue
       });
     }
-    throw new KaggleError('unknown', '内核未返回运行状态数据', {
+    throw new KaggleError('unknown', t('metrics.noData'), {
       detail: (result.stderr || result.stdout).slice(0, 200)
     });
   }
@@ -428,14 +430,14 @@ export function parseKernelMetricsResult(
   try {
     raw = JSON.parse(markerLine.slice(KERNEL_METRICS_MARKER.length)) as Record<string, unknown>;
   } catch {
-    throw new KaggleError('unknown', '内核状态返回内容无效', {
+    throw new KaggleError('unknown', t('metrics.invalidPayload'), {
       detail: markerLine.slice(0, 200)
     });
   }
 
   if (raw.ok !== true) {
-    const detail = typeof raw.error === 'string' ? raw.error : '采集失败';
-    throw new KaggleError('unknown', `状态采集失败：${detail}`, { detail });
+    const detail = typeof raw.error === 'string' ? raw.error : t('metrics.collectFailedDefault');
+    throw new KaggleError('unknown', t('metrics.collectFailed', { detail }), { detail });
   }
 
   const rawCpu = parseCpuRawSample(raw.rawCpu);
@@ -670,9 +672,9 @@ export function formatPercent(value: number): string {
 export function formatRefreshIntervalLabel(seconds: number): string {
   const normalized = normalizeRefreshIntervalSeconds(seconds);
   if (normalized === 0) {
-    return '手动刷新';
+    return t('metrics.refresh.manual');
   }
-  return `每 ${normalized} 秒`;
+  return t('metrics.refresh.everySeconds', { seconds: normalized });
 }
 
 export function formatClockTime(epochMs: number): string {
@@ -698,9 +700,10 @@ export function formatStatusBarText(
   const snapshot = state.snapshot;
   if (!snapshot) {
     if (state.status === 'error') {
-      return '$(warning) 状态获取失败';
+      return t('metrics.statusBar.error');
     }
-    return '$(sync~spin) 采集状态…';
+    if (state.status === 'idle' && !state.refreshing) return '$(refresh) ' + t('metrics.refresh.manual');
+    return t('metrics.statusBar.loading');
   }
 
   const parts: string[] = [];
@@ -739,7 +742,10 @@ export function formatStatusBarText(
 
   if (selection.disk && snapshot.disk) {
     parts.push(
-      `磁盘 ${formatGiBNumber(snapshot.disk.usedBytes)}/${formatGiBNumber(snapshot.disk.totalBytes)}G`
+      t('metrics.statusBar.disk', {
+        used: formatGiBNumber(snapshot.disk.usedBytes),
+        total: formatGiBNumber(snapshot.disk.totalBytes)
+      })
     );
   }
 
@@ -761,16 +767,21 @@ export function formatStatusBarTooltipLines(
   state: MetricsMonitorState,
   config: StatusMonitorConfig
 ): string[] {
-  const lines: string[] = ['**Kaggle Notebook 运行状态**'];
+  const lines: string[] = [t('metrics.tooltip.title')];
   const snapshot = state.snapshot;
 
   if (!snapshot) {
     if (state.lastError) {
-      lines.push(`上次采集失败：${state.lastError}`);
+      lines.push(t('metrics.tooltip.lastError', { error: state.lastError }));
     } else {
-      lines.push('正在采集容器资源指标…');
+      lines.push(t(state.status === 'idle' ? 'wv.metrics.manualHint' : 'metrics.tooltip.collecting'));
     }
-    lines.push('', `刷新频率：${formatRefreshIntervalLabel(config.refreshIntervalSeconds)} · 点击立即刷新`);
+    lines.push(
+      '',
+      t('metrics.tooltip.refreshHint', {
+        interval: formatRefreshIntervalLabel(config.refreshIntervalSeconds)
+      })
+    );
     return lines;
   }
 
@@ -778,23 +789,36 @@ export function formatStatusBarTooltipLines(
     const pct = snapshot.cpu.percent !== undefined ? formatPercent(snapshot.cpu.percent) : '—';
     const cores =
       snapshot.cpu.coresUsed !== undefined
-        ? `（${snapshot.cpu.coresUsed.toFixed(2)} / ${formatCoreCount(snapshot.cpu.limitCores)} vCPU）`
-        : `（配额 ${formatCoreCount(snapshot.cpu.limitCores)} vCPU）`;
-    lines.push(`- **CPU**：${pct} ${cores}`);
+        ? t('metrics.tooltip.cpuCores', {
+            used: snapshot.cpu.coresUsed.toFixed(2),
+            limit: formatCoreCount(snapshot.cpu.limitCores)
+          })
+        : t('metrics.tooltip.cpuQuota', { limit: formatCoreCount(snapshot.cpu.limitCores) });
+    lines.push(t('metrics.tooltip.cpuLine', { pct, cores }));
   }
 
   if (snapshot.ram) {
     const pct = Math.min(100, (snapshot.ram.workingSetBytes / snapshot.ram.limitBytes) * 100);
     const extras: string[] = [];
     if (snapshot.ram.anonBytes !== undefined) {
-      extras.push(`匿名 ${formatBytesGiB(snapshot.ram.anonBytes)}`);
+      extras.push(t('metrics.tooltip.ramAnon', { value: formatBytesGiB(snapshot.ram.anonBytes) }));
     }
     if (snapshot.ram.fileBytes !== undefined) {
-      extras.push(`页缓存 ${formatBytesGiB(snapshot.ram.fileBytes)}`);
+      extras.push(t('metrics.tooltip.ramCache', { value: formatBytesGiB(snapshot.ram.fileBytes) }));
     }
-    const extraText = extras.length > 0 ? `（${extras.join('，')}）` : '';
+    const extraText =
+      extras.length > 0
+        ? getLocale() === 'zh-CN'
+          ? `（${extras.join('，')}）`
+          : ` (${extras.join(', ')})`
+        : '';
     lines.push(
-      `- **RAM**：${formatBytesGiB(snapshot.ram.workingSetBytes)} / ${formatBytesGiB(snapshot.ram.limitBytes)} (${Math.round(pct)}%)${extraText}`
+      t('metrics.tooltip.ramLine', {
+        used: formatBytesGiB(snapshot.ram.workingSetBytes),
+        limit: formatBytesGiB(snapshot.ram.limitBytes),
+        pct: Math.round(pct),
+        extra: extraText
+      })
     );
   }
 
@@ -806,32 +830,55 @@ export function formatStatusBarTooltipLines(
           ? `${formatBytesGiB(gpu.memUsedMiB * MIB)} / ${formatBytesGiB(gpu.memTotalMiB * MIB)}`
           : '—';
       const temp = gpu.tempC !== undefined ? ` · ${Math.round(gpu.tempC)}°C` : '';
-      lines.push(`- **GPU ${gpu.index}**（${gpu.name}）：算力 ${util} · 显存 ${vram}${temp}`);
+      lines.push(
+        t('metrics.tooltip.gpuLine', {
+          index: gpu.index,
+          name: gpu.name,
+          util,
+          vram,
+          temp
+        })
+      );
     }
   } else if (snapshot.tpuDetected) {
-    lines.push('- **加速器**：TPU 已启用');
+    lines.push(t('metrics.tooltip.tpuLine'));
   }
 
   if (snapshot.disk) {
     const pct = Math.min(100, (snapshot.disk.usedBytes / snapshot.disk.totalBytes) * 100);
     lines.push(
-      `- **磁盘**（\`${snapshot.disk.path}\`）：${formatBytesGiB(snapshot.disk.usedBytes)} / ${formatBytesGiB(snapshot.disk.totalBytes)} (${Math.round(pct)}%)`
+      t('metrics.tooltip.diskLine', {
+        path: snapshot.disk.path,
+        used: formatBytesGiB(snapshot.disk.usedBytes),
+        total: formatBytesGiB(snapshot.disk.totalBytes),
+        pct: Math.round(pct)
+      })
     );
   }
 
   if (snapshot.sessionDurationMs !== undefined) {
     const kernelText =
-      snapshot.kernelsCount !== undefined ? ` · 活跃内核 ${snapshot.kernelsCount}` : '';
-    lines.push(`- **会话时长**：${formatDuration(snapshot.sessionDurationMs)}${kernelText}`);
+      snapshot.kernelsCount !== undefined
+        ? t('metrics.tooltip.activeKernels', { count: snapshot.kernelsCount })
+        : '';
+    lines.push(
+      t('metrics.tooltip.durationLine', {
+        duration: formatDuration(snapshot.sessionDurationMs),
+        kernels: kernelText
+      })
+    );
   }
 
   if (state.lastError) {
-    lines.push('', `⚠ 最近刷新异常：${state.lastError}`);
+    lines.push('', t('metrics.tooltip.warnError', { error: state.lastError }));
   }
 
   lines.push(
     '',
-    `更新于 ${formatClockTime(snapshot.collectedAt)} · ${formatRefreshIntervalLabel(config.refreshIntervalSeconds)} · 点击立即刷新`
+    t('metrics.tooltip.footer', {
+      time: formatClockTime(snapshot.collectedAt),
+      interval: formatRefreshIntervalLabel(config.refreshIntervalSeconds)
+    })
   );
   return lines;
 }

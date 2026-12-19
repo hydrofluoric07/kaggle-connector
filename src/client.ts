@@ -6,14 +6,14 @@ import {
   isSessionError,
   nonJsonError
 } from './core/errors';
+import { t } from './core/i18n';
 import {
-  evaluateKeepAliveActivity,
   extractStatusLastActivity,
   parseJupyterSessions,
-  selectPrimaryKeepAliveSession,
-  type JupyterSessionSummary,
-  type KeepAliveEndpoint
-} from './core/keepAliveActivity';
+  type JupyterSessionSummary
+} from './core/jupyterSessions';
+import type { KeepAliveEndpoint } from './core/keepAliveActivity';
+import { runClientKeepAlive } from './keepAliveClient';
 import {
   buildKernelConfigureCwdCode,
   parseKernelConfigureCwdResult,
@@ -129,6 +129,7 @@ export interface KernelSummary {
 }
 
 export interface ConfigureWorkingDirOptions {
+  projectId?: string;
   enabled?: boolean;
   onlyExistingIdle?: boolean;
   signal?: AbortSignal;
@@ -136,8 +137,8 @@ export interface ConfigureWorkingDirOptions {
 
 /** Contents API reads the whole file into the response body. */
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
-/** Use raw /files streaming for large non-HTML files to skip base64 + JSON overhead. */
-const RAW_DOWNLOAD_THRESHOLD_BYTES = 1024 * 1024;
+/** Use raw /files streaming for non-HTML files >= 64 KB to skip base64 + JSON overhead. */
+const RAW_DOWNLOAD_THRESHOLD_BYTES = 64 * 1024;
 const HTML_LIKE_FILE_RE = /\.(html?|xhtml|svg)$/i;
 const SESSION_CONFIRM_TTL_MS = 3000;
 const HELPER_KERNEL_IDLE_MS = 3000;
@@ -173,21 +174,21 @@ export class JupyterClient {
   async test(remoteDir: string): Promise<ConnectionTestResult> {
     const path = normalizeRemotePath(remoteDir);
     try {
-      const model = (await this.getContents(path)) as
-        | { writable?: unknown; type?: unknown }
-        | undefined;
+      const rawModel = await this.getContents(path);
+      if (!rawModel || typeof rawModel !== 'object' || Array.isArray(rawModel)) {
+        throw new KaggleError('badRequest', t('client.invalidMetadata'));
+      }
+      const model = rawModel as { writable?: unknown; type?: unknown };
       if (path && typeof model?.type === 'string' && model.type !== 'directory') {
         const typeLabel =
           model.type === 'notebook'
-            ? 'Notebook 文件'
+            ? t('client.typeNotebook')
             : model.type === 'file'
-              ? '文件'
+              ? t('client.typeFile')
               : model.type;
-        throw new KaggleError(
-          'badRequest',
-          `远端路径“${path}”是${typeLabel}，不是目录`,
-          { hint: '请将工作目录改为目录路径，或先删除同名文件。' }
-        );
+        throw new KaggleError('badRequest', t('client.notDirectory', { path, typeLabel }), {
+          hint: t('client.notDirectoryHint')
+        });
       }
       return {
         exists: true,
@@ -223,201 +224,34 @@ export class JupyterClient {
     }
   }
 
-  /**
-   * Session keep-alive:
-   * 1. Prefer reusing Kaggle's primary notebook kernel (`__notebook_source__.ipynb`)
-   *    discovered via GET /api/sessions:
-   *    - If the kernel is already `busy`, skip execution and confirm via GET /api/status.
-   *    - Otherwise run a silent no-op (`pass`, `silent=true, store_history=false`)
-   *      over WebSocket and verify `kernel.last_activity` via GET /api/kernels/{id}
-   *      + GET /api/status.
-   * 2. If `__notebook_source__.ipynb` is absent (or /api/sessions is unavailable),
-   *    gracefully fall back to the lightweight REST chain
-   *    (GET /api/kernels -> GET /api/status -> GET /api/contents?content=0 if stale).
-   * Never throws.
-   */
-  async keepAlive(
-    deadlineMs: number,
-    options: KeepAliveOptions = {}
-  ): Promise<KeepAliveResult> {
-    let sessions: JupyterSessionSummary[] = [];
-    let sessionsAvailable = true;
-    try {
-      sessions = await this.listSessions(deadlineMs);
-    } catch (error) {
-      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-      if (typed.kind === 'notFound') {
-        sessionsAvailable = false;
-      } else {
-        return {
-          alive: false,
-          error: typed,
-          likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
-        };
-      }
-    }
+  declare keepAlive: (deadlineMs: number, options?: KeepAliveOptions) => Promise<KeepAliveResult>;
 
-    if (sessionsAvailable) {
-      const primary = selectPrimaryKeepAliveSession(sessions);
-      if (primary) {
-        const kernelResult = await this.keepAliveViaPrimaryKernel(primary, deadlineMs, options);
-        if (kernelResult) {
-          return kernelResult;
-        }
-      }
-    }
-
-    return this.keepAliveViaRest(deadlineMs, options);
-  }
-
-  private async keepAliveViaPrimaryKernel(
-    session: JupyterSessionSummary,
-    deadlineMs: number,
-    options: KeepAliveOptions
-  ): Promise<KeepAliveResult | undefined> {
-    const sessionPath = session.path || session.name;
-
-    if (session.executionState === 'busy') {
-      try {
-        const status = await this.fetchServerStatus(deadlineMs);
-        return {
-          alive: true,
-          likelyExpired: false,
-          endpoint: 'kernel-busy',
-          kernelSessionPath: sessionPath,
-          previousKernelLastActivity: session.lastActivity,
-          kernelLastActivity: session.lastActivity,
-          lastActivity: status.lastActivity,
-          activityRefreshed: true
-        };
-      } catch (error) {
-        this.lastSessionConfirmedAt = 0;
-        const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-        return {
-          alive: false,
-          error: typed,
-          likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
-        };
-      }
-    }
-
-    try {
-      await executePythonInKernel({
-        channelsUrl: kernelChannelsUrl(this.baseUrl, session.kernelId),
-        token: this.token,
-        proxy: this.proxy,
-        timeoutMs: Math.max(deadlineMs, 10_000),
-        code: 'pass',
-        waitForReady: session.executionState === 'starting'
-      });
-    } catch (error) {
-      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-      if (isSessionError(typed)) {
-        return {
-          alive: false,
-          error: typed,
-          likelyExpired: true
-        };
-      }
-      // Kernel disappeared mid-flight or transient WS error: fall back to REST.
-      return undefined;
-    }
-
-    let kernelInfo: { executionState?: string; lastActivity?: string } | undefined;
-    try {
-      kernelInfo = await this.getKernelInfo(session.kernelId, deadlineMs);
-    } catch (error) {
-      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-      if (isSessionError(typed) || typed.kind === 'timeout') {
-        return {
-          alive: false,
-          error: typed,
-          likelyExpired: true
-        };
-      }
-      kernelInfo = undefined;
-    }
-
-    let statusLastActivity: string | undefined;
-    try {
-      const status = await this.fetchServerStatus(deadlineMs);
-      statusLastActivity = status.lastActivity;
-    } catch (error) {
-      this.lastSessionConfirmedAt = 0;
-      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-      return {
-        alive: false,
-        error: typed,
-        likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
+  static {
+    if (process.env.KC_KEEP_ALIVE !== '0') {
+      JupyterClient.prototype.keepAlive = function (
+        this: JupyterClient,
+        deadlineMs: number,
+        options: KeepAliveOptions = {}
+      ): Promise<KeepAliveResult> {
+        return runClientKeepAlive(
+          {
+            baseUrl: this.baseUrl,
+            token: this.token,
+            proxy: this.proxy,
+            getClockOffsetMs: () => this.clockOffsetMs,
+            clearSessionConfirmation: () => {
+              this.lastSessionConfirmedAt = 0;
+            },
+            listSessions: (d, s) => this.listSessions(d, s),
+            fetchServerStatus: (d, s) => this.fetchServerStatus(d, s),
+            requestUrl: (m, u, b, s, o) => this.requestUrl(m, u, b, s, o),
+            contentsUrl: (p) => this.contentsUrl(p)
+          },
+          deadlineMs,
+          options
+        );
       };
     }
-
-    const afterKernelActivity = kernelInfo?.lastActivity;
-    const serverNowMs = Date.now() + this.clockOffsetMs;
-    const activityRefreshed = afterKernelActivity
-      ? evaluateKeepAliveActivity({
-          lastActivity: afterKernelActivity,
-          previousLastActivity: session.lastActivity,
-          serverNowMs
-        })
-      : evaluateKeepAliveActivity({
-          lastActivity: statusLastActivity,
-          previousLastActivity: options.previousLastActivity,
-          serverNowMs
-        });
-
-    return {
-      alive: true,
-      likelyExpired: false,
-      endpoint: 'kernel',
-      kernelSessionPath: sessionPath,
-      previousKernelLastActivity: session.lastActivity,
-      kernelLastActivity: afterKernelActivity,
-      lastActivity: statusLastActivity,
-      activityRefreshed
-    };
-  }
-
-  private async keepAliveViaRest(
-    deadlineMs: number,
-    options: KeepAliveOptions
-  ): Promise<KeepAliveResult> {
-    let endpoint: 'kernels' | 'status' = 'kernels';
-    try {
-      await this.requestUrl('GET', kernelsUrl(this.baseUrl), undefined, undefined, {
-        deadlineMs
-      });
-    } catch (error) {
-      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-      if (typed.kind === 'notFound') {
-        endpoint = 'status';
-      } else {
-        return {
-          alive: false,
-          error: typed,
-          likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
-        };
-      }
-    }
-
-    const firstCheck = await this.checkKeepAliveStatus(
-      deadlineMs,
-      options.previousLastActivity,
-      endpoint
-    );
-    if (!firstCheck.alive || firstCheck.activityRefreshed !== false) {
-      return firstCheck;
-    }
-
-    // `last_activity` stayed stale after `/api/kernels` (or `/api/status` fallback):
-    // attempt a lightweight `GET /api/contents?content=0` touch and re-verify.
-    const touch = await this.touchContentsRoot(deadlineMs);
-    if (!touch.ok) {
-      return touch.fatalResult ?? firstCheck;
-    }
-
-    const baseline = firstCheck.lastActivity ?? options.previousLastActivity;
-    return this.checkKeepAliveStatus(deadlineMs, baseline, 'contents');
   }
 
   async listSessions(deadlineMs?: number, signal?: AbortSignal): Promise<JupyterSessionSummary[]> {
@@ -425,28 +259,6 @@ export class JupyterClient {
       deadlineMs: deadlineMs ?? Math.min(this.timeoutMs, 10000)
     });
     return parseJupyterSessions(payload);
-  }
-
-  private async getKernelInfo(
-    kernelId: string,
-    deadlineMs: number
-  ): Promise<{ executionState?: string; lastActivity?: string } | undefined> {
-    const payload = await this.requestUrl(
-      'GET',
-      kernelUrl(this.baseUrl, kernelId),
-      undefined,
-      undefined,
-      { deadlineMs }
-    );
-    if (!payload || typeof payload !== 'object') {
-      return undefined;
-    }
-    const record = payload as { execution_state?: unknown; last_activity?: unknown };
-    return {
-      executionState:
-        typeof record.execution_state === 'string' ? record.execution_state : undefined,
-      lastActivity: extractStatusLastActivity(record)
-    };
   }
 
   async getServerStatus(deadlineMs: number, signal?: AbortSignal): Promise<ServerStatusInfo> {
@@ -480,60 +292,6 @@ export class JupyterClient {
       kernels,
       connections
     };
-  }
-
-  private async checkKeepAliveStatus(
-    deadlineMs: number,
-    previousLastActivity: string | undefined,
-    endpoint: 'kernels' | 'contents' | 'status'
-  ): Promise<KeepAliveResult> {
-    try {
-      const status = await this.fetchServerStatus(deadlineMs);
-      const activityRefreshed = evaluateKeepAliveActivity({
-        lastActivity: status.lastActivity,
-        previousLastActivity,
-        serverNowMs: Date.now() + this.clockOffsetMs
-      });
-      return {
-        alive: true,
-        likelyExpired: false,
-        lastActivity: status.lastActivity,
-        activityRefreshed,
-        endpoint
-      };
-    } catch (error) {
-      this.lastSessionConfirmedAt = 0;
-      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-      return {
-        alive: false,
-        error: typed,
-        likelyExpired: isSessionError(typed) || typed.kind === 'timeout'
-      };
-    }
-  }
-
-  private async touchContentsRoot(
-    deadlineMs: number
-  ): Promise<{ ok: true } | { ok: false; fatalResult?: KeepAliveResult }> {
-    try {
-      const url = new URL(this.contentsUrl(''));
-      url.searchParams.set('content', '0');
-      await this.requestUrl('GET', url.toString(), undefined, undefined, { deadlineMs });
-      return { ok: true };
-    } catch (error) {
-      const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
-      if (isSessionError(typed) || typed.kind === 'timeout') {
-        return {
-          ok: false,
-          fatalResult: {
-            alive: false,
-            error: typed,
-            likelyExpired: true
-          }
-        };
-      }
-      return { ok: false };
-    }
   }
 
   async getContents(remotePath: string, signal?: AbortSignal): Promise<unknown> {
@@ -579,15 +337,15 @@ export class JupyterClient {
       }
     }
 
-    if (!model || typeof model !== 'object') {
-      throw new KaggleError('badRequest', '目录返回内容无效');
+    if (!model || typeof model !== 'object' || Array.isArray(model)) {
+      throw new KaggleError('badRequest', t('client.invalidDirPayload'));
     }
 
     const record = model as { type?: unknown; content?: unknown };
     if (record.type !== 'directory') {
       throw new KaggleError(
         'badRequest',
-        `“${normalizeRemotePath(remotePath) || '/'}” 不是目录`
+        t('client.pathNotDir', { path: normalizeRemotePath(remotePath) || '/' })
       );
     }
     if (!Array.isArray(record.content)) {
@@ -700,7 +458,7 @@ export class JupyterClient {
     )) as { id?: unknown } | undefined;
     const id = typeof created?.id === 'string' ? created.id : '';
     if (!id) {
-      throw new KaggleError('unknown', '未能创建用于状态采集的 Jupyter 内核');
+      throw new KaggleError('unknown', t('client.metricsKernelCreateFailed'));
     }
     return id;
   }
@@ -727,7 +485,7 @@ export class JupyterClient {
    */
   async interruptKernel(kernelId: string, signal?: AbortSignal): Promise<void> {
     if (!kernelId) {
-      throw new KaggleError('badRequest', 'kernelId 不能为空');
+      throw new KaggleError('badRequest', t('client.kernelIdEmpty'));
     }
     await this.requestUrl('POST', kernelInterruptUrl(this.baseUrl, kernelId), '{}', signal, {
       deadlineMs: Math.min(this.timeoutMs, 15000)
@@ -739,7 +497,7 @@ export class JupyterClient {
    */
   async restartKernel(kernelId: string, signal?: AbortSignal): Promise<void> {
     if (!kernelId) {
-      throw new KaggleError('badRequest', 'kernelId 不能为空');
+      throw new KaggleError('badRequest', t('client.kernelIdEmpty'));
     }
     await this.requestUrl('POST', kernelRestartUrl(this.baseUrl, kernelId), '{}', signal, {
       deadlineMs: Math.min(this.timeoutMs, 30000)
@@ -806,10 +564,10 @@ export class JupyterClient {
     const enabled = options.enabled ?? true;
     const parts = splitRemoteDirParts(remoteDir);
     if (enabled && parts.length === 0) {
-      throw new KaggleError('badRequest', '工作目录不能为空');
+      throw new KaggleError('badRequest', t('cwd.empty'));
     }
 
-    const code = buildKernelConfigureCwdCode(parts, enabled);
+    const code = buildKernelConfigureCwdCode(parts, enabled, options.projectId);
     let kernels: KernelSummary[] = [];
     try {
       kernels = await this.listKernels(options.signal);
@@ -839,6 +597,7 @@ export class JupyterClient {
       let startupPath: string | undefined;
 
       for (const kernel of idleKernels) {
+        options.signal?.throwIfAborted();
         try {
           const execResult = await executePythonInKernel({
             channelsUrl: kernelChannelsUrl(this.baseUrl, kernel.id),
@@ -887,6 +646,7 @@ export class JupyterClient {
       };
     }
 
+    options.signal?.throwIfAborted();
     const hadHelper = Boolean(this.helperKernelId);
     const helperId = await this.ensureHelperKernel(options.signal);
     const waitForReady = this.helperKernelNeedsReady;
@@ -956,7 +716,7 @@ export class JupyterClient {
     const source = normalizeRemotePath(fromPath);
     const target = normalizeRemotePath(toPath);
     if (!target) {
-      throw new KaggleError('badRequest', '目标路径不能为空');
+      throw new KaggleError('badRequest', t('client.targetPathEmpty'));
     }
     if (source === target) {
       return;
@@ -980,8 +740,8 @@ export class JupyterClient {
       maxResponseBytes: MAX_DOWNLOAD_BYTES
     });
 
-    if (!model || typeof model !== 'object') {
-      throw new KaggleError('badRequest', '文件返回内容无效');
+    if (!model || typeof model !== 'object' || Array.isArray(model)) {
+      throw new KaggleError('badRequest', t('client.invalidFilePayload'));
     }
 
     const record = model as {
@@ -991,7 +751,7 @@ export class JupyterClient {
       size?: unknown;
     };
     if (record.type === 'directory') {
-      throw new KaggleError('badRequest', '这是一个目录，不能按文件读取');
+      throw new KaggleError('badRequest', t('client.isDirectory'));
     }
     // Jupytext stores notebook text (e.g. .py/.md) as a notebook model in
     // the Contents API. Read the raw file instead so users see and edit the
@@ -1003,12 +763,12 @@ export class JupyterClient {
       if (record.size === 0) {
         return Buffer.alloc(0);
       }
-      throw new KaggleError('badRequest', '服务器没有返回文件内容');
+      throw new KaggleError('badRequest', t('client.emptyFileContent'));
     }
 
     if (record.format === 'base64') {
       if (typeof record.content !== 'string') {
-        throw new KaggleError('badRequest', '无法解码 base64 文件内容');
+        throw new KaggleError('badRequest', t('client.base64DecodeFailed'));
       }
       return Buffer.from(record.content, 'base64');
     }
@@ -1025,7 +785,7 @@ export class JupyterClient {
       return Buffer.from(record.content, 'utf8');
     }
 
-    throw new KaggleError('badRequest', '无法识别文件内容格式');
+    throw new KaggleError('badRequest', t('client.unknownFileFormat'));
   }
 
   /**
@@ -1099,10 +859,10 @@ export class JupyterClient {
       if (!isJsonHttpResponse(contentType, bodyText)) {
         await this.confirmSessionAlive(signal);
       }
-      throw new KaggleError('notFound', '远端文件不存在（HTTP 404）', {
+      throw new KaggleError('notFound', t('client.rawFileNotFound'), {
         status: 404,
         detail: bodyText.slice(0, 200),
-        hint: '文件可能已被删除，或当前 Jupyter 服务器不支持 /files 原始文件接口。'
+        hint: t('client.rawFileNotFoundHint')
       });
     }
     this.lastSessionConfirmedAt = 0;
@@ -1153,7 +913,7 @@ export class JupyterClient {
 
     for (const directory of ordered) {
       if (signal?.aborted) {
-        throw new KaggleError('cancelled', '上传已取消');
+        throw new KaggleError('cancelled', t('client.uploadCancelled'));
       }
       await this.putDirectory(directory, signal);
     }
@@ -1208,7 +968,7 @@ export class JupyterClient {
    */
   private async confirmSessionAlive(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) {
-      throw new KaggleError('cancelled', '操作已取消');
+      throw new KaggleError('cancelled', t('common.cancelled'));
     }
     if (Date.now() - this.lastSessionConfirmedAt < SESSION_CONFIRM_TTL_MS) {
       return;
@@ -1238,7 +998,7 @@ export class JupyterClient {
       return pending;
     }
     return new Promise<void>((resolve, reject) => {
-      const onAbort = () => reject(new KaggleError('cancelled', '操作已取消'));
+      const onAbort = () => reject(new KaggleError('cancelled', t('common.cancelled')));
       signal.addEventListener('abort', onAbort, { once: true });
       pending.then(
         () => {
@@ -1327,7 +1087,7 @@ export class JupyterClient {
   private async deleteViaKernel(remotePath: string, signal?: AbortSignal): Promise<void> {
     const parts = normalizeRemotePath(remotePath).split('/').filter(Boolean);
     if (parts.length === 0) {
-      throw new KaggleError('badRequest', '不支持通过内核回退删除 Jupyter 根目录');
+      throw new KaggleError('badRequest', t('client.deleteRootUnsupported'));
     }
 
     const code = buildKernelDeleteCode(parts);
@@ -1387,7 +1147,7 @@ export class JupyterClient {
 
   private async ensureHelperKernel(signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) {
-      throw new KaggleError('cancelled', '操作已取消');
+      throw new KaggleError('cancelled', t('common.cancelled'));
     }
     if (this.helperKernelId) {
       return this.helperKernelId;
@@ -1408,7 +1168,7 @@ export class JupyterClient {
         )) as { id?: unknown } | undefined;
         const id = typeof created?.id === 'string' ? created.id : '';
         if (!id) {
-          throw new KaggleError('unknown', '未能创建用于回退删除的 Jupyter 内核');
+          throw new KaggleError('unknown', t('client.deleteKernelCreateFailed'));
         }
         this.helperKernelId = id;
         this.helperKernelOwned = true;
@@ -1492,7 +1252,7 @@ function shouldFallbackKernelDelete(error: unknown): boolean {
   if (!(error instanceof KaggleError) || error.kind !== 'badRequest' || error.status !== 400) {
     return false;
   }
-  if (/工作目录非空/.test(error.message)) {
+  if (/not empty|目录非空/i.test(error.message)) {
     return false;
   }
   const detail = (error.detail ?? '').trim();
@@ -1563,7 +1323,7 @@ function throwIfKernelDeleteFailed(result: {
         error?: unknown;
       };
     } catch {
-      throw new KaggleError('unknown', '内核删除返回内容无效', {
+      throw new KaggleError('unknown', t('client.deleteInvalidPayload'), {
         detail: markerLine.slice(0, 200)
       });
     }
@@ -1571,22 +1331,22 @@ function throwIfKernelDeleteFailed(result: {
       return;
     }
     if (payload.notFound === true) {
-      throw new KaggleError('notFound', '远端路径不存在（HTTP 404）', {
+      throw new KaggleError('notFound', t('error.http.notFound'), {
         status: 404,
         detail: 'not found'
       });
     }
-    const detail = typeof payload.error === 'string' ? payload.error : '远端删除失败';
-    throw new KaggleError('badRequest', `远端删除失败：${detail}`, { detail });
+    const detail = typeof payload.error === 'string' ? payload.error : t('client.deleteFailedDefault');
+    throw new KaggleError('badRequest', t('client.deleteFailed', { detail }), { detail });
   }
 
   if (result.errorName) {
-    throw new KaggleError('badRequest', `内核删除失败：${result.errorName}`, {
+    throw new KaggleError('badRequest', t('client.kernelDeleteFailed', { errorName: result.errorName }), {
       detail: result.errorValue
     });
   }
 
-  throw new KaggleError('unknown', '内核未返回删除结果', {
+  throw new KaggleError('unknown', t('client.deleteNoResult'), {
     detail: (result.stderr || result.stdout).slice(0, 200)
   });
 }

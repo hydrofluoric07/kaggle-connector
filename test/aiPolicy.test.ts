@@ -64,6 +64,7 @@ test('permission matrix enforces readOnly, readWrite and full modes', () => {
   assert.equal(isCodeExecutionTool('kaggle_job', { action: 'stop' }), true);
   assert.equal(isCodeExecutionTool('kaggle_job', { action: 'list' }), false);
   assert.equal(isCodeExecutionTool('kaggle_job', { action: 'logs' }), false);
+  assert.equal(isCodeExecutionTool('kaggle_job', { action: 'wait' }), false);
   assert.equal(isCodeExecutionTool('kaggle_kernel', { action: 'list' }), false);
   assert.equal(isCodeExecutionTool('kaggle_kernel', { action: 'restart' }), true);
   assert.equal(isCodeExecutionTool('kaggle_notebook', { action: 'run' }), true);
@@ -81,6 +82,7 @@ test('permission matrix enforces readOnly, readWrite and full modes', () => {
   assert.doesNotThrow(() => assertCodeExecutionAllowed('kaggle_run_code', true));
   assert.doesNotThrow(() => assertCodeExecutionAllowed('kaggle_kernel', false, { action: 'list' }));
   assert.doesNotThrow(() => assertCodeExecutionAllowed('kaggle_job', false, { action: 'logs' }));
+  assert.doesNotThrow(() => assertCodeExecutionAllowed('kaggle_job', false, { action: 'wait' }));
 });
 
 test('resolveKaggleInputPath, validateJobId and clampExecutionTimeoutSeconds enforce strict bounds', () => {
@@ -181,7 +183,7 @@ test('resolveScopedLocalPath blocks paths outside workspace and symlink escapes'
   await fs.writeFile(path.join(workspace, 'ok.py'), 'print(1)\n');
   await fs.writeFile(path.join(outside, 'secret.txt'), 'nope');
   const symlinkPath = path.join(workspace, 'escape-link');
-  await fs.symlink(outside, symlinkPath);
+  await fs.symlink(outside, symlinkPath, process.platform === 'win32' ? 'junction' : 'dir');
 
   try {
     const ok = await resolveScopedLocalPath('ok.py', [workspace], (p) => fs.realpath(p));

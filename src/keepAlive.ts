@@ -1,6 +1,8 @@
 import type { JupyterClient, KeepAliveEndpoint } from './client';
 import type { ConnectionState } from './core/connectionState';
 import { shortError } from './core/errors';
+import { t } from './core/i18n';
+import { tKeepAlive } from './i18n/keepAliveMessages';
 export {
   evaluateKeepAliveActivity,
   extractStatusLastActivity,
@@ -38,6 +40,7 @@ export interface KeepAliveStatusSnapshot {
 }
 
 export interface KeepAliveManagerOptions {
+  claimPing?: () => Promise<boolean>;
   clientFactory: (serverUrl: string) => JupyterClient;
   loadUrl: () => Promise<string>;
   isEnabled: () => boolean;
@@ -140,6 +143,10 @@ export class KeepAliveManager {
         return false;
       }
 
+      if (this.options.claimPing && !(await this.options.claimPing())) {
+        this.outcome = 'idle';
+        return false;
+      }
       const client = this.options.clientFactory(url);
       const result = await client.keepAlive(this.options.getDeadlineMs(), {
         previousLastActivity: this.lastServerActivity
@@ -162,67 +169,81 @@ export class KeepAliveManager {
         if (result.endpoint === 'kernel-busy') {
           this.outcome = 'refreshed';
           this.options.log(
-            `[保活] Kaggle 会话活跃时间已刷新 (${timeStr}，${sessionLabel} 正在运行，跳过心跳)`
+            tKeepAlive('log.kernelBusy', { time: timeStr, session: sessionLabel })
           );
         } else if (result.endpoint === 'kernel') {
+          const unknownLabel = t('common.unknown');
           const transition = result.previousKernelLastActivity
-            ? `${result.previousKernelLastActivity} -> ${result.kernelLastActivity ?? '未知'}`
-            : result.kernelLastActivity ?? result.lastActivity ?? '未知';
+            ? `${result.previousKernelLastActivity} -> ${result.kernelLastActivity ?? unknownLabel}`
+            : result.kernelLastActivity ?? result.lastActivity ?? unknownLabel;
           if (result.activityRefreshed === false) {
             this.outcome = 'activity-stale';
             this.options.log(
-              `[保活] 已在 ${sessionLabel} 执行静默心跳，但内核 last_activity 未刷新 (${timeStr}，kernel last_activity: ${transition})`
+              tKeepAlive('log.kernelStale', {
+                time: timeStr,
+                session: sessionLabel,
+                transition
+              })
             );
           } else if (result.activityRefreshed === true) {
             this.outcome = 'refreshed';
             this.options.log(
-              `[保活] Kaggle 会话活跃时间已刷新 (${timeStr}，复用 ${sessionLabel}，kernel last_activity: ${transition})`
+              tKeepAlive('log.kernelRefreshed', {
+                time: timeStr,
+                session: sessionLabel,
+                transition
+              })
             );
           } else {
             this.outcome = 'alive-unconfirmed';
             this.options.log(
-              `[保活] Kaggle 会话活跃时间已刷新 (${timeStr}，复用 ${sessionLabel}，服务端未返回 last_activity)`
+              tKeepAlive('log.kernelUnconfirmed', { time: timeStr, session: sessionLabel })
             );
           }
         } else if (result.activityRefreshed === false) {
           this.outcome = 'activity-stale';
           this.options.log(
-            `[保活] 连接存活，但服务端 last_activity 未刷新 (${timeStr}，已尝试 /api/kernels 与 /api/contents，last_activity=${result.lastActivity ?? '未知'})`
+            tKeepAlive('log.restStale', {
+              time: timeStr,
+              lastActivity: result.lastActivity ?? t('common.unknown')
+            })
           );
         } else if (result.activityRefreshed === true) {
           this.outcome = 'refreshed';
           const endpointLabel = formatEndpoint(result.endpoint);
           this.options.log(
-            `[保活] Kaggle 会话活跃时间已刷新 (${timeStr}，接口=${endpointLabel}，last_activity=${result.lastActivity})`
+            tKeepAlive('log.restRefreshed', {
+              time: timeStr,
+              endpoint: endpointLabel,
+              lastActivity: result.lastActivity ?? t('common.unknown')
+            })
           );
         } else {
           this.outcome = 'alive-unconfirmed';
-          this.options.log(
-            `[保活] Kaggle 会话活跃时间已刷新 (${timeStr}，服务端未返回 last_activity)`
-          );
+          this.options.log(tKeepAlive('log.restUnconfirmed', { time: timeStr }));
         }
         return true;
       }
 
       if (result.likelyExpired) {
         this.outcome = 'expired';
-        this.lastError = result.error ? shortError(result.error) : '会话已过期';
+        this.lastError = result.error ? shortError(result.error) : tKeepAlive('error.expired');
         this.lastServerActivity = undefined;
         this.lastKernelActivity = undefined;
         this.lastKernelSessionPath = undefined;
-        this.options.log(`[保活] Kaggle 会话已失效，已暂停保活: ${this.lastError}`);
+        this.options.log(tKeepAlive('log.expired', { error: this.lastError }));
         this.options.state.markDisconnected();
         this.clearScheduledTimer();
       } else {
         this.outcome = 'network-error';
-        this.lastError = result.error ? shortError(result.error) : '网络错误';
-        this.options.log(`[保活] 保活请求异常: ${this.lastError}`);
+        this.lastError = result.error ? shortError(result.error) : tKeepAlive('error.network');
+        this.options.log(tKeepAlive('log.networkError', { error: this.lastError }));
       }
       return false;
     } catch (error) {
       this.outcome = 'network-error';
       this.lastError = shortError(error);
-      this.options.log(`[保活] 保活执行异常: ${this.lastError}`);
+      this.options.log(tKeepAlive('log.execError', { error: this.lastError }));
       return false;
     } finally {
       this.inFlight = false;

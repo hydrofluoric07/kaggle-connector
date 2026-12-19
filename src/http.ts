@@ -2,6 +2,7 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { KaggleError } from './core/errors';
+import { t } from './core/i18n';
 
 export interface HttpRequestOptions {
   method: string;
@@ -103,7 +104,7 @@ export function httpRequest(url: string, options: HttpRequestOptions): Promise<H
       response.on('data', (chunk: Buffer) => {
         total += chunk.length;
         if (total > max) {
-          request?.destroy(new KaggleError('unknown', '服务器响应过大'));
+          request?.destroy(new KaggleError('unknown', t('http.responseTooLarge')));
           return;
         }
         chunks.push(chunk);
@@ -137,7 +138,7 @@ export function httpRequest(url: string, options: HttpRequestOptions): Promise<H
 
     const timeoutMs = options.timeoutMs ?? 120000;
     const destroyWithTimeout = (ms: number) => {
-      const error = new Error(`请求超时（${ms} ms）`) as Error & { code?: string };
+      const error = new Error(t('http.timeout', { ms })) as Error & { code?: string };
       error.code = 'ETIMEDOUT';
       request?.destroy(error);
     };
@@ -166,7 +167,7 @@ export function httpRequest(url: string, options: HttpRequestOptions): Promise<H
 
     if (options.signal) {
       abortListener = () => {
-        request?.destroy(new KaggleError('cancelled', '操作已取消'));
+        request?.destroy(new KaggleError('cancelled', t('common.cancelled')));
       };
       if (options.signal.aborted) {
         abortListener();

@@ -228,13 +228,13 @@ export function assertToolAllowed(
     return;
   }
   const required = requiredPermissionLevel(tool, args);
-  const requiredLabel = required === 'full' ? 'full' : 'readWrite 或 full';
+  const requiredLabel = required === 'full' ? 'full' : 'readWrite or full';
   const actionSuffix = typeof args?.action === 'string' ? ` (action=${args.action})` : '';
   throw new AiToolError(
     'PERMISSION_DENIED',
-    `当前 AI 权限模式为 "${mode}"，不允许执行 ${tool}${actionSuffix}。`,
+    `Current MCP permission mode "${mode}" does not allow ${tool}${actionSuffix}.`,
     {
-      hint: `如需允许该操作，请在插件设置中将 kaggleConnector.ai.permissionMode 调整为 ${requiredLabel}。`,
+      hint: `Change file permissions to ${requiredLabel} in the extension sidebar or via kaggle-connector config.`,
       details: { tool, action: args?.action, permissionMode: mode }
     }
   );
@@ -271,9 +271,9 @@ export function assertCodeExecutionAllowed(
   const actionSuffix = typeof args?.action === 'string' ? ` (action=${args.action})` : '';
   throw new AiToolError(
     'PERMISSION_DENIED',
-    `当前未开启“允许执行云端代码与控制内核”，已禁止执行 ${tool}${actionSuffix}。`,
+    `Remote code execution and kernel control is disabled; ${tool}${actionSuffix} is blocked.`,
     {
-      hint: '请在 VS Code 的 Kaggle Connector 侧栏设置抽屉中开启“允许执行云端代码与控制内核”（kaggleConnector.ai.allowCodeExecution）后再重试。',
+      hint: 'Enable "Allow remote code execution & kernel control" (allowCodeExecution) in the extension sidebar or via kaggle-connector config.',
       details: { tool, action: args?.action, allowCodeExecution: false }
     }
   );
@@ -314,9 +314,9 @@ export function resolveKaggleInputPath(inputPath?: string): KaggleInputPathResol
   } else if (candidate.startsWith('/')) {
     throw new AiToolError(
       'OUT_OF_SCOPE',
-      `路径 "${raw}" 不在只读数据集目录 ${KAGGLE_INPUT_ROOT} 内，已被安全拦截。`,
+      `Path "${raw}" is outside read-only dataset directory ${KAGGLE_INPUT_ROOT} and was blocked.`,
       {
-        hint: `请传入相对于 ${KAGGLE_INPUT_ROOT} 的路径，或以 ${KAGGLE_INPUT_ROOT}/ 开头的路径。`
+        hint: `Pass a path relative to ${KAGGLE_INPUT_ROOT} or starting with ${KAGGLE_INPUT_ROOT}/.`
       }
     );
   }
@@ -327,7 +327,7 @@ export function resolveKaggleInputPath(inputPath?: string): KaggleInputPathResol
   } catch (error) {
     throw new AiToolError(
       'OUT_OF_SCOPE',
-      error instanceof Error ? error.message : '数据集路径无效',
+      error instanceof Error ? error.message : 'Invalid dataset path.',
       { cause: error }
     );
   }
@@ -345,7 +345,7 @@ export function validateJobId(jobId: string): string {
   if (!JOB_ID_PATTERN.test(trimmed)) {
     throw new AiToolError(
       'INVALID_ARGS',
-      `无效的任务 ID "${trimmed}"（仅允许 4~64 位字母、数字、下划线或连字符）。`
+      `Invalid job ID "${trimmed}" (must be 4-64 alphanumeric, underscore, or hyphen characters).`
     );
   }
   return trimmed;
@@ -377,9 +377,9 @@ export function resolveScopedRemotePath(
   if (options.pathRoot === 'jupyterRoot' && !options.allowOutsideRemoteDir) {
     throw new AiToolError(
       'OUT_OF_SCOPE',
-      '当前未允许访问工作目录（REMOTE_DIR）以外的路径。',
+      'Access outside the working directory (REMOTE_DIR) is currently disabled.',
       {
-        hint: '请在插件设置中启用 kaggleConnector.ai.allowOutsideRemoteDir，或仅使用相对于当前工作目录的路径。'
+        hint: 'Enable access outside the working directory via kaggle-connector config or the sidebar, or pass a path inside the working directory.'
       }
     );
   }
@@ -390,7 +390,7 @@ export function resolveScopedRemotePath(
   } catch (error) {
     throw new AiToolError(
       'INVALID_ARGS',
-      error instanceof Error ? error.message : '远端路径无效',
+      error instanceof Error ? error.message : 'Invalid remote path.',
       { cause: error }
     );
   }
@@ -401,20 +401,24 @@ export function resolveScopedRemotePath(
       resolved = '';
     } else if (options.allowEmptyAsRemoteDir !== false) {
       if (!remoteDir) {
-        throw new AiToolError('INVALID_ARGS', '尚未配置远端工作目录（REMOTE_DIR），且未提供路径。', {
-          hint: '请先在侧栏配置工作目录（REMOTE_DIR）。'
-        });
+        throw new AiToolError(
+          'INVALID_ARGS',
+          'Remote working directory (REMOTE_DIR) is not configured and no path was provided.',
+          {
+            hint: 'Configure the working directory (REMOTE_DIR) via kaggle-connector config or the sidebar.'
+          }
+        );
       }
       resolved = remoteDir;
     } else {
-      throw new AiToolError('INVALID_ARGS', '远端路径不能为空。');
+      throw new AiToolError('INVALID_ARGS', 'Remote path cannot be empty.');
     }
   } else if (options.pathRoot === 'jupyterRoot') {
     resolved = normalizedInput;
   } else if (!remoteDir) {
     if (!options.allowOutsideRemoteDir) {
-      throw new AiToolError('INVALID_ARGS', '尚未配置远端工作目录（REMOTE_DIR）。', {
-        hint: '请先在侧栏配置工作目录（REMOTE_DIR）。'
+      throw new AiToolError('INVALID_ARGS', 'Remote working directory (REMOTE_DIR) is not configured.', {
+        hint: 'Configure the working directory (REMOTE_DIR) via kaggle-connector config or the sidebar.'
       });
     }
     resolved = normalizedInput;
@@ -426,16 +430,16 @@ export function resolveScopedRemotePath(
 
   if (!options.allowOutsideRemoteDir) {
     if (!remoteDir) {
-      throw new AiToolError('INVALID_ARGS', '尚未配置远端工作目录（REMOTE_DIR）。', {
-        hint: '请先在侧栏配置工作目录（REMOTE_DIR）。'
+      throw new AiToolError('INVALID_ARGS', 'Remote working directory (REMOTE_DIR) is not configured.', {
+        hint: 'Configure the working directory (REMOTE_DIR) via kaggle-connector config or the sidebar.'
       });
     }
     if (!isRemoteInsideOrEqual(remoteDir, resolved)) {
       throw new AiToolError(
         'OUT_OF_SCOPE',
-        `远端路径 "${resolved || '/'}" 超出了允许的工作目录范围 "${remoteDir}"。`,
+        `Remote path "${resolved || '/'}" is outside the allowed working directory "${remoteDir}".`,
         {
-          hint: '请使用工作目录内的路径，或在插件设置中开启 kaggleConnector.ai.allowOutsideRemoteDir。',
+          hint: 'Use a path inside the working directory, or enable access outside the working directory via kaggle-connector config or the sidebar.',
           details: { resolvedPath: resolved, remoteDir }
         }
       );
@@ -449,13 +453,13 @@ export function assertDeletableRemotePath(resolvedPath: string, remoteDir: strin
   const normalizedTarget = normalizeRemotePath(resolvedPath);
   const normalizedRoot = normalizeRemotePath(remoteDir);
   if (!normalizedTarget) {
-    throw new AiToolError('OUT_OF_SCOPE', '禁止删除 Jupyter 根目录（/kaggle/working）。');
+    throw new AiToolError('OUT_OF_SCOPE', 'Deleting the Jupyter root directory (/kaggle/working) is forbidden.');
   }
   if (normalizedRoot && normalizedTarget === normalizedRoot) {
     throw new AiToolError(
       'OUT_OF_SCOPE',
-      `禁止直接删除整个工作目录根目录 "${normalizedRoot}"。`,
-      { hint: '如需清理文件，请指定工作目录内的具体子文件或子目录。' }
+      `Deleting the entire working directory root "${normalizedRoot}" is forbidden.`,
+      { hint: 'Specify a concrete file or subdirectory inside the working directory.' }
     );
   }
 }
@@ -478,15 +482,18 @@ export async function resolveScopedLocalPath(
 ): Promise<LocalPathResolution> {
   const trimmed = (inputPath ?? '').trim();
   if (!trimmed) {
-    throw new AiToolError('INVALID_ARGS', '本地路径不能为空。');
+    throw new AiToolError('INVALID_ARGS', 'Local path cannot be empty.');
   }
   if (workspaceRoots.length === 0) {
-    throw new AiToolError('OUT_OF_SCOPE', '当前 VS Code 未打开任何本地工作区文件夹，无法访问本地磁盘。', {
-      hint: '请先在 VS Code 中打开一个本地项目文件夹后再使用上传/下载工具。'
+    throw new AiToolError('OUT_OF_SCOPE', 'No local project is bound; local disk access is unavailable.', {
+      hint: 'Run kaggle-connector init or open a local folder in VS Code before using upload/download tools.'
     });
   }
 
   const normalizedRoots = workspaceRoots.map((root) => path.resolve(root));
+  if (normalizedRoots.length > 1 && !path.isAbsolute(trimmed)) {
+    throw new AiToolError('OUT_OF_SCOPE', 'Multi-root workspaces require an absolute local path.');
+  }
   const candidate = path.isAbsolute(trimmed)
     ? path.resolve(trimmed)
     : path.resolve(normalizedRoots[0], trimmed);
@@ -495,9 +502,9 @@ export async function resolveScopedLocalPath(
   if (!matchedRoot) {
     throw new AiToolError(
       'OUT_OF_SCOPE',
-      `本地路径 "${trimmed}" 不在当前打开的 VS Code 工作区内，已被安全拦截。`,
+      `Local path "${trimmed}" is outside the bound workspace and was blocked.`,
       {
-        hint: '出于安全限制，上传与下载工具仅允许访问当前工作区目录内的文件。',
+        hint: 'For security, upload and download tools only access files inside the bound workspace.',
         details: { workspaceRoots: normalizedRoots }
       }
     );
@@ -508,7 +515,7 @@ export async function resolveScopedLocalPath(
   if (!isInsideOrEqual(realRoot, realCandidate)) {
     throw new AiToolError(
       'OUT_OF_SCOPE',
-      `本地路径 "${trimmed}" 解析符号链接后逃逸出工作区，已被安全拦截。`,
+      `Local path "${trimmed}" escapes the workspace after symlink resolution and was blocked.`,
       { details: { workspaceRoot: matchedRoot } }
     );
   }
@@ -597,7 +604,7 @@ export function sliceTextContent(
     options.endLine !== undefined ? Math.floor(options.endLine) : totalLines;
 
   if (options.endLine !== undefined && requestedEnd < startLine) {
-    throw new AiToolError('INVALID_ARGS', `endLine (${requestedEnd}) 不能小于 startLine (${startLine})。`);
+    throw new AiToolError('INVALID_ARGS', `endLine (${requestedEnd}) cannot be less than startLine (${startLine}).`);
   }
 
   if (startLine > totalLines) {
@@ -690,7 +697,7 @@ export function stripNotebookOutputs(rawJson: string): StripNotebookResult {
       text: rawJson,
       stripped: false,
       strippedOutputsCount: 0,
-      warning: 'Notebook JSON 解析失败，返回原始文本。'
+      warning: 'Failed to parse notebook JSON; returning raw text.'
     };
   }
 
@@ -793,7 +800,7 @@ export function applySearchReplaceEdits(
   edits: readonly TextEditOperation[]
 ): ApplyTextEditResult {
   if (!Array.isArray(edits) || edits.length === 0) {
-    throw new AiToolError('INVALID_ARGS', 'edits 不能为空，至少需要提供一处替换。');
+    throw new AiToolError('INVALID_ARGS', 'edits cannot be empty; provide at least one replacement.');
   }
 
   let current = original;
@@ -803,10 +810,10 @@ export function applySearchReplaceEdits(
   for (let index = 0; index < edits.length; index += 1) {
     const edit = edits[index];
     if (typeof edit.oldText !== 'string' || edit.oldText.length === 0) {
-      throw new AiToolError('INVALID_ARGS', `第 ${index + 1} 处编辑的 oldText 不能为空。`);
+      throw new AiToolError('INVALID_ARGS', `Edit #${index + 1} oldText cannot be empty.`);
     }
     if (typeof edit.newText !== 'string') {
-      throw new AiToolError('INVALID_ARGS', `第 ${index + 1} 处编辑的 newText 必须是字符串。`);
+      throw new AiToolError('INVALID_ARGS', `Edit #${index + 1} newText must be a string.`);
     }
 
     const positions = findAllOccurrences(current, edit.oldText);
@@ -815,9 +822,9 @@ export function applySearchReplaceEdits(
     if (matchCount === 0) {
       throw new AiToolError(
         'CONFLICT',
-        `第 ${index + 1} 处编辑未找到匹配的 oldText。`,
+        `Edit #${index + 1} found no match for oldText.`,
         {
-          hint: '请先调用 kaggle_read_file 核对最新文件内容后再重试。',
+          hint: 'Call kaggle_read_file to verify the latest file contents and retry.',
           details: { editIndex: index, matchCount: 0 }
         }
       );
@@ -833,9 +840,9 @@ export function applySearchReplaceEdits(
     if (expected !== undefined && matchCount !== expected) {
       throw new AiToolError(
         'CONFLICT',
-        `第 ${index + 1} 处编辑匹配到 ${matchCount} 处，但期望匹配 ${expected} 处。`,
+        `Edit #${index + 1} matched ${matchCount} occurrences, expected ${expected}.`,
         {
-          hint: '请补充更多上下文使 oldText 唯一，或显式设置 replaceAll: true / expectedMatches。',
+          hint: 'Add more surrounding context to make oldText unique, or set replaceAll: true / expectedMatches explicitly.',
           details: { editIndex: index, matchCount, expectedMatches: expected }
         }
       );
@@ -893,7 +900,7 @@ function countLinesBefore(text: string, offset: number): number {
 export interface FormatMcpConfigOptions {
   /** Absolute path to the stable mcp-stdio.js launcher script. */
   scriptPath: string;
-  /** Optional explicit workspace path to pin this config to one VS Code window. */
+  /** Optional explicit workspace path to pin this config to one project. */
   workspacePath?: string;
   /** Server name in client config. Defaults to "kaggle-connector". */
   serverName?: string;
@@ -959,5 +966,6 @@ function quoteShellArg(arg: string): string {
   if (/^[a-zA-Z0-9_./:@=-]+$/.test(arg)) {
     return arg;
   }
+  if (process.platform === 'win32' && /[\\$`"]/.test(arg)) return "'" + arg.replace(/'/g, "''") + "'";
   return `"${arg.replace(/(["\\$`])/g, '\\$1')}"`;
 }

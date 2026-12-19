@@ -1,4 +1,5 @@
 import { KaggleError } from './errors';
+import { t } from './i18n';
 
 export interface RetryOptions {
   baseDelayMs?: number;
@@ -15,7 +16,7 @@ export function isRetryable(error: unknown): boolean {
 export function delay(
   ms: number,
   signal?: AbortSignal,
-  cancelMessage = '操作已取消'
+  cancelMessage = t('common.cancelled')
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
@@ -54,7 +55,7 @@ export async function withRetries<T>(
   const baseDelayMs = options.baseDelayMs ?? 400;
   const maxDelayMs = options.maxDelayMs ?? 5000;
   const jitterMs = options.jitterMs ?? 200;
-  const cancelMessage = options.cancelMessage ?? '操作已取消';
+  const cancelMessage = options.cancelMessage ?? t('common.cancelled');
 
   let attempt = 0;
   while (true) {

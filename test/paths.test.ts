@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { DEFAULT_EXCLUDES, isExcluded } from '../src/core/exclude';
+import {
+  DEFAULT_EXCLUDES,
+  isExcluded,
+  isSensitivePath,
+  isSelectionExcluded,
+  KAGGLE_IGNORE_FILENAME,
+  loadWorkspaceKaggleIgnore,
+  mergeExcludePatterns,
+  normalizeExcludePattern,
+  parseKaggleIgnore
+} from '../src/core/exclude';
 import { childRemoteBase, selectionRemoteBase } from '../src/core/paths';
 import {
   contentsUrl,
@@ -39,7 +51,7 @@ test('normalizeServerUrl keeps the Kaggle proxy path and token query', () => {
     normalizeServerUrl('https://jupyter.example.com/user/me/tree'),
     'https://jupyter.example.com/user/me'
   );
-  assert.throws(() => normalizeServerUrl('   '), /不能为空/);
+  assert.throws(() => normalizeServerUrl('   '), /cannot be empty/i);
 });
 
 test('jupyterConnectionParts strips the query and keeps the path', () => {
@@ -108,6 +120,50 @@ test('contentsUrl encodes each path segment and preserves the query', () => {
   );
 });
 
+test('contentsUrl escapes Jupyter reserved checkpoints and trust route segments', () => {
+  assert.equal(
+    contentsUrl('https://host/proxy?token=abc', 'checkpoints'),
+    'https://host/proxy/api/contents/%63heckpoints?token=abc'
+  );
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/checkpoints'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/%63heckpoints'
+  );
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/checkpoints/epoch_10'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/%63heckpoints/epoch_10'
+  );
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/checkpoints/best-model'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/%63heckpoints/best-model'
+  );
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/checkpoints/checkpoints'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/%63heckpoints/%63heckpoints'
+  );
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/checkpoints/trust'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/%63heckpoints/%74rust'
+  );
+  assert.equal(
+    contentsUrl('https://host/proxy?token=abc', 'trust'),
+    'https://host/proxy/api/contents/%74rust?token=abc'
+  );
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/trust'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/%74rust'
+  );
+  // Non-conflicting paths under checkpoints stay unchanged.
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/checkpoints/fold_0.pt'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/checkpoints/fold_0.pt'
+  );
+  assert.equal(
+    contentsUrl('https://host/k/123/proxy', 'runs/exp1/checkpoints/sub/weights.pt'),
+    'https://host/k/123/proxy/api/contents/runs/exp1/checkpoints/sub/weights.pt'
+  );
+});
+
 test('statusUrl appends /api/status and preserves the token query', () => {
   assert.equal(
     statusUrl('https://host/k/123/token/proxy'),
@@ -168,7 +224,7 @@ test('normalizeRemotePath rejects traversal and normalizes separators', () => {
   assert.equal(normalizeRemotePath('/a//b/./c/'), 'a/b/c');
   assert.equal(normalizeRemotePath('a\\b\\c'), 'a/b/c');
   assert.equal(normalizeRemotePath(''), '');
-  assert.throws(() => normalizeRemotePath('a/../b'), /不能包含/);
+  assert.throws(() => normalizeRemotePath('a/../b'), /cannot contain "\.\."/i);
 });
 
 test('joinRemotePath and dirnameRemotePath', () => {
@@ -229,4 +285,78 @@ test('default excludes cover common generated folders', () => {
   assert.equal(isExcluded('src/.ipynb_checkpoints/test-checkpoint.ipynb', DEFAULT_EXCLUDES), true);
   assert.equal(isExcluded('data/raw.csv', DEFAULT_EXCLUDES), false);
   assert.equal(isExcluded('node_modules', DEFAULT_EXCLUDES, true), true);
+});
+
+test('normalizeExcludePattern, parseKaggleIgnore, mergeExcludePatterns and loadWorkspaceKaggleIgnore', async () => {
+  assert.equal(normalizeExcludePattern('ml/artifacts/'), 'ml/artifacts/**');
+  assert.equal(normalizeExcludePattern('/ml/artifacts/'), 'ml/artifacts/**');
+  assert.equal(normalizeExcludePattern('cache/'), '**/cache/**');
+  assert.equal(normalizeExcludePattern('/cache/'), 'cache/**');
+  assert.equal(normalizeExcludePattern('ml\\cache\\'), 'ml/cache/**');
+  assert.equal(normalizeExcludePattern('   '), undefined);
+
+  const parsed = parseKaggleIgnore([
+    '# comment line',
+    '',
+    'ml/artifacts/',
+    'cache/',
+    '/local_tmp/',
+    '*.ckpt'
+  ].join('\n'));
+  assert.deepEqual(parsed, ['ml/artifacts/**', '**/cache/**', 'local_tmp/**', '*.ckpt']);
+
+  // Directory pruning and anchored vs unanchored rules
+  assert.equal(isExcluded('ml/artifacts', parsed, true), true);
+  assert.equal(isExcluded('ml/artifacts/run1/a.pt', parsed, false), true);
+  assert.equal(isExcluded('other/ml/artifacts', parsed, true), false);
+  assert.equal(isExcluded('cache', parsed, true), true);
+  assert.equal(isExcluded('ml/cache', parsed, true), true);
+  assert.equal(isExcluded('local_tmp', parsed, true), true);
+  assert.equal(isExcluded('ml/local_tmp', parsed, true), false);
+  assert.equal(isExcluded('ml/weights.ckpt', parsed, false), true);
+  assert.equal(isExcluded('ml/train.py', parsed, false), false);
+
+  // Deduplication in mergeExcludePatterns
+  assert.deepEqual(
+    mergeExcludePatterns(['ml/artifacts/', '*.pt'], ['ml/artifacts/**', 'cache/']),
+    ['ml/artifacts/**', '*.pt', '**/cache/**']
+  );
+
+  // loadWorkspaceKaggleIgnore reads existing file and returns [] when absent
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kc-ignore-'));
+  try {
+    assert.deepEqual(await loadWorkspaceKaggleIgnore(tmpDir), []);
+    await fs.writeFile(
+      path.join(tmpDir, KAGGLE_IGNORE_FILENAME),
+      '# ignore artifacts\nml/artifacts/\n*.log\n',
+      'utf8'
+    );
+    assert.deepEqual(await loadWorkspaceKaggleIgnore(tmpDir), ['ml/artifacts/**', '*.log']);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('upload exclusions cover explicit and nested sensitive paths on both separators', async () => {
+  const manifest = JSON.parse(await fs.readFile('package.json', 'utf8'));
+  assert.deepEqual(manifest.contributes.configuration.properties['kaggleConnector.exclude'].default, DEFAULT_EXCLUDES);
+  for (const name of [
+    '.env', '.env.example', '.env.local', '.kaggle/account', 'kaggle.json', '.aws/credentials',
+    '.ssh/config', '.npmrc', '.pypirc', 'server.pem', 'token.key', 'id_rsa', 'id_ed25519',
+    '.kaggle-connector/config.json'
+  ]) {
+    for (const file of [name, '模型/' + name, ('模型/' + name).replaceAll('/', '\\')]) {
+      assert.ok(isSelectionExcluded(file, DEFAULT_EXCLUDES, false), file);
+    }
+  }
+  assert.ok(isSelectionExcluded('.ssh', DEFAULT_EXCLUDES, true));
+  assert.ok(isSelectionExcluded('data/private/file.txt', ['private'], false));
+  assert.equal(isSelectionExcluded('模型/env.example', DEFAULT_EXCLUDES, false), false);
+});
+
+test('sensitive paths retain ancestors even outside the workspace', () => {
+  for (const file of ['C:\\项目\\.AWS\\credentials', '/tmp/.SSH/config', '/x/.env.EXAMPLE', '/a/a.KEY', '/b/.KAGGLE/sub/a']) {
+    assert.equal(isSensitivePath(file), true);
+  }
+  assert.equal(isSensitivePath('/tmp/.aws-example/config'), false);
 });

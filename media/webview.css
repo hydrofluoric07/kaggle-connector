@@ -175,6 +175,20 @@ body {
   background: transparent;
 }
 
+.metrics-card.is-off .metrics-header {
+  border-bottom: 0;
+}
+
+.metrics-card.is-off .metrics-dot,
+.metrics-card.is-off .metrics-actions,
+.metrics-card.is-off .metrics-body {
+  display: none;
+}
+
+.metrics-card.is-off .metrics-status-text {
+  white-space: normal;
+}
+
 .metrics-header-left {
   flex: 1 1 auto;
   min-width: 0;
@@ -445,6 +459,19 @@ body {
   gap: 6px;
   min-height: 16px;
   margin: 0;
+}
+
+.test-connection {
+  padding: 0;
+  background: transparent;
+  color: var(--vscode-textLink-foreground);
+  border: none;
+  cursor: pointer;
+  font: inherit;
+}
+
+.test-connection:hover {
+  text-decoration: underline;
 }
 
 .label-row-split {
@@ -849,6 +876,7 @@ body.vscode-light .drawer-backdrop {
   user-select: none;
 }
 
+/* kc:keepalive:start */
 /* ---- Inline Keep-Alive Row ---- */
 
 .keepalive-row {
@@ -925,6 +953,7 @@ body.vscode-light .drawer-backdrop {
   user-select: none;
   white-space: nowrap;
 }
+/* kc:keepalive:end */
 
 /* ---- Section Inline Header (Status Monitor) ---- */
 
@@ -1192,7 +1221,7 @@ body.vscode-light .drawer-backdrop {
   z-index: 1;
 }
 
-/* ---- AI MCP Section ---- */
+/* ---- MCP Section ---- */
 
 .setting-header-row {
   display: flex;
@@ -1201,100 +1230,14 @@ body.vscode-light .drawer-backdrop {
   gap: 8px;
 }
 
-.ai-status-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 6px 10px;
-  border-radius: 3px;
-  border: 1px solid var(--kc-border);
-  background: var(--kc-surface-subtle);
-  font-size: 11.5px;
-  line-height: 1.3;
-}
-
-.ai-status-bar.is-running {
-  background: var(--kc-status-success-bg);
-}
-
-.ai-status-icon {
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--kc-status-muted);
-}
-
-.ai-status-icon svg {
-  display: none;
-  width: 14px;
-  height: 14px;
-}
-
-.ai-status-bar:not(.is-running):not(.is-starting) .ai-icon-stopped {
-  display: block;
-}
-
-.ai-status-bar.is-running .ai-status-icon {
-  color: var(--kc-status-success);
-}
-
-.ai-status-bar.is-running .ai-icon-running {
-  display: block;
-}
-
-.ai-status-bar.is-starting .ai-status-icon {
-  color: var(--vscode-focusBorder, var(--vscode-progressBar-background, #0078d4));
-}
-
-.ai-status-bar.is-starting .ai-icon-starting {
-  display: block;
-  animation: kc-spin 1s linear infinite;
-}
-
-.ai-status-label {
-  flex: 0 0 auto;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--kc-status-muted);
-}
-
-.ai-status-bar.is-running .ai-status-label {
-  color: var(--kc-status-success);
-}
-
-.ai-status-bar.is-starting .ai-status-label {
-  color: var(--vscode-focusBorder, var(--vscode-progressBar-background, #0078d4));
-}
-
-.ai-status-sep {
-  flex: 0 0 auto;
-  color: var(--vscode-descriptionForeground);
-}
-
-.ai-status-endpoint {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--kc-mono);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
-}
-
-.ai-sub-controls {
+.mcp-sub-controls {
   display: flex;
   flex-direction: column;
   gap: 10px;
   transition: opacity 150ms ease;
 }
 
-.ai-sub-controls.is-inactive {
+.mcp-sub-controls.is-inactive {
   opacity: 0.62;
 }
 
@@ -1749,12 +1692,77 @@ body.vscode-high-contrast-light .url-row .connect-btn.is-danger {
   border-color: var(--vscode-contrastBorder, var(--vscode-errorForeground, #f14c4c));
 }
 
+/* ---- Project Load Error Banner ---- */
+
+.project-error-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-inputValidation-errorBorder, #be1100);
+  background: var(--vscode-inputValidation-errorBackground, rgba(90, 29, 29, 0.35));
+  color: var(--vscode-foreground);
+  font-size: 12px;
+}
+
+.project-error-banner.hidden,
+.project-error-path.hidden,
+.project-error-btn.hidden {
+  display: none;
+}
+
+.project-error-title {
+  font-weight: 600;
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.project-error-reason {
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.project-error-path {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  opacity: 0.85;
+  word-break: break-all;
+}
+
+.project-error-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.project-error-btn {
+  padding: 4px 10px;
+  border-radius: 2px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.project-error-btn:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.project-error-btn.is-primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.project-error-btn.is-primary:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
 /* ---- Reduced Motion ---- */
 
 @media (prefers-reduced-motion: reduce) {
   .metrics-dot.is-loading,
-  .metrics-icon-btn.is-spinning svg,
-  .ai-status-bar.is-starting .ai-icon-starting {
+  .metrics-icon-btn.is-spinning svg {
     animation: none;
   }
 
@@ -1763,10 +1771,24 @@ body.vscode-high-contrast-light .url-row .connect-btn.is-danger {
   .segmented-btn,
   .metric-strip-item,
   .metric-bar-fill,
-  .ai-sub-controls,
+  .mcp-sub-controls,
+  /* kc:keepalive:start */
   .keepalive-interval-group,
+  /* kc:keepalive:end */
   .drawer-backdrop.is-animated,
   .settings-drawer.is-animated {
     transition: none;
   }
+}
+
+.sync-setting {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 12px;
+}
+.sync-setting small {
+  grid-column: 1 / -1;
+  color: var(--vscode-descriptionForeground);
 }

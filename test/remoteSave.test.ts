@@ -131,3 +131,74 @@ test('flushAll uploads every pending file', async () => {
   assert.deepEqual(uploads.sort(), ['a:one', 'b:two']);
   queue.dispose();
 });
+
+test('onDidChangePending fires only on real pending-set transitions', async () => {
+  const events: string[][] = [];
+  let releaseUpload: (() => void) | undefined;
+  let notifyStarted: (() => void) | undefined;
+  let shouldFail = false;
+
+  const nextUploadStarted = () =>
+    new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+
+  const queue = new RemoteUploadQueue({
+    upload: async () => {
+      const gate = new Promise<void>((resolve) => {
+        releaseUpload = resolve;
+      });
+      notifyStarted?.();
+      notifyStarted = undefined;
+      await gate;
+      if (shouldFail) {
+        throw new Error('upload failed');
+      }
+    },
+    shouldDebounce: () => true,
+    getDebounceMs: () => 1000,
+    getMaxDelayMs: () => 60000,
+    onDidChangePending: () => {
+      events.push(queue.pendingKeys().sort());
+    }
+  });
+
+  // Coalesced writes for the same key fire once (false -> true).
+  const p1 = queue.write('a', text('one'));
+  const p2 = queue.write('a', text('two'));
+  assert.deepEqual(events, [['a']]);
+
+  // flush() moves key from pending -> chains without changing pendingKeys().
+  const started1 = nextUploadStarted();
+  const flushed = queue.flush('a');
+  assert.deepEqual(events, [['a']]);
+  await started1;
+
+  const releaseNext = () => {
+    const fn = releaseUpload;
+    releaseUpload = undefined;
+    fn?.();
+  };
+
+  // Completing upload flips true -> false once.
+  releaseNext();
+  await Promise.all([p1, p2, flushed]);
+  assert.deepEqual(events, [['a'], []]);
+
+  // Failed upload also flips true -> false.
+  shouldFail = true;
+  const started2 = nextUploadStarted();
+  const p3 = queue.writeNow('b', text('three'));
+  assert.deepEqual(events, [['a'], [], ['b']]);
+  await started2;
+  releaseNext();
+  await assert.rejects(p3, /upload failed/);
+  assert.deepEqual(events, [['a'], [], ['b'], []]);
+
+  // dispose() notifies when standalone queued entries are dropped.
+  const p4 = queue.write('c', text('four'));
+  assert.deepEqual(events, [['a'], [], ['b'], [], ['c']]);
+  queue.dispose();
+  await assert.rejects(p4, /disposed/i);
+  assert.deepEqual(events, [['a'], [], ['b'], [], ['c'], []]);
+});

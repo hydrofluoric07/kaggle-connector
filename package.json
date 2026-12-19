@@ -1,26 +1,27 @@
 {
   "name": "kaggle-connector",
   "displayName": "Kaggle Connector",
-  "description": "在 VS Code 中连接运行中的 Kaggle Jupyter 会话：支持批量上传本地文件/文件夹、浏览与管理远端工作区（在线编辑、下载、新建、重命名、复制与移动）、直接选用 Kaggle 远程内核，以及会话自动保活与内核工作目录同步。",
-  "version": "0.6.39",
-  "publisher": "local-dev",
+  "icon": "media/icon.png",
+  "description": "%description%",
+  "version": "1.0.0",
+  "publisher": "hydrofluoric07",
   "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Other",
-    "Data Science"
+    "Data Science",
+    "Other"
   ],
   "keywords": [
     "kaggle",
     "jupyter",
     "notebook",
-    "upload",
+    "gpu",
     "remote",
-    "workspace",
-    "kernel",
-    "sync"
+    "mcp",
+    "upload",
+    "python"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -30,101 +31,107 @@
     "commands": [
       {
         "command": "kaggleConnector.upload",
-        "title": "上传到 Kaggle",
+        "title": "%command.upload.title%",
         "category": "Kaggle Connector",
         "enablement": "kaggleConnector.connected"
       },
       {
         "command": "kaggleConnector.uploadCurrent",
-        "title": "上传当前文件到 Kaggle",
+        "title": "%command.uploadCurrent.title%",
         "category": "Kaggle Connector"
       },
       {
         "command": "kaggleConnector.setServerUrl",
-        "title": "设置 Jupyter URL",
+        "title": "%command.setServerUrl.title%",
         "category": "Kaggle Connector",
         "icon": "$(key)"
       },
       {
         "command": "kaggleConnector.setRemoteDir",
-        "title": "设置工作目录 (REMOTE_DIR)",
+        "title": "%command.setRemoteDir.title%",
         "category": "Kaggle Connector",
         "icon": "$(folder)"
       },
       {
         "command": "kaggleConnector.saveAndConnect",
-        "title": "连接并保存",
+        "title": "%command.saveAndConnect.title%",
         "category": "Kaggle Connector",
         "icon": "$(debug-start)"
       },
       {
         "command": "kaggleConnector.testConnection",
-        "title": "测试 Kaggle 连接",
+        "title": "%command.testConnection.title%",
         "category": "Kaggle Connector",
         "icon": "$(debug-start)"
       },
       {
         "command": "kaggleConnector.clearServerUrl",
-        "title": "清除 Jupyter URL",
+        "title": "%command.clearServerUrl.title%",
         "category": "Kaggle Connector"
       },
       {
         "command": "kaggleConnector.saveRemoteNow",
-        "title": "保存远端文件并立即上传",
+        "title": "%command.saveRemoteNow.title%",
         "category": "Kaggle Connector"
       },
       {
         "command": "kaggleConnector.syncKernelWorkingDir",
-        "title": "同步远端内核工作目录",
+        "title": "%command.syncKernelWorkingDir.title%",
         "category": "Kaggle Connector"
       },
       {
         "command": "kaggleConnector.refreshNotebookStatus",
-        "title": "刷新 Notebook 运行状态",
+        "title": "%command.refreshNotebookStatus.title%",
         "category": "Kaggle Connector",
         "icon": "$(refresh)"
       },
       {
         "command": "kaggleConnector.openStatusSettings",
-        "title": "配置 Notebook 状态显示项",
+        "title": "%command.openStatusSettings.title%",
         "category": "Kaggle Connector",
         "icon": "$(gear)"
       },
       {
         "command": "kaggleConnector.toggleSettingsPanel",
-        "title": "设置",
+        "title": "%command.toggleSettingsPanel.title%",
         "category": "Kaggle Connector",
         "icon": "$(settings-gear)"
       },
       {
         "command": "kaggleConnector.remote.refresh",
-        "title": "刷新",
+        "title": "%command.remote.refresh.title%",
         "category": "Kaggle Workspace",
         "icon": "$(refresh)"
       },
       {
         "command": "kaggleConnector.remote.newFile",
-        "title": "新建文件...",
+        "title": "%command.remote.newFile.title%",
         "category": "Kaggle Workspace",
         "icon": "$(new-file)"
       },
       {
         "command": "kaggleConnector.remote.newFolder",
-        "title": "新建文件夹...",
+        "title": "%command.remote.newFolder.title%",
         "category": "Kaggle Workspace",
         "icon": "$(new-folder)"
       },
       {
         "command": "kaggleConnector.copyMcpConfig",
-        "title": "复制 AI MCP 配置",
+        "title": "%command.copyMcpConfig.title%",
         "category": "Kaggle Connector",
         "icon": "$(copy)"
       },
       {
-        "command": "kaggleConnector.showAiBridgeStatus",
-        "title": "查看 AI 接入状态 (MCP)",
+        "command": "kaggleConnector.showMcpStatus",
+        "title": "%command.showMcpStatus.title%",
         "category": "Kaggle Connector",
         "icon": "$(plug)"
+      },
+      {
+        "command": "kaggleConnector.retryLoadProject",
+        "title": "%command.retryLoadProject.title%",
+        "category": "Kaggle Connector",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -230,11 +237,29 @@
     "configuration": {
       "title": "Kaggle Connector",
       "properties": {
+        "kaggleConnector.language": {
+          "order": 1,
+          "type": "string",
+          "enum": [
+            "auto",
+            "en",
+            "zh-CN"
+          ],
+          "enumDescriptions": [
+            "%config.language.enum.auto%",
+            "%config.language.enum.en%",
+            "%config.language.enum.zhCN%"
+          ],
+          "default": "auto",
+          "scope": "window",
+          "description": "%config.language.description%"
+        },
         "kaggleConnector.remoteDir": {
           "type": "string",
           "default": "",
           "scope": "resource",
-          "description": "工作目录（相对于 Jupyter 根目录，Kaggle 上是 /kaggle/working）。不能为空，例如 news_recommender。"
+          "description": "%config.remoteDir.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.pathMode": {
           "type": "string",
@@ -243,12 +268,13 @@
             "basename"
           ],
           "enumDescriptions": [
-            "保留文件在工作区中的相对路径，例如 src/model/train.py -> <REMOTE_DIR>/src/model/train.py",
-            "只保留文件名，例如 src/model/train.py -> <REMOTE_DIR>/train.py"
+            "%config.pathMode.enum.workspaceRelative%",
+            "%config.pathMode.enum.basename%"
           ],
           "default": "workspaceRelative",
           "scope": "resource",
-          "description": "上传时如何计算远端路径。"
+          "description": "%config.pathMode.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.exclude": {
           "type": "array",
@@ -262,17 +288,32 @@
             "**/.venv/**",
             "**/venv/**",
             "**/node_modules/**",
-            "**/*.pyc"
+            "**/*.pyc",
+            "**/.env",
+            "**/.env.*",
+            "**/.kaggle/**",
+            "**/kaggle.json",
+            "**/.aws/**",
+            "**/.ssh/**",
+            "**/.npmrc",
+            "**/.pypirc",
+            "**/*.pem",
+            "**/*.key",
+            "**/id_rsa",
+            "**/id_ed25519",
+            "**/.kaggle-connector/**"
           ],
           "scope": "resource",
-          "description": "递归上传文件夹时排除的 glob（相对于工作区或所选文件夹）。"
+          "description": "%config.exclude.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.maxFileSizeMB": {
           "type": "number",
           "default": 100,
           "minimum": 0,
           "scope": "resource",
-          "description": "单个文件大小上限（MB），0 表示不限制。超大文件会被跳过并在结果中报告。"
+          "description": "%config.maxFileSizeMB.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.concurrency": {
           "type": "number",
@@ -280,47 +321,51 @@
           "minimum": 1,
           "maximum": 16,
           "scope": "resource",
-          "description": "同时上传的文件数。"
+          "description": "%config.concurrency.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.proxy": {
           "type": "string",
           "default": "",
           "scope": "resource",
-          "description": "HTTP/HTTPS 代理，例如 http://127.0.0.1:7890。留空时依次读取 VS Code 的 http.proxy 和 HTTPS_PROXY/HTTP_PROXY 环境变量。"
+          "description": "%config.proxy.description%"
         },
         "kaggleConnector.requestTimeoutMs": {
           "type": "number",
           "default": 120000,
           "minimum": 5000,
           "scope": "resource",
-          "description": "单次 HTTP 请求无响应超时时间（毫秒）。"
+          "description": "%config.requestTimeoutMs.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.sessionProbeTimeoutMs": {
           "type": "number",
           "default": 5000,
           "minimum": 1000,
           "scope": "resource",
-          "description": "会话存活探针（GET /api/status）的硬性超时（毫秒）。失效链接可能等待约 30 秒才返回 404，超过该时间即判定为疑似失效。弱网环境可调大。"
+          "description": "%config.sessionProbeTimeoutMs.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.remoteUploadDebounceMs": {
           "type": "number",
           "default": 5000,
           "minimum": 0,
           "scope": "resource",
-          "description": "VS Code 自动保存开启时，远端文件上传的防抖时间（毫秒）。0 表示不防抖；自动保存关闭时始终在 Ctrl+S 后立即上传。"
+          "description": "%config.remoteUploadDebounceMs.description%"
         },
         "kaggleConnector.remoteUploadMaxDelayMs": {
           "type": "number",
           "default": 120000,
           "minimum": 1000,
           "scope": "resource",
-          "description": "远端文件连续保存时，距第一次待上传超过该时间（毫秒）就强制上传一次，避免长时间不落盘。"
+          "description": "%config.remoteUploadMaxDelayMs.description%"
         },
         "kaggleConnector.skipUnchanged": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "上传前检查远端文件：大小和修改时间一致时跳过；服务器返回 hash 时用 hash 校验。关闭后会重新上传所有文件。"
+          "description": "%config.skipUnchanged.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.conflictPolicy": {
           "type": "string",
@@ -330,13 +375,14 @@
             "skipNewer"
           ],
           "enumDescriptions": [
-            "远端文件比本地新且内容不同时，询问覆盖、跳过还是取消。",
-            "始终覆盖远端文件。",
-            "跳过远端比本地新的文件。"
+            "%config.conflictPolicy.enum.ask%",
+            "%config.conflictPolicy.enum.overwrite%",
+            "%config.conflictPolicy.enum.skipNewer%"
           ],
           "default": "ask",
           "scope": "resource",
-          "description": "上传时如何处理远端比本地新的文件。"
+          "description": "%config.conflictPolicy.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.retryCount": {
           "type": "number",
@@ -344,13 +390,15 @@
           "minimum": 0,
           "maximum": 5,
           "scope": "resource",
-          "description": "网络错误、超时和 5xx 响应的自动重试次数；认证/4xx 错误不会重试。"
+          "description": "%config.retryCount.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.keepAlive": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "是否在后台定期保活 Kaggle Jupyter 会话：优先复用主内核（__notebook_source__.ipynb）执行静默心跳并校验内核 last_activity，不可用时自动回退到轻量 API 探活。注：若浏览器页面触发 Kaggle 网页端交互确认弹窗，仍需在网页确认。"
+          "description": "%config.keepAlive.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.keepAliveIntervalMinutes": {
           "type": "number",
@@ -358,13 +406,15 @@
           "minimum": 1,
           "maximum": 30,
           "scope": "resource",
-          "description": "保活请求的发送间隔（分钟，1~30）。默认 10 分钟，修改后立即生效。"
+          "description": "%config.keepAliveIntervalMinutes.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.autoCdRemoteDir": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "连接或启动远端 Python 内核时，自动将工作目录切换到已配置的工作目录（REMOTE_DIR），并将该目录加入 sys.path 与 PYTHONPATH。"
+          "description": "%config.autoCdRemoteDir.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.workspaceLocation": {
           "type": "string",
@@ -373,12 +423,12 @@
             "sidebar"
           ],
           "enumDescriptions": [
-            "在资源管理器（Explorer）中显示 Kaggle Workspace。",
-            "在 Kaggle Connector 侧栏的连接设置下方显示 Kaggle Workspace。"
+            "%config.workspaceLocation.enum.explorer%",
+            "%config.workspaceLocation.enum.sidebar%"
           ],
           "default": "sidebar",
           "scope": "window",
-          "description": "选择 Kaggle Workspace 目录树的显示位置。"
+          "description": "%config.workspaceLocation.description%"
         },
         "kaggleConnector.statusMonitor.refreshIntervalSeconds": {
           "order": 100,
@@ -392,157 +442,143 @@
             60
           ],
           "enumDescriptions": [
-            "手动刷新（不自动轮询）",
-            "每 5 秒刷新一次",
-            "每 10 秒刷新一次（推荐）",
-            "每 15 秒刷新一次",
-            "每 30 秒刷新一次",
-            "每 60 秒刷新一次"
+            "%config.statusMonitor.refreshIntervalSeconds.enum.0%",
+            "%config.statusMonitor.refreshIntervalSeconds.enum.5%",
+            "%config.statusMonitor.refreshIntervalSeconds.enum.10%",
+            "%config.statusMonitor.refreshIntervalSeconds.enum.15%",
+            "%config.statusMonitor.refreshIntervalSeconds.enum.30%",
+            "%config.statusMonitor.refreshIntervalSeconds.enum.60%"
           ],
           "default": 10,
           "scope": "window",
-          "description": "侧栏状态卡片与独立状态栏共用的刷新频率（秒）。窗口失焦时自动暂停轮询，选 0 为仅手动刷新。"
+          "description": "%config.statusMonitor.refreshIntervalSeconds.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.sidebar.showCpu": {
           "order": 110,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【侧栏状态卡片】显示 CPU 占用率（cgroup v2 差分口径）。"
+          "description": "%config.statusMonitor.sidebar.showCpu.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.sidebar.showRam": {
           "order": 111,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【侧栏状态卡片】显示 RAM 内存使用量（cgroup v2 Working Set / Limit）。"
+          "description": "%config.statusMonitor.sidebar.showRam.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.sidebar.showGpu": {
           "order": 112,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【侧栏状态卡片】显示 GPU 算力与显存（通过 nvidia-smi，支持多卡，零显存占用）。"
+          "description": "%config.statusMonitor.sidebar.showGpu.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.sidebar.showDisk": {
           "order": 113,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【侧栏状态卡片】显示 /kaggle/working 磁盘工作区使用量。"
+          "description": "%config.statusMonitor.sidebar.showDisk.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.sidebar.showSessionDuration": {
           "order": 114,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【侧栏状态卡片】显示当前会话已运行时长（来自 /api/status）。"
+          "description": "%config.statusMonitor.sidebar.showSessionDuration.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.statusBar.showCpu": {
           "order": 120,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【独立状态栏】显示 CPU 占用率。"
+          "description": "%config.statusMonitor.statusBar.showCpu.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.statusBar.showRam": {
           "order": 121,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【独立状态栏】显示 RAM 内存使用量。"
+          "description": "%config.statusMonitor.statusBar.showRam.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.statusBar.showGpu": {
           "order": 122,
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "【独立状态栏】显示 GPU 算力与显存（纯 CPU 会话下自动省略以节省状态栏宽度）。"
+          "description": "%config.statusMonitor.statusBar.showGpu.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.statusBar.showDisk": {
           "order": 123,
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "【独立状态栏】显示 /kaggle/working 磁盘使用量。"
+          "description": "%config.statusMonitor.statusBar.showDisk.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         },
         "kaggleConnector.statusMonitor.statusBar.showSessionDuration": {
           "order": 124,
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "【独立状态栏】显示当前会话已运行时长。"
-        },
-        "kaggleConnector.ai.enabled": {
-          "order": 200,
-          "type": "boolean",
-          "default": false,
-          "scope": "window",
-          "description": "启用本地 AI MCP Bridge（仅监听 127.0.0.1 并使用随机令牌鉴权），供 Antigravity、Claude Code、Cursor、Codex、VS Code Copilot 等 AI 客户端操作 Kaggle 云端文件。Kaggle 会话凭据（JWT）永不落盘。"
-        },
-        "kaggleConnector.ai.permissionMode": {
-          "order": 201,
-          "type": "string",
-          "enum": [
-            "readOnly",
-            "readWrite",
-            "full"
-          ],
-          "enumDescriptions": [
-            "仅只读：允许查询状态、列目录、读取文本文件与下载到本地工作区，禁止任何远端写入或删除。",
-            "读写（默认，禁删）：允许只读、写入、局部编辑、新建目录、移动/复制（不覆盖）与上传，禁止删除远端文件。",
-            "完全权限（含删除）：允许上述全部操作及远端删除（仍禁止删除 Jupyter 根目录与 REMOTE_DIR 根目录）。"
-          ],
-          "default": "readWrite",
-          "scope": "window",
-          "description": "控制 AI 通过 MCP 可执行的 Kaggle 云端文件操作权限级别。"
-        },
-        "kaggleConnector.ai.allowOutsideRemoteDir": {
-          "order": 202,
-          "type": "boolean",
-          "default": false,
-          "scope": "window",
-          "description": "是否允许 AI 通过 pathRoot=\"jupyterRoot\" 访问当前工作目录（REMOTE_DIR）以外的 /kaggle/working 路径。默认关闭以防止误操作其他目录。"
-        },
-        "kaggleConnector.ai.allowCodeExecution": {
-          "order": 203,
-          "type": "boolean",
-          "default": false,
-          "scope": "window",
-          "description": "是否允许 AI 通过 MCP 在远端 Kaggle 内核执行 Python/Shell 代码、运行 Notebook Cell、启停后台长任务以及中断/重启/关闭内核。默认关闭；只读工具（硬件监控、/kaggle/input 探索、远端搜索、日志尾行、同步差异预览）不受此开关限制。"
-        },
-        "kaggleConnector.ai.maxReadBytes": {
-          "order": 204,
-          "type": "number",
-          "default": 262144,
-          "minimum": 16384,
-          "maximum": 4194304,
-          "scope": "window",
-          "description": "AI 单次调用 kaggle_read_file 最多返回的 UTF-8 字节数（默认 256 KB，范围 16 KB ~ 4 MB），超出部分将按行截断并返回分页信息。"
+          "description": "%config.statusMonitor.statusBar.showSessionDuration.description%",
+          "deprecationMessage": "%config.deprecation.legacyImport%"
         }
       }
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run build",
+    "vscode:prepublish": "npm run build:market",
     "build": "node esbuild.mjs",
+    "build:market": "node esbuild.mjs --no-keep-alive",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/paths.test.ts test/errors.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts test/aiPolicy.test.ts test/aiNotebook.test.ts test/aiKernelOps.test.ts test/mcpProtocol.test.ts test/aiRemoteOps.test.ts test/aiBridgeServer.test.ts",
-    "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository"
+    "test": "node --import tsx --test test/i18n.test.ts test/paths.test.ts test/errors.test.ts test/fsOps.test.ts test/watcher.test.ts test/client.test.ts test/upload.test.ts test/download.test.ts test/remoteActions.test.ts test/remoteSave.test.ts test/connectionState.test.ts test/keepAlive.test.ts test/remoteCwd.test.ts test/workspaceLocation.test.ts test/workspaceScope.test.ts test/notebookMetrics.test.ts test/metricsMonitor.test.ts test/webviewMetricsCard.test.ts test/aiPolicy.test.ts test/aiNotebook.test.ts test/aiKernelOps.test.ts test/mcpProtocol.test.ts test/aiRemoteOps.test.ts test/projects.test.ts test/launchers.test.ts test/standalone.test.ts test/marketBuild.test.ts",
+    "package": "npm run typecheck && node scripts/package-vsix.mjs --variant market",
+    "package:market": "npm run typecheck && node scripts/package-vsix.mjs --variant market",
+    "package:personal": "npm run typecheck && node scripts/package-vsix.mjs --variant personal",
+    "package:standalone": "node scripts/pack.mjs --variant market",
+    "package:standalone:personal": "node scripts/pack.mjs --variant personal",
+    "release:check": "node scripts/release-check.mjs",
+    "release:links": "node scripts/release-check.mjs --links",
+    "notices": "node esbuild.mjs --no-keep-alive --write-notices"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "https-proxy-agent": "^7.0.6",
-    "minimatch": "^9.0.5",
+    "jsonc-parser": "^3.3.1",
+    "minimatch": "11.0.18",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
     "@types/vscode": "^1.85.0",
-    "@vscode/vsce": "^3.2.0",
-    "esbuild": "^0.24.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hydrofluoric07/kaggle-connector.git"
+  },
+  "homepage": "https://github.com/hydrofluoric07/kaggle-connector#readme",
+  "bugs": {
+    "url": "https://github.com/hydrofluoric07/kaggle-connector/issues"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "$minimatch"
+    }
   }
 }

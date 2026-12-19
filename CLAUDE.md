@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-VS Code extension ("Kaggle Connector") that uploads local files/folders to a *running* Kaggle Jupyter session via the Jupyter Contents API (`PUT /api/contents/{path}`). There is no Kaggle API token: the user pastes the session's "VS Code Compatible URL" (contains a JWT, expires with the session) into the sidebar. It lives in SecretStorage (`SECRET_KEY` in `src/config.ts`), never in `settings.json`; logs must redact it via `displayServerUrl()`. Remote paths are relative to the Jupyter root — on Kaggle that is `/kaggle/working`, the only writable location.
+VS Code extension ("Kaggle Connector") that uploads local files/folders to a *running* Kaggle Jupyter session via the Jupyter Contents API (`PUT /api/contents/{path}`). There is no Kaggle API token: the user pastes the session's "VS Code Compatible URL" (contains a JWT, expires with the session) into the sidebar. Core stores the encrypted URL by project. VS Code SecretStorage is a one-time migration source (`src/serverUrlStore.ts`); logs must redact addresses via `displayServerUrl()`. Remote paths are relative to the Jupyter root — on Kaggle that is `/kaggle/working`, the only writable location.
 
 `colab-vscode/` is a vendored copy of Google's Colab extension kept as a UX reference (menu groups, sash, icons). It is outside the build and typecheck — do not modify or bundle it. The root `*.py` scripts are legacy prototypes of the same Contents-API approach, not part of the extension.
 
 ## Commands
 
-- `npm run build` — esbuild bundles `src/extension.ts` → `dist/extension.js` (CJS, node18, `vscode` external). **`dist/` is committed; rebuild after any `src/` change** or the running extension keeps the old code.
+- `npm run build` — esbuild builds the CLI and stdio bundles and bundles `src/extension.ts` → `dist/extension.js` (CJS, node18, `vscode` external). **`dist/` is committed; rebuild after any `src/` change** or the running extension keeps the old code.
 - `npm run watch` — watch build.
 - `npm run typecheck` — `tsc --noEmit` (strict, `noUnusedLocals`/`noUnusedParameters`).
 - `npm test` — `node:test` via tsx. The script lists test files explicitly: **new test files must be appended to `scripts.test` in `package.json`**.
@@ -43,7 +43,7 @@ Sidebar and remote editing:
 - `remoteFs.ts`: `FileSystemProvider` for the `kaggle-remote:` scheme so remote files open as editable documents. Saves flow through `RemoteUploadQueue` (`remoteSave.ts`): debounced when VS Code auto-save is on, immediate otherwise; `kaggleConnector.saveRemoteNow` (Ctrl+S on remote editors) forces a flush; pending uploads also flush on tab close, window blur and `deactivate()`.
 - `keepAlive.ts`: pure TypeScript background keep-alive service (`KeepAliveManager`). Sends periodic `GET /api/kernels` requests (which refresh Jupyter Server's `last_activity`, unlike `/api/status` which is treated as a health check) at a configured interval (default 10 minutes) when connected. If `/api/kernels` returns 404, falls back to `/api/status`. If session expires, marks `ConnectionState` as disconnected and stops polling.
 - `jupyter.ts`: optional kernel-source integration with `ms-toolsai.jupyter` (Colab-style `createJupyterServerCollection`), soft dependency with a one-time install prompt. Lazy by design: Jupyter is only activated once a URL exists and a notebook is open/opened or the user explicitly saves. It uses a per-URL deterministic server id via `core/url.jupyterServerId` (Jupyter caches `UniversalRemoteKernelFinder` by server handle and its `updateConnection` only mutates label without refreshing baseUrl, so server id must change per session URL to connect to the new session), splits the URL into `baseUrl` + `token` via `core/url.jupyterConnectionParts`, fires `onDidChangeServers` on save/clear, and must call the Jupyter API directly from this extension's stack because Jupyter infers the caller extension id from it.
-- `config.ts`: clamped typed getters; writes target Workspace settings when a workspace is open, else Global. `proxy.ts` precedence: `kaggleConnector.proxy` → `http.proxy` (honoring `noProxy`) → `HTTPS_PROXY`/`HTTP_PROXY`.
+- Core project records live under the user profile. `core/projects.ts` owns versioning, session binding and atomic updates. `config.ts` adapts these records for VS Code. The separate CLI and MCP bundles use the same Core without a running editor. See STANDALONE.md.
 
 ## Conventions
 

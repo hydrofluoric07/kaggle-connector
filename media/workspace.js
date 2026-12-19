@@ -9,6 +9,50 @@
   const contextMenu = document.getElementById('contextMenu');
   const renameErrorEl = document.getElementById('renameError');
 
+  const WS_I18N = {
+    'menu.open': 'Open',
+    'menu.download': 'Download',
+    'menu.cut': 'Cut',
+    'menu.copy': 'Copy',
+    'menu.paste': 'Paste',
+    'menu.rename': 'Rename',
+    'menu.delete': 'Delete',
+    'menu.refresh': 'Refresh',
+    'menu.newFolder': 'New Folder',
+    'menu.newFile': 'New File',
+    'err.needFolderName': 'A folder name must be provided',
+    'err.needFileName': 'A file name must be provided',
+    'err.nameEmpty': 'Name cannot be empty',
+    'err.nameInvalid': 'Invalid name',
+    'err.nameSlash': 'Name cannot contain slashes',
+    'err.exists': '"{name}" already exists at this location',
+    'aria.rename': 'Rename {name}',
+    'aria.newFolder': 'New folder name',
+    'aria.newFile': 'New file name',
+    'loading': 'Loading…',
+    'empty': 'Directory is empty.',
+    'noUrl': 'Kaggle Jupyter URL is not configured yet.',
+    'disconnected': 'Disconnected from Kaggle.',
+    'btn.setUrl': 'Set Jupyter URL',
+    'btn.reconnect': 'Reconnect',
+    'btn.openSettings': 'Open Connection Settings',
+    'btn.retry': 'Retry',
+    'loadDirFailed': 'Failed to load directory',
+    'loadFailed': 'Load failed',
+    'treeAria': 'Kaggle Workspace tree',
+    'contextMenuAria': 'Remote file actions'
+  };
+
+  function tr(key, params) {
+    let text = Object.prototype.hasOwnProperty.call(WS_I18N, key) ? WS_I18N[key] : key;
+    if (params) {
+      Object.keys(params).forEach(function (k) {
+        text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+      });
+    }
+    return text;
+  }
+
   const contentsScrollbar = setupOverlayScrollbar(
     contentsScrollArea,
     contentsBody,
@@ -477,19 +521,19 @@
         return item.isRoot;
       });
       if (allFiles) {
-        items.push({ label: '打开', action: 'open', items: selected });
+        items.push({ label: tr('menu.open'), action: 'open', items: selected });
       }
-      items.push({ label: '下载', action: 'download', items: selected });
+      items.push({ label: tr('menu.download'), action: 'download', items: selected });
       items.push({ separator: true });
       if (!hasRoot) {
         items.push({
-          label: '剪切',
+          label: tr('menu.cut'),
           shortcut: SHORTCUT.cut,
           localAction: 'cut',
           items: selected
         });
         items.push({
-          label: '复制',
+          label: tr('menu.copy'),
           shortcut: SHORTCUT.copy,
           localAction: 'copy',
           items: selected
@@ -497,7 +541,7 @@
       }
       if (contentsRoot !== null) {
         items.push({
-          label: '粘贴',
+          label: tr('menu.paste'),
           shortcut: SHORTCUT.paste,
           action: 'paste',
           targetDir: pasteTargetForInfo(info),
@@ -506,13 +550,13 @@
       }
       items.push({ separator: true });
       items.push({
-        label: '删除',
+        label: tr('menu.delete'),
         shortcut: SHORTCUT.delete,
         action: 'delete',
         items: selected
       });
       items.push({ separator: true });
-      items.push({ label: '刷新', action: 'refresh' });
+      items.push({ label: tr('menu.refresh'), action: 'refresh' });
       return items;
     }
 
@@ -522,22 +566,22 @@
     const isDirectory = info.type === 'directory';
 
     if (isDirectory) {
-      items.push({ label: '新建文件夹', localAction: 'newFolder', parent: info.path });
-      items.push({ label: '新建文件', localAction: 'newFile', parent: info.path });
+      items.push({ label: tr('menu.newFolder'), localAction: 'newFolder', parent: info.path });
+      items.push({ label: tr('menu.newFile'), localAction: 'newFile', parent: info.path });
       items.push({ separator: true });
     }
 
     if (!rootEmpty) {
       if (!isDirectory) {
         items.push({
-          label: '打开',
+          label: tr('menu.open'),
           action: 'open',
           path: info.path,
           entryType: info.type
         });
       }
       items.push({
-        label: '下载',
+        label: tr('menu.download'),
         action: 'download',
         path: info.path,
         entryType: info.type,
@@ -547,20 +591,20 @@
       items.push({ separator: true });
       if (!isRoot) {
         items.push({
-          label: '剪切',
+          label: tr('menu.cut'),
           shortcut: SHORTCUT.cut,
           localAction: 'cut',
           items: [toSelectionItem(info)]
         });
         items.push({
-          label: '复制',
+          label: tr('menu.copy'),
           shortcut: SHORTCUT.copy,
           localAction: 'copy',
           items: [toSelectionItem(info)]
         });
       }
       items.push({
-        label: '粘贴',
+        label: tr('menu.paste'),
         shortcut: SHORTCUT.paste,
         action: 'paste',
         targetDir: pasteTargetForInfo(info),
@@ -568,13 +612,13 @@
       });
       items.push({ separator: true });
       items.push({
-        label: '重命名',
+        label: tr('menu.rename'),
         shortcut: SHORTCUT.rename,
         localAction: 'rename',
         path: info.path
       });
       items.push({
-        label: '删除',
+        label: tr('menu.delete'),
         shortcut: SHORTCUT.delete,
         action: 'delete',
         path: info.path,
@@ -584,7 +628,7 @@
       items.push({ separator: true });
     } else if (contentsRoot !== null) {
       items.push({
-        label: '粘贴',
+        label: tr('menu.paste'),
         shortcut: SHORTCUT.paste,
         action: 'paste',
         targetDir: contentsRoot,
@@ -593,18 +637,18 @@
       items.push({ separator: true });
     }
 
-    items.push({ label: '刷新', action: 'refresh' });
+    items.push({ label: tr('menu.refresh'), action: 'refresh' });
     return items;
   }
 
   function buildBlankMenu() {
     const items = [];
     if (contentsRoot !== null) {
-      items.push({ label: '新建文件夹', localAction: 'newFolder', parent: contentsRoot });
-      items.push({ label: '新建文件', localAction: 'newFile', parent: contentsRoot });
+      items.push({ label: tr('menu.newFolder'), localAction: 'newFolder', parent: contentsRoot });
+      items.push({ label: tr('menu.newFile'), localAction: 'newFile', parent: contentsRoot });
       items.push({ separator: true });
       items.push({
-        label: '粘贴',
+        label: tr('menu.paste'),
         shortcut: SHORTCUT.paste,
         action: 'paste',
         targetDir: contentsRoot,
@@ -612,7 +656,7 @@
       });
       items.push({ separator: true });
     }
-    items.push({ label: '刷新', action: 'refresh' });
+    items.push({ label: tr('menu.refresh'), action: 'refresh' });
     return items;
   }
 
@@ -760,14 +804,16 @@
     const trimmed = rawValue.trim();
     if (!trimmed) {
       return state.mode === 'create'
-        ? '必须提供' + (state.isDirectory ? '文件夹' : '文件') + '名'
-        : '名称不能为空';
+        ? state.isDirectory
+          ? tr('err.needFolderName')
+          : tr('err.needFileName')
+        : tr('err.nameEmpty');
     }
     if (trimmed === '.' || trimmed === '..') {
-      return '名称无效';
+      return tr('err.nameInvalid');
     }
     if (/[\\/]/.test(trimmed)) {
-      return '名称不能包含斜杠';
+      return tr('err.nameSlash');
     }
     if (!state.isRoot) {
       const siblings = listingCache.get(state.parentPath) || [];
@@ -775,7 +821,7 @@
         return entry.name === trimmed && (state.mode === 'create' || trimmed !== state.originalName);
       });
       if (conflict) {
-        return '此位置已存在 “' + trimmed + '”';
+        return tr('err.exists', { name: trimmed });
       }
     }
     return '';
@@ -974,7 +1020,7 @@
     input.value = originalName;
     input.spellcheck = false;
     input.autocomplete = 'off';
-    input.setAttribute('aria-label', '重命名 ' + originalName);
+    input.setAttribute('aria-label', tr('aria.rename', { name: originalName }));
 
     const iconEl = info.type !== 'directory' ? row.querySelector('.entry-icon') : null;
     const state = {
@@ -1096,7 +1142,7 @@
     input.value = '';
     input.spellcheck = false;
     input.autocomplete = 'off';
-    input.setAttribute('aria-label', isDirectory ? '新建文件夹名称' : '新建文件名称');
+    input.setAttribute('aria-label', isDirectory ? tr('aria.newFolder') : tr('aria.newFile'));
     draftRow.appendChild(input);
 
     const emptyMsg = treeLevel.querySelector(':scope > .tree-message');
@@ -1752,7 +1798,7 @@
       const retry = document.createElement('button');
       retry.className = 'link-button';
       retry.type = 'button';
-      retry.textContent = '重试';
+      retry.textContent = tr('btn.retry');
       retry.addEventListener('click', function (event) {
         event.stopPropagation();
         requestListing(dirPath);
@@ -1764,7 +1810,7 @@
     const loadingRow = document.createElement('div');
     loadingRow.className = 'tree-message';
     loadingRow.style.paddingLeft = childPadding(depth) + 'px';
-    loadingRow.textContent = '加载中…';
+    loadingRow.textContent = tr('loading');
     childBox.appendChild(loadingRow);
   }
 
@@ -1962,7 +2008,7 @@
         const loadingRow = document.createElement('div');
         loadingRow.className = 'tree-message';
         loadingRow.style.paddingLeft = childPadding(1) + 'px';
-        loadingRow.textContent = '加载中…';
+        loadingRow.textContent = tr('loading');
         childBox.appendChild(loadingRow);
       } else {
         childBox.appendChild(buildEntries(entries, 1, animatePath));
@@ -2043,7 +2089,7 @@
       const empty = document.createElement('div');
       empty.className = 'tree-message';
       empty.style.paddingLeft = childPadding(depth) + 'px';
-      empty.textContent = '目录为空。';
+      empty.textContent = tr('empty');
       container.appendChild(empty);
       return container;
     }
@@ -2194,10 +2240,10 @@
       if (rootMessage.kind === 'empty') {
         const text =
           rootMessage.reason === 'no-url'
-            ? '尚未设置 Kaggle Jupyter URL。'
+            ? tr('noUrl')
             : rootMessage.reason === 'disconnected'
-              ? '已断开 Kaggle 连接。'
-              : '目录为空。';
+              ? tr('disconnected')
+              : tr('empty');
         const block = messageBlock(text, 'contents-empty');
         if (rootMessage.reason === 'no-url' || rootMessage.reason === 'disconnected') {
           const isSidebarLocation =
@@ -2208,20 +2254,20 @@
           actions.className = 'empty-actions';
           if (rootMessage.reason === 'no-url') {
             actions.appendChild(
-              createActionButton('设置 Jupyter URL', false, function () {
+              createActionButton(tr('btn.setUrl'), false, function () {
                 vscode.postMessage({ type: 'openUrlSettings' });
               })
             );
           } else {
             actions.appendChild(
-              createActionButton('重新连接', false, function () {
+              createActionButton(tr('btn.reconnect'), false, function () {
                 vscode.postMessage({ type: 'reconnect' });
               })
             );
           }
           if (!isSidebarLocation) {
             actions.appendChild(
-              createActionButton('打开连接设置', true, function () {
+              createActionButton(tr('btn.openSettings'), true, function () {
                 vscode.postMessage({ type: 'focusConnection' });
               })
             );
@@ -2234,7 +2280,7 @@
         const retry = document.createElement('button');
         retry.className = 'link-button';
         retry.type = 'button';
-        retry.textContent = '重试';
+        retry.textContent = tr('btn.retry');
         retry.addEventListener('click', requestRefresh);
         block.appendChild(retry);
         contentsBody.appendChild(block);
@@ -2242,7 +2288,7 @@
     } else if (contentsRoot === null) {
       const loadingRow = document.createElement('div');
       loadingRow.className = 'tree-message';
-      loadingRow.textContent = '加载中…';
+      loadingRow.textContent = tr('loading');
       contentsBody.appendChild(loadingRow);
     } else {
       contentsBody.appendChild(
@@ -2352,9 +2398,32 @@
       return;
     }
 
+    if (message.type === 'workspaceLocale') {
+      if (message.strings && typeof message.strings === 'object') {
+        Object.assign(WS_I18N, message.strings);
+      }
+      if (
+        message.locale &&
+        document.documentElement &&
+        document.body &&
+        document.body.dataset &&
+        document.body.dataset.location === 'explorer'
+      ) {
+        document.documentElement.setAttribute('lang', String(message.locale));
+      }
+      if (contentsBody) {
+        contentsBody.setAttribute('aria-label', tr('treeAria'));
+      }
+      if (contextMenu) {
+        contextMenu.setAttribute('aria-label', tr('contextMenuAria'));
+      }
+      renderContents();
+      return;
+    }
+
     if (message.type === 'contentsError') {
       resetContents();
-      rootMessage = { kind: 'error', message: message.message || '加载目录失败' };
+      rootMessage = { kind: 'error', message: message.message || tr('loadDirFailed') };
       renderContents();
       return;
     }
@@ -2386,7 +2455,7 @@
       if (pendingCreate && pendingCreate.parentPath === message.path) {
         pendingCreate = null;
       }
-      const text = message.message || '加载失败';
+      const text = message.message || tr('loadFailed');
       if (message.path === contentsRoot) {
         resetContents();
         rootMessage = { kind: 'error', message: text };

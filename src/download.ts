@@ -6,6 +6,7 @@ import {
   KaggleError,
   shortError
 } from './core/errors';
+import { t } from './core/i18n';
 import { safeLocalName } from './core/remoteActions';
 import { withRetries, type RetryOptions } from './core/retry';
 
@@ -190,11 +191,11 @@ export async function downloadRemoteSelections(
             retryCount,
             controller.signal,
             {
-              cancelMessage: '下载已取消',
+              cancelMessage: t('download.cancelled'),
               ...options.retryOptions,
               onRetry: (attempt, error, delayMs) => {
                 options.log(
-                  `扫描目录失败，${delayMs} ms 后重试（${attempt}/${retryCount}）：${remotePath}：${shortError(error)}`
+                  t('download.scanRetry', { delayMs, attempt, max: retryCount, path: remotePath, error: shortError(error) })
                 );
               }
             }
@@ -215,7 +216,7 @@ export async function downloadRemoteSelections(
           localPath: formatLocalPath(relativeParts),
           error
         });
-        options.log(`扫描目录失败: ${remotePath}: ${describeError(error)}`);
+        options.log(t('download.scanFailed', { path: remotePath, error: describeError(error) }));
 
         if (isSessionError(error)) {
           sessionExpired = true;
@@ -293,7 +294,7 @@ export async function downloadRemoteSelections(
             await options.ensureDirectory(parentParts);
           } catch (error) {
             failedParents.set(parentKey, error);
-            options.log(`创建本地目录失败: ${formatLocalPath(parentParts)}: ${describeError(error)}`);
+            options.log(t('download.mkdirFailed', { path: formatLocalPath(parentParts), error: describeError(error) }));
           }
         }
         if (failedParents.has(parentKey)) {
@@ -335,17 +336,17 @@ export async function downloadRemoteSelections(
           retryCount,
           controller.signal,
           {
-            cancelMessage: '下载已取消',
+            cancelMessage: t('download.cancelled'),
             ...options.retryOptions,
             onRetry: (attempt, error, delayMs) => {
               options.log(
-                `下载失败，${delayMs} ms 后重试（${attempt}/${retryCount}）：${file.remotePath}：${shortError(error)}`
+                t('download.fileRetry', { delayMs, attempt, max: retryCount, path: file.remotePath, error: shortError(error) })
               );
             }
           }
         );
         if (controller.signal.aborted) {
-          throw new KaggleError('cancelled', '下载已取消');
+          throw new KaggleError('cancelled', t('download.cancelled'));
         }
         await options.writeFile(file.relativeParts, bytes);
       };
@@ -376,7 +377,7 @@ export async function downloadRemoteSelections(
             await runWithSizeLimit(file);
             downloaded += 1;
             consecutiveConnectionErrors = 0;
-            options.log(`下载成功: ${file.remotePath}`);
+            options.log(t('download.fileSuccess', { path: file.remotePath }));
           } catch (error) {
             if (!(error instanceof KaggleError && error.kind === 'cancelled')) {
               failures.push({
@@ -384,7 +385,7 @@ export async function downloadRemoteSelections(
                 localPath: formatLocalPath(file.relativeParts),
                 error
               });
-              options.log(`下载失败: ${file.remotePath}: ${describeError(error)}`);
+              options.log(t('download.fileFailed', { path: file.remotePath, error: describeError(error) }));
 
               if (isSessionError(error)) {
                 sessionExpired = true;

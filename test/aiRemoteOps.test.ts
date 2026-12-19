@@ -20,6 +20,8 @@ interface MockEntry {
 
 class MockJupyterServer {
   readonly entries = new Map<string, MockEntry>();
+  readonly filesRequests: string[] = [];
+  readonly arrayResponsePaths = new Set<string>();
   expired = false;
   nonEmptyDeleteRejected = true;
   private server?: http.Server;
@@ -89,6 +91,7 @@ class MockJupyterServer {
 
     if (req.method === 'GET' && route.startsWith('/files/')) {
       const target = decodePath(route.slice('/files/'.length));
+      this.filesRequests.push(target);
       const entry = this.entries.get(target);
       if (!entry || entry.type === 'directory') {
         sendJson(res, 404, { message: 'not found' });
@@ -104,8 +107,31 @@ class MockJupyterServer {
     }
 
     if (route === '/api/contents' || route.startsWith('/api/contents/')) {
+      // Mirror Jupyter Server's reserved checkpoint/trust routes on raw (un-decoded) URI paths.
+      if (/^\/api\/contents(?:\/.*)?\/checkpoints$/.test(route)) {
+        if (req.method === 'GET') {
+          sendJson(res, 200, []);
+        } else {
+          sendJson(res, 405, { message: 'Method Not Allowed' });
+        }
+        return;
+      }
+      if (/^\/api\/contents(?:\/.*)?\/checkpoints\/[A-Za-z0-9_-]+$/.test(route)) {
+        sendJson(res, 405, { message: 'Method Not Allowed' });
+        return;
+      }
+      if (/^\/api\/contents(?:\/.*)?\/trust$/.test(route)) {
+        sendJson(res, 405, { message: 'Method Not Allowed' });
+        return;
+      }
+
       const target = route === '/api/contents' ? '' : decodePath(route.slice('/api/contents/'.length));
       const body = await readBody(req);
+
+      if (req.method === 'GET' && this.arrayResponsePaths.has(target)) {
+        sendJson(res, 200, []);
+        return;
+      }
 
       if (req.method === 'GET') {
         const entry = this.entries.get(target);
@@ -630,7 +656,7 @@ test('AiRemoteFileOps: respects manual disconnect without probing or hitting rem
   };
   assert.equal(status.connected, false);
   assert.equal(status.urlConfigured, true);
-  assert.match(status.error ?? '', /已手动断开/);
+  assert.match(status.error ?? '', /manually disconnected/i);
   assert.equal(probeCalls, 0);
 
   await assert.rejects(
@@ -794,6 +820,183 @@ test('AiRemoteFileOps: consolidated status(includeMetrics), upload(dryRun), note
     assert.equal(cellsAfter.totalCells, 2);
     assert.equal(cellsAfter.cells[0].source, 'print(2)');
     assert.equal(cellsAfter.cells[1].cellType, 'markdown');
+  } finally {
+    await ops.dispose();
+    await mock.close();
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('kaggle_list_dir, kaggle_stat, and kaggle_download handle checkpoints/trust dirs and 64KB raw download', async () => {
+  const mock = new MockJupyterServer();
+  const ptPayload = Buffer.alloc(100 * 1024, 0x5a);
+  mock.seedFile('proj/run1/metrics.json', '{"acc":0.99}');
+  mock.seedFile('proj/run1/checkpoints/fold_0.pt', ptPayload);
+  mock.seedFile('proj/run1/checkpoints/best_model', 'raw-checkpoint');
+  mock.seedFile('proj/run1/checkpoints/epoch_10/weights.pt', Buffer.from('nested-pt'));
+  mock.seedFile('proj/run1/trust/config.json', '{"trusted":true}');
+  mock.arrayResponsePaths.add('proj/corrupt_array');
+
+  const serverUrl = await mock.start();
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'kc-ai-ckpt-'));
+  const workspace = path.join(tmpBase, 'ws');
+  await fs.mkdir(workspace, { recursive: true });
+
+  const ops = createOps(
+    () => serverUrl,
+    {
+      remoteDir: 'proj',
+      permissionMode: 'full',
+      allowOutsideRemoteDir: false,
+      allowCodeExecution: false,
+      maxReadBytes: 256 * 1024,
+      pathMode: 'workspaceRelative',
+      exclude: [...DEFAULT_EXCLUDES],
+      maxFileSizeMB: 10,
+      concurrency: 2,
+      skipUnchanged: true,
+      retryCount: 0
+    },
+    workspace
+  );
+
+  try {
+    const ckptStat = (await ops.execute('kaggle_stat', {
+      path: 'run1/checkpoints'
+    })) as { exists: boolean; type: string; path: string };
+    assert.equal(ckptStat.exists, true);
+    assert.equal(ckptStat.type, 'directory');
+
+    const trustStat = (await ops.execute('kaggle_stat', {
+      path: 'run1/trust'
+    })) as { exists: boolean; type: string };
+    assert.equal(trustStat.exists, true);
+    assert.equal(trustStat.type, 'directory');
+
+    // Defensive check: array response must not be misclassified as an existing file.
+    await assert.rejects(
+      () => ops.execute('kaggle_stat', { path: 'corrupt_array' }),
+      (e: unknown) => e instanceof KaggleError && e.kind === 'badRequest'
+    );
+
+    const listed = (await ops.execute('kaggle_list_dir', {
+      path: 'run1',
+      recursive: true,
+      maxDepth: 4
+    })) as { entries: Array<{ path: string; type: string }> };
+    const listedPaths = new Set(listed.entries.map((e) => e.path));
+    assert.equal(listedPaths.has('proj/run1/checkpoints'), true);
+    assert.equal(listedPaths.has('proj/run1/checkpoints/fold_0.pt'), true);
+    assert.equal(listedPaths.has('proj/run1/checkpoints/best_model'), true);
+    assert.equal(listedPaths.has('proj/run1/checkpoints/epoch_10'), true);
+    assert.equal(listedPaths.has('proj/run1/checkpoints/epoch_10/weights.pt'), true);
+    assert.equal(listedPaths.has('proj/run1/trust'), true);
+    assert.equal(listedPaths.has('proj/run1/trust/config.json'), true);
+
+    const dl = (await ops.execute('kaggle_download', {
+      remotePath: 'run1',
+      localPath: 'out_run1',
+      overwrite: true
+    })) as { ok: boolean; downloaded: number; failed: number };
+    assert.equal(dl.ok, true);
+    assert.equal(dl.failed, 0);
+    assert.equal(dl.downloaded, 5);
+
+    const downloadedPt = await fs.readFile(path.join(workspace, 'out_run1', 'checkpoints', 'fold_0.pt'));
+    assert.equal(downloadedPt.equals(ptPayload), true);
+    assert.equal(
+      await fs.readFile(path.join(workspace, 'out_run1', 'checkpoints', 'best_model'), 'utf8'),
+      'raw-checkpoint'
+    );
+    assert.equal(
+      await fs.readFile(path.join(workspace, 'out_run1', 'checkpoints', 'epoch_10', 'weights.pt'), 'utf8'),
+      'nested-pt'
+    );
+    assert.equal(
+      await fs.readFile(path.join(workspace, 'out_run1', 'trust', 'config.json'), 'utf8'),
+      '{"trusted":true}'
+    );
+    // 100 KB .pt file must use the /files raw download fast path (threshold is 64 KB).
+    assert.equal(mock.filesRequests.includes('proj/run1/checkpoints/fold_0.pt'), true);
+  } finally {
+    await ops.dispose();
+    await mock.close();
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('kaggle_upload applies excludeGlobs and workspace .kaggleignore for both dryRun and actual upload', async () => {
+  const mock = new MockJupyterServer();
+  mock.seedDir('proj');
+  const serverUrl = await mock.start();
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'kc-ai-excl-'));
+  const workspace = path.join(tmpBase, 'ws');
+  await fs.mkdir(path.join(workspace, 'ml', 'artifacts', 'run1'), { recursive: true });
+  await fs.mkdir(path.join(workspace, 'ml', 'cache'), { recursive: true });
+  await fs.mkdir(path.join(workspace, 'ml', 'models'), { recursive: true });
+  await fs.mkdir(path.join(workspace, 'ml', 'scratch'), { recursive: true });
+  await fs.writeFile(path.join(workspace, '.kaggleignore'), '# project ignore\nml/artifacts/\n*.tmp\n', 'utf8');
+  await fs.writeFile(path.join(workspace, 'ml', 'train.py'), 'print("train")\n', 'utf8');
+  await fs.writeFile(path.join(workspace, 'ml', 'models', 'net.py'), 'print("net")\n', 'utf8');
+  await fs.writeFile(path.join(workspace, 'ml', 'models', 'debug.tmp'), 'tmp', 'utf8');
+  await fs.writeFile(path.join(workspace, 'ml', 'artifacts', 'run1', 'fold.pt'), 'weights', 'utf8');
+  await fs.writeFile(path.join(workspace, 'ml', 'cache', 'feat.parquet'), 'cache', 'utf8');
+  await fs.writeFile(path.join(workspace, 'ml', 'scratch', 'notes.txt'), 'scratch', 'utf8');
+
+  const ops = createOps(
+    () => serverUrl,
+    {
+      remoteDir: 'proj',
+      permissionMode: 'readWrite',
+      allowOutsideRemoteDir: false,
+      allowCodeExecution: false,
+      maxReadBytes: 256 * 1024,
+      pathMode: 'workspaceRelative',
+      exclude: [...DEFAULT_EXCLUDES],
+      maxFileSizeMB: 10,
+      concurrency: 2,
+      skipUnchanged: true,
+      retryCount: 0
+    },
+    workspace
+  );
+
+  try {
+    await fs.mkdir(path.join(workspace, 'ml', '.AWS'));
+    await fs.writeFile(path.join(workspace, 'ml', '.AWS', 'credentials'), 'fixture');
+    await fs.writeFile(path.join(workspace, 'ml', '.env'), 'private');
+    await fs.writeFile(path.join(workspace, 'ml', 'models', '密钥.key'), 'private');
+    const localPaths = ['ml', 'ml/.AWS/credentials', 'ml/.env', 'ml/models/密钥.key', 'ml/models/debug.tmp', 'ml/cache/feat.parquet'];
+    const blocked = await ops.execute('kaggle_upload', { localPaths: ['ml/.env'] }) as { skipped: number };
+    assert.equal(blocked.skipped, 1);
+    // dryRun respects both .kaggleignore (ml/artifacts/, *.tmp) and excludeGlobs (ml/cache/, scratch/)
+    const dryRun = (await ops.execute('kaggle_upload', {
+      localPaths,
+      dryRun: true,
+      excludeGlobs: ['ml/cache/', 'scratch/']
+    })) as {
+      summary: { totalPlanned: number; newFiles: number; skipped: number };
+      toUpload: Array<{ remotePath: string }>;
+    };
+    assert.deepEqual(
+      dryRun.toUpload.map((item) => item.remotePath).sort(),
+      ['proj/ml/models/net.py', 'proj/ml/train.py']
+    );
+    assert.equal(dryRun.summary.totalPlanned, 2);
+    assert.ok(dryRun.summary.skipped >= 4);
+
+    // Actual upload uses the exact same merged exclude set
+    const uploaded = (await ops.execute('kaggle_upload', {
+      localPaths,
+      excludeGlobs: ['ml/cache/', 'scratch/']
+    })) as { uploaded: number; uploadedPaths: string[]; failed: number };
+    assert.equal(uploaded.failed, 0);
+    assert.equal(uploaded.uploaded, 2);
+    assert.deepEqual(uploaded.uploadedPaths.sort(), ['proj/ml/models/net.py', 'proj/ml/train.py']);
+    assert.equal(mock.entries.has('proj/ml/artifacts/run1/fold.pt'), false);
+    assert.equal(mock.entries.has('proj/ml/cache/feat.parquet'), false);
+    assert.equal(mock.entries.has('proj/ml/models/debug.tmp'), false);
+    assert.equal(mock.entries.has('proj/ml/scratch/notes.txt'), false);
   } finally {
     await ops.dispose();
     await mock.close();

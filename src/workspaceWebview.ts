@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { JupyterClient, type JupyterContentsEntry } from './client';
-import { getRemoteDir, SECRET_KEY } from './config';
+import { getRemoteDir } from './config';
 import type { ConnectionState } from './core/connectionState';
 import {
   describeError,
@@ -8,6 +8,8 @@ import {
   KaggleError,
   shortError
 } from './core/errors';
+import { getLocale, t, type SupportedLocale } from './core/i18n';
+import { getWorkspaceWebviewStrings } from './i18n/webviewMessages';
 import { type RemoteSelectionItem } from './core/remoteActions';
 import { normalizeRemotePath } from './core/url';
 import { createCspNonce, renderWebviewStyleTag } from './core/webviewStyles';
@@ -92,6 +94,7 @@ export interface WorkspaceControllerOptions {
   location: WorkspaceLocation;
   /** True when this controller's location is currently active. */
   isActiveLocation: () => boolean;
+  loadUrl: () => Promise<string>;
   clientFactory: (serverUrl: string) => JupyterClient;
   connectionState: ConnectionState;
   probes: ProbeCoordinator;
@@ -121,6 +124,14 @@ export class WorkspaceViewController implements vscode.Disposable {
     this.webview = webview;
     this.dirtyWhileHidden = false;
     this.invalidateIconTheme();
+  }
+
+  syncLocale(locale: SupportedLocale = getLocale()): void {
+    void this.post({
+      type: 'workspaceLocale',
+      locale,
+      strings: getWorkspaceWebviewStrings(locale)
+    });
   }
 
   detach(webview?: vscode.Webview): void {
@@ -193,7 +204,7 @@ export class WorkspaceViewController implements vscode.Disposable {
     }
     this.dirtyWhileHidden = false;
     const generation = ++this.contentsGeneration;
-    const url = (await this.options.context.secrets.get(SECRET_KEY)) ?? '';
+    const url = await this.options.loadUrl();
     if (!url) {
       this.options.connectionState.syncUrl('');
       if (generation === this.contentsGeneration) {
@@ -236,7 +247,7 @@ export class WorkspaceViewController implements vscode.Disposable {
       } catch (error) {
         if (root && error instanceof KaggleError && error.kind === 'notFound') {
           await client.ensureDirectories([root]);
-          this.options.log(`远端工作目录不存在，已自动创建并进入: ${root}`);
+          this.options.log(t('ext.autoCreatedRemoteDirLog', { dir: root }));
           entries = await client.listDirectory(root);
           this.options.onWorkingDirCreated?.();
         } else {
@@ -283,6 +294,7 @@ export class WorkspaceViewController implements vscode.Disposable {
 
     const expectedReady = this.options.location === 'sidebar' ? 'workspaceReady' : 'ready';
     if (message.type === expectedReady) {
+      this.syncLocale(getLocale());
       this.invalidateIconTheme();
       if (this.options.isActiveLocation()) {
         await this.refreshContents();
@@ -353,8 +365,8 @@ export class WorkspaceViewController implements vscode.Disposable {
         return true;
       }
     } catch (error) {
-      this.options.log(`工作区消息处理失败: ${describeError(error)}`);
-      void vscode.window.showErrorMessage(`操作失败：${shortError(error)}`);
+      this.options.log(t('wsWv.msgFailedLog', { error: describeError(error) }));
+      void vscode.window.showErrorMessage(t('rws.opFailedPrompt', { error: shortError(error) }));
     }
 
     return true;
@@ -401,7 +413,7 @@ export class WorkspaceViewController implements vscode.Disposable {
     }
 
     if (items.length === 0) {
-      void vscode.window.showErrorMessage('不支持对 Jupyter 根目录执行该操作。');
+      void vscode.window.showErrorMessage(t('wsWv.jupyterRootUnsupported'));
       return;
     }
 
@@ -444,7 +456,7 @@ export class WorkspaceViewController implements vscode.Disposable {
 
   private async listContents(path: string): Promise<void> {
     const generation = this.contentsGeneration;
-    const url = (await this.options.context.secrets.get(SECRET_KEY)) ?? '';
+    const url = await this.options.loadUrl();
     if (!url) {
       this.options.connectionState.syncUrl('');
       await this.post({ type: 'contentsEmpty', reason: 'no-url' });
@@ -608,8 +620,9 @@ export class WorkspaceViewProvider
     ].join('; ');
     const styleTag = renderWebviewStyleTag(stylePath.fsPath, styleUri.toString(), nonce);
 
+    const locale = getLocale();
     return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${locale}">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -620,14 +633,14 @@ export class WorkspaceViewProvider
 <body data-location="explorer">
   <div id="app" class="app">
     <div class="contents-scroll">
-      <div id="contentsBody" class="contents-body" role="tree" aria-multiselectable="true" aria-label="Kaggle Workspace 目录树"></div>
+      <div id="contentsBody" class="contents-body" role="tree" aria-multiselectable="true" aria-label="${t('wv.workspace.treeAria')}"></div>
       <div id="contentsScrollbar" class="custom-scrollbar" aria-hidden="true">
         <div id="contentsScrollbarThumb" class="custom-scrollbar-thumb"></div>
       </div>
     </div>
   </div>
 
-  <div id="contextMenu" class="context-menu hidden" role="menu" aria-label="远端文件操作" tabindex="-1"></div>
+  <div id="contextMenu" class="context-menu hidden" role="menu" aria-label="${t('wv.drawer.contextMenuAria')}" tabindex="-1"></div>
   <div id="renameError" class="rename-error hidden" role="alert"></div>
 
   <script src="${scriptUri}"></script>
@@ -674,6 +687,11 @@ export class WorkspaceViewHost implements vscode.Disposable {
     return this.options.getLocation() === 'sidebar'
       ? this.explorer.controller
       : this.embedded;
+  }
+
+  syncLocale(locale: SupportedLocale = getLocale()): void {
+    this.explorer.controller.syncLocale(locale);
+    this.embedded.syncLocale(locale);
   }
 
   invalidateIconTheme(): void {

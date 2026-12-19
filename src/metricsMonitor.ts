@@ -1,6 +1,7 @@
 import type { KernelSummary, ServerStatusInfo } from './client';
 import type { ConnectionState } from './core/connectionState';
 import { isSessionError, KaggleError, shortError } from './core/errors';
+import { t } from './core/i18n';
 import {
   buildKernelMetricsCode,
   combineMetricNeeds,
@@ -58,6 +59,12 @@ export interface NotebookMetricsManagerOptions {
   helperExecTimeoutMs?: number;
   helperPauseGraceMs?: number;
   manualHelperGraceMs?: number;
+  /**
+   * `'monitor'` (default) supports periodic background polling for VS Code UI.
+   * `'onDemand'` disables background polling, prefers reusing an idle kernel,
+   * and tears down any owned helper kernel immediately after each collection.
+   */
+  mode?: 'monitor' | 'onDemand';
 }
 
 const DEFAULT_IDLE_KERNEL_PROBE_TIMEOUT_MS = 4000;
@@ -88,6 +95,8 @@ export class NotebookMetricsManager {
   private scheduledIntervalMs?: number;
 
   private inFlight?: Promise<boolean>;
+  private inFlightIsFullCollection = false;
+  private teardownInFlight?: Promise<void>;
   private activeAbort?: AbortController;
 
   private lastCpuSample?: CpuRawSample;
@@ -97,7 +106,15 @@ export class NotebookMetricsManager {
   private refreshing = false;
   private lastError?: string;
 
-  constructor(private readonly options: NotebookMetricsManagerOptions) {}
+  constructor(private readonly options: NotebookMetricsManagerOptions) {
+    if (this.options.mode === 'onDemand') {
+      this.windowFocused = false;
+    }
+  }
+
+  private get isOnDemand(): boolean {
+    return this.options.mode === 'onDemand';
+  }
 
   getState(): MetricsMonitorState {
     return {
@@ -110,6 +127,9 @@ export class NotebookMetricsManager {
   }
 
   setSidebarVisible(visible: boolean): void {
+    if (this.isOnDemand) {
+      return;
+    }
     const next = Boolean(visible);
     if (this.sidebarVisible === next) {
       return;
@@ -119,6 +139,9 @@ export class NotebookMetricsManager {
   }
 
   setWindowFocused(focused: boolean): void {
+    if (this.isOnDemand) {
+      return;
+    }
     const next = Boolean(focused);
     if (this.windowFocused === next) {
       return;
@@ -136,6 +159,7 @@ export class NotebookMetricsManager {
     this.clearPollTimer();
     this.clearHelperIdleTimer();
     this.abortInFlight();
+    this.inFlight = undefined;
     const teardown = this.teardownHelper();
     void teardown;
     this.currentUrl = '';
@@ -158,6 +182,11 @@ export class NotebookMetricsManager {
       return;
     }
 
+    if (!this.isOnDemand && !this.options.getConfig().enabled) {
+      this.resetForUrlChange();
+      return;
+    }
+
     const connected = this.options.state.connected;
     if (!connected) {
       this.generation += 1;
@@ -171,6 +200,16 @@ export class NotebookMetricsManager {
       this.lastError = undefined;
       this.refreshing = false;
       this.status = 'disconnected';
+      this.notifyChange();
+      return;
+    }
+
+    if (this.isOnDemand) {
+      this.clearPollTimer();
+      this.clearHelperIdleTimer();
+      if (this.status === 'disconnected') {
+        this.status = this.snapshot ? 'ready' : 'idle';
+      }
       this.notifyChange();
       return;
     }
@@ -221,18 +260,14 @@ export class NotebookMetricsManager {
 
     // Auto-polling is paused (manual mode, blurred, or sidebar hidden while status bar off).
     this.clearPollTimer();
-    if (needsImmediateFetch && !this.inFlight) {
-      void this.refreshNow();
-    } else {
-      if (this.helperKernelId && !this.helperIdleTimer) {
-        const graceMs =
-          intervalSeconds === 0
-            ? this.options.manualHelperGraceMs ?? DEFAULT_MANUAL_HELPER_GRACE_MS
-            : this.options.helperPauseGraceMs ?? DEFAULT_HELPER_PAUSE_GRACE_MS;
-        this.scheduleHelperIdleCleanup(graceMs);
-      }
-      this.notifyChange();
+    if (this.helperKernelId && !this.helperIdleTimer) {
+      const graceMs =
+        intervalSeconds === 0
+          ? this.options.manualHelperGraceMs ?? DEFAULT_MANUAL_HELPER_GRACE_MS
+          : this.options.helperPauseGraceMs ?? DEFAULT_HELPER_PAUSE_GRACE_MS;
+      this.scheduleHelperIdleCleanup(graceMs);
     }
+    this.notifyChange();
   }
 
   /**
@@ -242,6 +277,10 @@ export class NotebookMetricsManager {
     if (this.disposed || !this.options.state.connected) {
       return false;
     }
+    if (this.isOnDemand) {
+      return Boolean(await this.collectSnapshotForAi({ refresh: true }));
+    }
+    if (!this.options.getConfig().enabled) return false;
     if (this.inFlight) {
       return this.inFlight;
     }
@@ -301,10 +340,14 @@ export class NotebookMetricsManager {
     }
 
     if (this.inFlight) {
+      const wasFullCollection = this.inFlightIsFullCollection;
       await this.inFlight;
+      if (options.signal?.aborted || this.disposed) {
+        return undefined;
+      }
       const updated = this.snapshot;
       if (
-        !options.refresh &&
+        (!options.refresh || wasFullCollection) &&
         updated &&
         updated.source !== 'status-only' &&
         updated.cpu !== undefined &&
@@ -323,7 +366,8 @@ export class NotebookMetricsManager {
       sessionDuration: true
     };
     const fullConfig: StatusMonitorConfig = {
-      refreshIntervalSeconds: this.options.getConfig().refreshIntervalSeconds,
+      enabled: true,
+      refreshIntervalSeconds: this.isOnDemand ? 0 : this.options.getConfig().refreshIntervalSeconds,
       sidebar: fullSelection,
       statusBar: fullSelection
     };
@@ -340,11 +384,16 @@ export class NotebookMetricsManager {
     this.activeAbort = controller;
     this.clearPollTimer();
     this.clearHelperIdleTimer();
+    this.inFlightIsFullCollection = true;
 
-    const task = this.runOnce(ticket, controller.signal, fullConfig).finally(() => {
+    const task = this.runOnce(ticket, controller.signal, fullConfig).finally(async () => {
       options.signal?.removeEventListener('abort', onExternalAbort);
+      if (this.isOnDemand) {
+        await this.teardownHelper();
+      }
       if (this.inFlight === task) {
         this.inFlight = undefined;
+        this.inFlightIsFullCollection = false;
       }
       if (this.activeAbort === controller) {
         this.activeAbort = undefined;
@@ -358,6 +407,9 @@ export class NotebookMetricsManager {
 
     this.inFlight = task;
     await task;
+    if (options.signal?.aborted || this.disposed) {
+      return undefined;
+    }
     return this.snapshot;
   }
 
@@ -484,7 +536,7 @@ export class NotebookMetricsManager {
       const message = shortError(error);
       this.lastError = message;
       this.status = this.snapshot ? 'ready' : 'error';
-      this.options.log(`[状态监控] 采集 Notebook 状态失败: ${message}`);
+      this.options.log(t('metricsMonitor.collectFailedLog', { error: message }));
 
       if (isSessionError(error)) {
         await this.teardownHelper();
@@ -527,12 +579,12 @@ export class NotebookMetricsManager {
           source: 'helper-kernel'
         };
       } catch (error) {
-        if (isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
+        if (signal.aborted || isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
           throw error;
         }
         await this.teardownHelper();
         if (this.disposed || ticket !== this.generation) {
-          throw new KaggleError('cancelled', '操作已取消');
+          throw new KaggleError('cancelled', t('common.cancelled'));
         }
       }
     }
@@ -547,6 +599,8 @@ export class NotebookMetricsManager {
       }
     }
 
+    if (signal.aborted || ticket !== this.generation) throw new KaggleError('cancelled', t('common.cancelled'));
+
     // Path 3: Dedicated lightweight helper kernel + persistent WebSocket channel.
     try {
       const channel = await this.ensureHelperChannel(client, signal, ticket);
@@ -559,7 +613,7 @@ export class NotebookMetricsManager {
         source: 'helper-kernel'
       };
     } catch (error) {
-      if (isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
+      if (signal.aborted || isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
         throw error;
       }
       await this.teardownHelper();
@@ -584,12 +638,13 @@ export class NotebookMetricsManager {
     try {
       kernels = await client.listKernels(signal);
     } catch (error) {
-      if (isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
+      if (signal.aborted || isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
         throw error;
       }
       return undefined;
     }
 
+    if (signal.aborted) throw new KaggleError('cancelled', t('common.cancelled'));
     const idleKernel =
       kernels.find(
         (item) =>
@@ -615,7 +670,7 @@ export class NotebookMetricsManager {
       });
       return parseKernelMetricsResult(execResult, previousCpu);
     } catch (error) {
-      if (isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
+      if (signal.aborted || isSessionError(error) || (error instanceof KaggleError && error.kind === 'cancelled')) {
         throw error;
       }
       // Kernel likely turned busy mid-flight or stdout was redirected: fall back to helper.
@@ -638,9 +693,9 @@ export class NotebookMetricsManager {
 
     if (!kernelId) {
       kernelId = await client.createPythonKernel(signal);
-      if (this.disposed || ticket !== this.generation) {
-        await client.deleteKernel(kernelId);
-        throw new KaggleError('cancelled', '操作已取消');
+      if (this.disposed || ticket !== this.generation || signal.aborted) {
+        await client.deleteKernel(kernelId).catch(() => undefined);
+        throw new KaggleError('cancelled', t('common.cancelled'));
       }
       this.helperKernelId = kernelId;
       createdNew = true;
@@ -654,12 +709,12 @@ export class NotebookMetricsManager {
       });
       if (this.disposed || ticket !== this.generation) {
         channel.close();
-        await this.teardownHelper();
-        throw new KaggleError('cancelled', '操作已取消');
+        throw new KaggleError('cancelled', t('common.cancelled'));
       }
       this.helperChannel = channel;
       return channel;
     } catch (error) {
+      if (ticket !== this.generation || this.disposed) throw error;
       if (createdNew) {
         await this.teardownHelper();
       } else {
@@ -671,6 +726,11 @@ export class NotebookMetricsManager {
   }
 
   private rescheduleAfterRefresh(): void {
+    if (this.isOnDemand) {
+      this.clearPollTimer();
+      this.clearHelperIdleTimer();
+      return;
+    }
     if (this.disposed || !this.options.state.connected) {
       this.clearPollTimer();
       return;
@@ -682,7 +742,7 @@ export class NotebookMetricsManager {
     const hasAnyVisibleSurface = (this.sidebarVisible && hasSidebar) || hasStatusBar;
     const intervalSeconds = normalizeRefreshIntervalSeconds(config.refreshIntervalSeconds);
 
-    if (intervalSeconds > 0 && this.windowFocused && hasAnyVisibleSurface) {
+    if (config.enabled && intervalSeconds > 0 && this.windowFocused && hasAnyVisibleSurface) {
       this.clearHelperIdleTimer();
       this.scheduleNextPoll(intervalSeconds * 1000);
       return;
@@ -763,8 +823,17 @@ export class NotebookMetricsManager {
         // Ignore close errors.
       }
     }
+    const previous = this.teardownInFlight;
     if (kernelId && client) {
-      await client.deleteKernel(kernelId);
+      const work = Promise.resolve(previous)
+        .catch(() => undefined)
+        .then(() => client.deleteKernel(kernelId))
+        .catch(() => undefined);
+      this.teardownInFlight = work;
+      await work;
+      if (this.teardownInFlight === work) this.teardownInFlight = undefined;
+    } else if (previous) {
+      await previous.catch(() => undefined);
     }
   }
 

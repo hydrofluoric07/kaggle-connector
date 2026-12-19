@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { shortError } from './core/errors';
+import { t } from './core/i18n';
 import { jupyterConnectionParts, jupyterServerId } from './core/url';
 import { versionAtLeast } from './core/version';
 
@@ -187,7 +188,7 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
         connectionInformation
       };
     } catch (error) {
-      this.options.log(`无法解析 Jupyter URL: ${shortError(error)}`);
+      this.options.log(t('jupyter.parseUrlFailed', { error: shortError(error) }));
       return undefined;
     }
   }
@@ -210,7 +211,7 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
           return this.url;
         })
         .catch((error) => {
-          this.options.log(`读取 Jupyter URL 失败: ${shortError(error)}`);
+          this.options.log(t('jupyter.readUrlFailed', { error: shortError(error) }));
           return '';
         });
     }
@@ -240,7 +241,7 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
     try {
       api = extension.isActive ? extension.exports : await extension.activate();
     } catch (error) {
-      this.options.log(`激活 Jupyter 扩展失败: ${shortError(error)}`);
+      this.options.log(t('jupyter.activateFailed', { error: shortError(error) }));
       this.watchForInstall();
       return;
     }
@@ -258,9 +259,9 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
       );
       this.installWatcher?.dispose();
       this.installWatcher = undefined;
-      this.options.log('已注册 Jupyter 内核来源 “Kaggle Connector”。');
+      this.options.log(t('jupyter.registeredSource'));
     } catch (error) {
-      this.options.log(`注册 Jupyter 内核来源失败: ${shortError(error)}`);
+      this.options.log(t('jupyter.registerFailed', { error: shortError(error) }));
       this.watchForInstall();
     }
   }
@@ -275,7 +276,7 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
         return;
       }
       void this.ensureRegistered().catch((error) => {
-        this.options.log(`注册 Jupyter 内核来源失败: ${shortError(error)}`);
+        this.options.log(t('jupyter.registerFailed', { error: shortError(error) }));
       });
     });
   }
@@ -285,9 +286,9 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
       return;
     }
     this.promptOffered = true;
-    const install = '安装 Jupyter 扩展';
+    const install = t('jupyter.installAction');
     const choice = await vscode.window.showInformationMessage(
-      '已保存 Kaggle Jupyter URL。安装 Jupyter 扩展后可在 Notebook 内核选择器中选择“Kaggle Connector → Kaggle Jupyter Server”；不安装不影响上传。',
+      t('jupyter.installPrompt'),
       install
     );
     if (choice === install) {
@@ -303,9 +304,9 @@ export class KaggleJupyterServers implements vscode.Disposable, JupyterServerPro
       return;
     }
     this.promptOffered = true;
-    const view = '查看扩展';
+    const view = t('jupyter.viewExtension');
     const choice = await vscode.window.showWarningMessage(
-      `Jupyter 扩展版本过低（当前 ${version || '未知'}，需要 2025.0.0 或更高），暂时无法注册 Kaggle 内核来源。`,
+      t('jupyter.versionTooLow', { version: version || t('common.unknown') }),
       view
     );
     if (choice === view) {

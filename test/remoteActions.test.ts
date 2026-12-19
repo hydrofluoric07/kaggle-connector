@@ -35,9 +35,9 @@ test('suggestedCopyPath keeps file extensions and folder names', () => {
 test('validateEntryName rejects separators and empty names', () => {
   assert.equal(validateEntryName('notes.md'), undefined);
   assert.equal(validateEntryName('.env'), undefined);
-  assert.match(validateEntryName('  ') ?? '', /不能为空/);
-  assert.match(validateEntryName('..') ?? '', /无效/);
-  assert.match(validateEntryName('a/b') ?? '', /斜杠/);
+  assert.match(validateEntryName('  ') ?? '', /cannot be empty/i);
+  assert.match(validateEntryName('..') ?? '', /invalid/i);
+  assert.match(validateEntryName('a/b') ?? '', /slash/i);
 });
 
 test('safeLocalName sanitizes characters that are invalid on Windows', () => {

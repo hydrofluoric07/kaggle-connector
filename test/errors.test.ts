@@ -114,13 +114,13 @@ test('Kaggle plain-text "not found" distinguishes subpaths from fixed endpoints'
 test('400 for a non-empty directory and 409 conflicts have specific hints', () => {
   const notEmpty = http(400, '{"message":"Directory /kaggle/working/a not empty"}');
   assert.equal(notEmpty.kind, 'badRequest');
-  assert.match(notEmpty.message, /目录非空/);
-  assert.match(notEmpty.hint ?? '', /先删除目录内/);
+  assert.match(notEmpty.message, /not empty/i);
+  assert.match(notEmpty.hint ?? '', /remove its contents first/i);
 
   const conflict = http(409, '{"message":"File already exists: a.py"}');
   assert.equal(conflict.kind, 'badRequest');
-  assert.match(conflict.message, /已存在/);
-  assert.match(conflict.hint ?? '', /目标名称/);
+  assert.match(conflict.message, /already exists/i);
+  assert.match(conflict.hint ?? '', /target name/i);
 });
 
 test('413 maps to a size error', () => {
@@ -132,7 +132,7 @@ test('413 maps to a size error', () => {
 test('500 with a missing parent directory hints at REMOTE_DIR', () => {
   const error = http(500, '{"message":"Unexpected error while saving file: No such file or directory"}');
   assert.equal(error.kind, 'server');
-  assert.match(error.hint ?? '', /父目录/);
+  assert.match(error.hint ?? '', /parent directory/i);
 });
 
 test('redirects and HTML responses are treated as expired sessions', () => {
@@ -151,13 +151,13 @@ test('network errors are classified by code', () => {
   assert.equal(classifyNetworkError({ code: 'ETIMEDOUT', message: 'timeout' }).kind, 'timeout');
   const cancelled = classifyNetworkError({ name: 'AbortError', message: 'aborted' });
   assert.equal(cancelled.kind, 'cancelled');
-  assert.equal(cancelled.message, '操作已取消');
+  assert.equal(cancelled.message, 'Operation cancelled');
 });
 
 test('plain validation errors keep their message instead of blaming the network', () => {
-  const error = classifyNetworkError(new Error('远端目录不能为空'));
+  const error = classifyNetworkError(new Error('Remote directory cannot be empty'));
   assert.equal(error.kind, 'unknown');
-  assert.equal(error.message, '远端目录不能为空');
+  assert.equal(error.message, 'Remote directory cannot be empty');
   assert.doesNotMatch(describeError(error), /HTTPS_PROXY|kaggleConnector\.proxy/);
 });
 
@@ -169,7 +169,7 @@ test('unrecognized network codes still map to a network error', () => {
 test('shortError joins message and hint with sentence punctuation without nested parentheses', () => {
   const error = http(401, '{"message":"Unauthorized"}');
   const formatted = shortError(error);
-  assert.match(formatted, /^认证失败（HTTP 401）。请重新复制/);
+  assert.match(formatted, /^Authentication failed \(HTTP 401\)\. Copy a fresh/);
   assert.doesNotMatch(formatted, /\)\s*[（(]/);
 });
 
@@ -182,14 +182,17 @@ test('formatSessionProblem avoids duplicating session-expired prefix for proxy 4
     contentType: 'text/plain; charset=utf-8'
   });
   const text = formatSessionProblem(proxy);
-  assert.equal((text.match(/Kaggle 会话可能已失效/g) ?? []).length, 1);
+  assert.equal((text.match(/Kaggle session may have expired/g) ?? []).length, 1);
 
   const unauthorized = http(401, '{"message":"Unauthorized"}');
-  assert.match(formatSessionProblem(unauthorized), /^Kaggle 会话可能已失效：认证失败（HTTP 401）。/);
+  assert.match(
+    formatSessionProblem(unauthorized),
+    /^Kaggle session may have expired: Authentication failed \(HTTP 401\)\./
+  );
 });
 
 test('network connection hints point users to VS Code settings instead of sidebar', () => {
   const refused = classifyNetworkError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' });
-  assert.match(shortError(refused), /VS Code 设置/);
-  assert.doesNotMatch(shortError(refused), /侧栏设置/);
+  assert.match(shortError(refused), /VS Code settings/i);
+  assert.doesNotMatch(shortError(refused), /sidebar settings/i);
 });

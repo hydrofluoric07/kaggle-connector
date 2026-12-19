@@ -1,40 +1,60 @@
+import { checkConnection } from './checkConnection';
+import { watchEditors } from './editorSync';
+import { projectClient } from './core/clientFactory';
 import * as vscode from 'vscode';
-import { AiBridgeHost } from './aiBridgeHost';
+import { McpHost } from './mcpHost';
 import { JupyterClient, type SessionProbeResult } from './client';
 import {
+  currentProjectOrUndefined,
+  currentProject,
+  updateProject,
   getAutoCdRemoteDir,
   getConcurrency,
   getConflictPolicy,
   getExclude,
   getKeepAliveEnabled,
   getKeepAliveIntervalMinutes,
+  getLanguageSetting,
   getMaxFileSizeMB,
   getPathMode,
   getProbeTimeoutMs,
+  getProjectState,
   getRemoteDir,
   getRetryCount,
   getSkipUnchanged,
   getStatusMonitorConfig,
   getTimeoutMs,
   getWorkspaceLocation,
-  SECRET_KEY,
-  setRemoteDir
+  isProjectPersisted,
+  onProjectChange,
+  onProjectStateChange,
+  resolveActiveLocale,
+  setRemoteDir,
+  type ProjectLoadError,
+  type ProjectState
 } from './config';
 import { ConnectionState } from './core/connectionState';
+import { defaultSettings } from './core/projects';
 import {
   describeError,
   formatSessionProblem,
-  isConnectionError,
   isSessionError,
   KaggleError,
   shortError
 } from './core/errors';
+import { getLocale, setLocale, t } from './core/i18n';
+import { tKeepAlive } from './i18n/keepAliveMessages';
 import {
   formatStatusBarText,
   formatStatusBarTooltipLines,
   type MetricsMonitorState
 } from './core/notebookMetrics';
-import { displayServerUrl, normalizeRemotePath, normalizeServerUrl } from './core/url';
+import {
+  redactSensitiveUrls,
+  displayServerUrl,
+  normalizeRemotePath,
+  normalizeServerUrl
+} from './core/url';
 import { WORKSPACE_VIEW_IDS } from './core/workspaceLocation';
 import { KaggleJupyterServers } from './jupyter';
 import { KeepAliveManager, type KeepAliveStatusSnapshot } from './keepAlive';
@@ -43,6 +63,7 @@ import { ProbeCoordinator } from './probe';
 import { resolveProxy } from './proxy';
 import { KaggleRemoteFileSystemProvider, REMOTE_SCHEME } from './remoteFs';
 import { RemoteWorkspaceService } from './remoteWorkspaceService';
+import { ServerUrlStore } from './serverUrlStore';
 import {
   collectSelections,
   executeUpload,
@@ -53,7 +74,7 @@ import {
   type UploadSummary
 } from './upload';
 import { ConnectionViewProvider } from './webview';
-import { WorkingDirSyncManager } from './workingDirSync';
+import { resolveConsent, WorkingDirSyncManager } from './workingDirSync';
 import { WorkspaceViewHost } from './workspaceWebview';
 
 let output: vscode.OutputChannel;
@@ -61,13 +82,25 @@ let statusBar: vscode.StatusBarItem;
 let metricsStatusBar: vscode.StatusBarItem;
 let remoteFileSystem: KaggleRemoteFileSystemProvider | undefined;
 let metricsMonitor: NotebookMetricsManager | undefined;
-let aiBridgeHost: AiBridgeHost | undefined;
+let mcpHost: McpHost | undefined;
 
-export function activate(context: vscode.ExtensionContext): void {
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  setLocale(resolveActiveLocale());
   output = vscode.window.createOutputChannel('Kaggle Connector');
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   metricsStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
   context.subscriptions.push(output, statusBar, metricsStatusBar);
+
+  const serverUrlStore = new ServerUrlStore(context.secrets, log);
+  context.subscriptions.push(serverUrlStore);
+  const loadServerUrl = async (): Promise<string> => {
+    const state = getProjectState();
+    if (state.kind === 'error' || state.kind === 'loading' || state.kind === 'uninitialized') {
+      return '';
+    }
+    const url = await serverUrlStore.get();
+    return currentProjectOrUndefined()?.paused ? '' : url;
+  };
 
   const connectionState = new ConnectionState();
   const probes = new ProbeCoordinator({
@@ -76,30 +109,44 @@ export function activate(context: vscode.ExtensionContext): void {
     state: connectionState
   });
   const jupyterServers = new KaggleJupyterServers({
-    loadUrl: async () => (await context.secrets.get(SECRET_KEY)) ?? '',
+    loadUrl: loadServerUrl,
     log
   });
   context.subscriptions.push(jupyterServers);
 
-  const keepAlive = new KeepAliveManager({
-    clientFactory: createClient,
-    loadUrl: async () => (await context.secrets.get(SECRET_KEY)) ?? '',
-    isEnabled: getKeepAliveEnabled,
-    getIntervalMs: () => getKeepAliveIntervalMinutes() * 60 * 1000,
-    getDeadlineMs: getProbeTimeoutMs,
-    state: connectionState,
-    log,
-    onDidChange: () => {
-      updateStatusBar();
-    }
-  });
-  context.subscriptions.push(keepAlive);
+  let sessionBackground:
+    | { sync(): void; syncUi(): void; tooltip(): string }
+    | undefined;
+  if (process.env.KC_KEEP_ALIVE !== '0') {
+    const manager = new KeepAliveManager({
+      clientFactory: createClient,
+      loadUrl: loadServerUrl,
+      isEnabled: () => isProjectPersisted() && getKeepAliveEnabled(),
+      claimPing: () => serverUrlStore.claimPing(),
+      getIntervalMs: () => getKeepAliveIntervalMinutes() * 60 * 1000,
+      getDeadlineMs: getProbeTimeoutMs,
+      state: connectionState,
+      log,
+      onDidChange: () => {
+        updateStatusBar();
+      }
+    });
+    context.subscriptions.push(manager);
+    sessionBackground = {
+      sync: () => manager.sync(),
+      syncUi: () => {
+        void provider?.syncKeepAliveSettings(getKeepAliveEnabled(), getKeepAliveIntervalMinutes());
+      },
+      tooltip: () => formatKeepAliveTooltip(manager.getStatus())
+    };
+  }
 
   const workingDirSync = new WorkingDirSyncManager({
     clientFactory: createClient,
-    loadUrl: async () => (await context.secrets.get(SECRET_KEY)) ?? '',
+    loadUrl: loadServerUrl,
     getRemoteDir,
     isEnabled: getAutoCdRemoteDir,
+    projectId: () => currentProject().id,
     state: connectionState,
     log
   });
@@ -110,7 +157,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const metrics = new NotebookMetricsManager({
     clientFactory: createClient,
-    loadUrl: async () => (await context.secrets.get(SECRET_KEY)) ?? '',
+    loadUrl: loadServerUrl,
     getConfig: getStatusMonitorConfig,
     getProbeTimeoutMs,
     state: connectionState,
@@ -134,19 +181,19 @@ export function activate(context: vscode.ExtensionContext): void {
     if (url !== lastAppliedUrl) {
       lastAppliedUrl = url;
       metrics.resetForUrlChange();
-      void aiBridgeHost?.resetKernelSessions();
     }
     if (!url) {
       workingDirSync.reset();
       return;
     }
     void jupyterServers.ensureRegistered({ promptIfMissing: explicit }).catch((error) => {
-      log(`注册 Jupyter 内核来源失败: ${shortError(error)}`);
+      log(t('jupyter.registerFailed', { error: shortError(error) }));
     });
   };
 
   const remoteService = new RemoteWorkspaceService({
     context,
+    loadUrl: loadServerUrl,
     clientFactory: createClient,
     connectionState,
     probes,
@@ -169,6 +216,7 @@ export function activate(context: vscode.ExtensionContext): void {
     context,
     extensionUri: context.extensionUri,
     getLocation: getWorkspaceLocation,
+    loadUrl: loadServerUrl,
     clientFactory: createClient,
     connectionState,
     probes,
@@ -180,11 +228,9 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   context.subscriptions.push(
     workspaceView,
-    vscode.window.registerWebviewViewProvider(
-      WORKSPACE_VIEW_IDS.explorer,
-      workspaceView.explorer,
-      { webviewOptions: { retainContextWhenHidden: true } }
-    )
+    vscode.window.registerWebviewViewProvider(WORKSPACE_VIEW_IDS.explorer, workspaceView.explorer, {
+      webviewOptions: { retainContextWhenHidden: true }
+    })
   );
 
   context.subscriptions.push(
@@ -193,15 +239,13 @@ export function activate(context: vscode.ExtensionContext): void {
         .executeCommand('setContext', 'kaggleConnector.connected', connected)
         .then(undefined, () => undefined);
       updateStatusBar();
-      keepAlive.sync();
+      sessionBackground?.sync();
       metrics.sync();
       updateMetricsStatusBar(metrics.getState());
       void provider?.syncConnectionState(connected);
       void workspaceView.refreshContents();
-      void aiBridgeHost?.updateMetadata();
-      if (connected) {
-        void workingDirSync.sync();
-      }
+      if (connected) void workingDirSync.sync();
+      else workingDirSync.reset();
     })
   );
   // Until a URL is persisted and the session answers, the explorer item stays
@@ -217,18 +261,55 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   };
 
+  let askingSync = false;
+  async function chooseSync(action: 'toggle' | 'connected', url?: string, dir?: string): Promise<void> {
+    const project = currentProject();
+    if (askingSync || (action === 'connected' &&
+      (url !== connectionState.url || !connectionState.connected || dir !== project.settings.remoteDir ||
+       project.settings.workingDirSyncConsent !== 'pending'))) return;
+    askingSync = true;
+    const generation = connectionState.urlGeneration;
+    try {
+      const stopping = getAutoCdRemoteDir();
+      const yes = t('cwd.yes');
+      const remove = t('cwd.remove');
+      const choice = stopping
+        ? await vscode.window.showWarningMessage(t('cwd.stop'), { modal: true }, t('cwd.off'), remove)
+        : await vscode.window.showInformationMessage(t('cwd.ask'), {
+            modal: true, detail: t('cwd.help') + ' ' + t('cwd.optional') + '\n/kaggle/working/' + project.settings.remoteDir
+          }, yes, t('cwd.no'));
+      const active = currentProjectOrUndefined();
+      const consent = resolveConsent(project, active, generation === connectionState.urlGeneration,
+        choice === undefined ? undefined : choice === yes);
+      if (!consent || (action === 'connected' && !connectionState.connected)) return;
+      const allowed = consent === 'allowed';
+      const saved = await updateProject({ expected: project.revision, settings: {
+        autoCdRemoteDir: allowed, workingDirSyncConsent: consent
+      } });
+      if (currentProjectOrUndefined()?.revision !== saved.revision) return;
+      if (allowed) await workingDirSync.sync();
+      else if (choice === remove && !(await workingDirSync.removeStartup().catch(() => false))) {
+        void vscode.window.showWarningMessage(t('cwd.cleanupFailed'));
+      }
+      await provider?.refresh();
+    } finally {
+      askingSync = false;
+    }
+  }
+
   const disconnectSession = (): void => {
+    if (connectionState.manuallyDisconnected) return;
     connectionState.disconnectManually();
     probes.invalidate();
     applyUrlToJupyter('', false);
     updateStatusBar();
     void workspaceView.refreshContents();
-    log('已手动断开 Kaggle 连接。');
-    vscode.window.setStatusBarMessage('$(debug-disconnect) 已断开 Kaggle 连接', 3000);
+    log(t('ext.manualDisconnectLog'));
+    vscode.window.setStatusBarMessage(t('ext.manualDisconnectStatus'), 3000);
   };
 
   provider = new ConnectionViewProvider(
-    context,
+    serverUrlStore,
     context.extensionUri,
     createClient,
     () => {
@@ -239,9 +320,7 @@ export function activate(context: vscode.ExtensionContext): void {
     log,
     connectionState,
     probes,
-    (options) => {
-      void workingDirSync.sync({ force: options?.force });
-    },
+    chooseSync,
     workspaceView.embedded,
     () => output.show(),
     {
@@ -255,12 +334,16 @@ export function activate(context: vscode.ExtensionContext): void {
       onOpenSettings: openStatusSettings
     },
     {
-      getState: () => aiBridgeHost!.getUiState(),
+      getState: () => mcpHost!.getUiState(),
       onCopyMcpConfig: async (format) => {
-        await aiBridgeHost?.copyMcpConfig(format);
+        await mcpHost?.copyMcpConfig(format);
       }
     },
-    disconnectSession
+    disconnectSession,
+    {
+      onRetryLoad: retryLoadProject,
+      onOpenConfigFile: openConfigFile
+    }
   );
 
   context.subscriptions.push(
@@ -279,15 +362,22 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('kaggleConnector.saveAndConnect', async () => {
       const handled = await provider?.triggerSaveAndConnect();
       if (!handled) {
-        await testConnection();
+        await vscode.commands.executeCommand('kaggleConnector.connection.focus');
+        await provider?.triggerSaveAndConnect();
       }
     }),
     vscode.commands.registerCommand('kaggleConnector.testConnection', testConnection),
     vscode.commands.registerCommand('kaggleConnector.clearServerUrl', clearServerUrl),
     vscode.commands.registerCommand('kaggleConnector.syncKernelWorkingDir', syncKernelWorkingDir),
     vscode.commands.registerCommand('kaggleConnector.refreshNotebookStatus', async () => {
+      if (!getStatusMonitorConfig().enabled) {
+        void vscode.window.showInformationMessage(t('wv.metrics.disabled'));
+        return;
+      }
       if (!connectionState.connected) {
-        void vscode.window.showInformationMessage('尚未连接到 Kaggle 会话，请先连接后再刷新运行状态。');
+        void vscode.window.showInformationMessage(
+          t('ext.metricsNotConnected')
+        );
         return;
       }
       await metrics.refreshNow();
@@ -311,10 +401,13 @@ export function activate(context: vscode.ExtensionContext): void {
       workspaceView.startInlineCreate(true);
     }),
     vscode.commands.registerCommand('kaggleConnector.copyMcpConfig', async () => {
-      await aiBridgeHost?.copyMcpConfig();
+      await mcpHost?.copyMcpConfig();
     }),
-    vscode.commands.registerCommand('kaggleConnector.showAiBridgeStatus', async () => {
-      await aiBridgeHost?.showStatus();
+    vscode.commands.registerCommand('kaggleConnector.showMcpStatus', async () => {
+      await mcpHost?.showStatus();
+    }),
+    vscode.commands.registerCommand('kaggleConnector.retryLoadProject', async () => {
+      await retryLoadProject();
     })
   );
 
@@ -325,44 +418,25 @@ export function activate(context: vscode.ExtensionContext): void {
         // the user is editing, and a state push would reset the form.
         updateStatusBar();
       }
-      if (
-        event.affectsConfiguration('kaggleConnector.keepAlive') ||
-        event.affectsConfiguration('kaggleConnector.keepAliveIntervalMinutes')
-      ) {
-        keepAlive.sync();
+      if (event.affectsConfiguration('kaggleConnector.language')) {
+        const nextLocale = resolveActiveLocale();
+        setLocale(nextLocale);
         updateStatusBar();
-        void provider?.syncKeepAliveSettings(
-          getKeepAliveEnabled(),
-          getKeepAliveIntervalMinutes()
-        );
-      }
-      if (event.affectsConfiguration('kaggleConnector.statusMonitor')) {
-        void provider?.syncMetricsConfig(getStatusMonitorConfig());
-        metrics.sync();
         updateMetricsStatusBar(metrics.getState());
-      }
-      if (event.affectsConfiguration('kaggleConnector.remoteDir')) {
-        void workspaceView.refreshContents();
-        void aiBridgeHost?.updateMetadata();
-      }
-      if (event.affectsConfiguration('kaggleConnector.ai')) {
-        void aiBridgeHost?.sync();
+        void provider?.syncLocale(nextLocale, getLanguageSetting());
+        workspaceView.syncLocale(nextLocale);
       }
       if (event.affectsConfiguration('kaggleConnector.workspaceLocation')) {
         void provider?.syncWorkspaceLocation(getWorkspaceLocation());
         workspaceView.onLocationChanged();
       }
       if (
-        event.affectsConfiguration('kaggleConnector.remoteDir') ||
-        event.affectsConfiguration('kaggleConnector.autoCdRemoteDir')
-      ) {
-        void workingDirSync.sync({ force: true });
-      }
-      if (
         event.affectsConfiguration('kaggleConnector.proxy') ||
-        event.affectsConfiguration('kaggleConnector.requestTimeoutMs') ||
-        event.affectsConfiguration('kaggleConnector.sessionProbeTimeoutMs')
+        event.affectsConfiguration('http.proxy')
       ) {
+        if (event.affectsConfiguration('kaggleConnector.proxy')) {
+          void serverUrlStore.syncProxyFromVsCode();
+        }
         // Connectivity inputs changed: cached liveness may no longer hold.
         metrics.resetForUrlChange();
         probes.invalidate();
@@ -378,23 +452,68 @@ export function activate(context: vscode.ExtensionContext): void {
       void workspaceView.refreshContents();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
-      void aiBridgeHost?.updateMetadata();
+      void handleWorkspaceFoldersChanged().catch((error) =>
+        vscode.window.showErrorMessage(t('ext.workspaceSwitchFailed', { error: shortError(error) }))
+      );
+    }),
+    onProjectChange(({ previous, current, external }) => {
+      const changedUrl = previous.sealed !== current.sealed;
+      const changedProxy = previous.sealedProxy !== current.sealedProxy;
+      const changedDir = previous.settings.remoteDir !== current.settings.remoteDir;
+      const changedTarget = previous.target !== current.target;
+      if (changedTarget || changedUrl || previous.settings.workingDirSyncConsent !== current.settings.workingDirSyncConsent) {
+        workingDirSync.reset();
+        void provider?.refresh();
+      }
+      if (changedTarget) {
+        provider?.cancelPendingMcpUpdates();
+      }
+      if (current.paused && !previous.paused) disconnectSession();
+      else if (!current.paused && (previous.paused || (external && changedUrl))) {
+        connectionState.clearManualDisconnect();
+        void loadServerUrl()
+          .then((url) => handleExternalUrlChange(url, previous.paused))
+          .catch(logError);
+      }
+      if (changedProxy && !changedUrl) {
+        metrics.resetForUrlChange();
+        probes.invalidate();
+        if (!current.paused) {
+          void initializeConnectionState();
+        }
+      }
+      if (changedDir) {
+        workingDirSync.reset();
+        void workspaceView.refreshContents();
+        if (!changedUrl && !current.paused) void workingDirSync.sync({ force: true });
+      }
+      if (external && (!changedUrl || current.paused)) void provider?.refresh();
+      if (changedTarget && previous.settings.enabled)
+        void vscode.window.showWarningMessage(
+          t('ext.mcpRevokedTargetChanged')
+        );
+      updateStatusBar();
+      sessionBackground?.sync();
+      metrics.sync();
+      sessionBackground?.syncUi();
+      void provider?.syncMetricsConfig(getStatusMonitorConfig());
+      void mcpHost?.updateMetadata();
+    }),
+    onProjectStateChange(({ previous, current, external }) => {
+      provider?.cancelPendingMcpUpdates();
+      applyProjectState(current, external || previous.kind === 'loading' || previous.kind === 'error');
     })
   );
 
   updateStatusBar();
   updateMetricsStatusBar(metrics.getState());
-  void initializeConnectionState().then(() => {
-    keepAlive.sync();
-    metrics.sync();
-  });
 
   // Register the Kaggle session as a kernel source only when notebooks are in
   // play; a plain startup with a saved URL must not activate the Jupyter
   // extension. ensureRegistered() also no-ops without a saved URL.
   const ensureKernelSource = (): void => {
     void jupyterServers.ensureRegistered().catch((error) => {
-      log(`注册 Jupyter 内核来源失败: ${shortError(error)}`);
+      log(t('jupyter.registerFailed', { error: shortError(error) }));
     });
   };
   context.subscriptions.push(
@@ -406,10 +525,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   function createClient(serverUrl: string): JupyterClient {
     const normalized = normalizeServerUrl(serverUrl);
-    return new JupyterClient(normalized, {
-      proxy: resolveProxy(new URL(normalized)),
-      timeoutMs: getTimeoutMs()
-    });
+    const settings = currentProjectOrUndefined()?.settings ?? defaultSettings();
+    return projectClient(normalized, settings, resolveProxy(new URL(normalized)));
   }
 
   // Remote files opened from the workspace tree are backed by this provider;
@@ -417,14 +534,14 @@ export function activate(context: vscode.ExtensionContext): void {
   const remoteFs = new KaggleRemoteFileSystemProvider(
     async () => {
       if (connectionState.manuallyDisconnected) {
-        throw new KaggleError('network', '已手动断开 Kaggle 连接', {
-          hint: '请在侧栏点击“连接”恢复会话后再操作远端文件。'
+        throw new KaggleError('network', t('ext.manualDisconnectError'), {
+          hint: t('ext.manualDisconnectHint')
         });
       }
-      const url = await context.secrets.get(SECRET_KEY);
+      const url = await loadServerUrl();
       if (!url) {
-        throw new KaggleError('badRequest', '尚未设置 Jupyter URL', {
-          hint: '在侧栏填入 Jupyter URL 并保存后再打开远端文件。'
+        throw new KaggleError('badRequest', t('ext.noUrlShort'), {
+          hint: t('ext.noUrlHint')
         });
       }
       return createClient(url);
@@ -434,40 +551,41 @@ export function activate(context: vscode.ExtensionContext): void {
     (error) => {
       connectionState.markDisconnected();
       probes.invalidate();
-      log(`远端文件操作检测到连接问题: ${shortError(error)}`);
+      log(t('ext.remoteOpConnectionIssueLog', { error: shortError(error) }));
     }
   );
   remoteFileSystem = remoteFs;
-  const aiBridge = new AiBridgeHost({
+  context.subscriptions.push(
+    watchEditors(
+      remoteFs,
+      (event) => {
+        void workspaceView.handleMutationHint({
+          invalidate: event.invalidate,
+          parents: event.parents,
+          fullRefresh: event.fullRefresh
+        });
+        if (event.workingDirTouched) {
+          void workingDirSync.onRemoteDirCreated();
+        }
+      },
+      log
+    )
+  );
+  const host = new McpHost({
     context,
-    clientFactory: createClient,
-    connectionState,
-    probes,
-    remoteFs,
-    metricsMonitor: metrics,
-    onMutated: (event) => {
-      void workspaceView.handleMutationHint({
-        invalidate: event.invalidate,
-        parents: event.parents,
-        fullRefresh: event.fullRefresh
-      });
-      if (event.workingDirTouched) {
-        void workingDirSync.onRemoteDirCreated();
+    onDidChangeState: (mcpState) => {
+      void provider?.syncMcpState(mcpState);
+    },
+    onShowProjectError: async () => {
+      const state = getProjectState();
+      if (state.kind === 'error') {
+        await showProjectErrorNotification(state.error);
       }
-    },
-    onConnectionError: (error) => {
-      connectionState.markDisconnected();
-      probes.invalidate();
-      log(`[AI] 远端操作检测到连接问题: ${shortError(error)}`);
-    },
-    onDidChangeState: (aiState) => {
-      void provider?.syncAiState(aiState);
     },
     log
   });
-  aiBridgeHost = aiBridge;
-  context.subscriptions.push(aiBridge);
-  void aiBridge.sync();
+  mcpHost = host;
+  context.subscriptions.push(host);
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider(REMOTE_SCHEME, remoteFs, {
       isCaseSensitive: true
@@ -484,16 +602,16 @@ export function activate(context: vscode.ExtensionContext): void {
         // Flush any pending debounced content immediately.
         await remoteFs.flushPending(key);
       } catch (error) {
-        const actions = isSessionError(error)
-          ? ['更新 Jupyter URL', '查看日志']
-          : ['查看日志'];
+        const updateUrlBtn = t('rws.updateUrlBtn');
+        const viewLogsBtn = t('common.viewLogs');
+        const actions = isSessionError(error) ? [updateUrlBtn, viewLogsBtn] : [viewLogsBtn];
         void vscode.window
-          .showErrorMessage(`保存远端文件失败：${shortError(error)}`, ...actions)
+          .showErrorMessage(t('ext.saveRemoteFailed', { error: shortError(error) }), ...actions)
           .then(async (choice) => {
-            if (choice === '更新 Jupyter URL') {
+            if (choice === updateUrlBtn) {
               await setServerUrl();
               await vscode.commands.executeCommand('kaggleConnector.connection.focus');
-            } else if (choice === '查看日志') {
+            } else if (choice === viewLogsBtn) {
               output.show();
             }
           });
@@ -513,25 +631,142 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidCloseTextDocument((document) => {
       if (document.uri.scheme === REMOTE_SCHEME) {
         void remoteFs.flushPending(document.uri.toString()).catch((error) => {
-          log(`关闭远端文档时上传失败: ${shortError(error)}`);
+          log(t('ext.uploadOnCloseFailedLog', { error: shortError(error) }));
         });
       }
     }),
     vscode.window.onDidChangeWindowState((state) => {
       metrics.setWindowFocused(state.focused);
+      serverUrlStore.setWindowFocused(state.focused);
       if (!state.focused) {
         // No reliable "window will close" hook; losing focus is the best
         // available signal for a quick exit.
         void remoteFs.flushAll().catch((error) => {
-          log(`窗口失焦时上传失败: ${shortError(error)}`);
+          log(t('ext.uploadOnBlurFailedLog', { error: shortError(error) }));
         });
       }
     })
   );
 
+  // Maintain standalone launchers independently of project initialization/errors.
+  void host.sync().then(() => serverUrlStore.refreshWatcher());
+
+  // All views, commands, and listeners are registered before loading project config
+  // so a corrupt config never leaves the extension without commands or a sidebar.
+  const initialState = await serverUrlStore.start();
+  applyProjectState(initialState, false);
+  if (initialState.kind === 'error') {
+    void showProjectErrorNotification(initialState.error);
+  }
+
+  async function openConfigFile(file?: string): Promise<void> {
+    if (!file) return;
+    try {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+      await vscode.window.showTextDocument(doc, { preview: false });
+    } catch (error) {
+      void vscode.window.showErrorMessage(t('ext.openConfigFailed', { error: shortError(error) }));
+    }
+  }
+
+  async function showProjectErrorNotification(error: ProjectLoadError): Promise<void> {
+    const openConfigBtn = t('common.openConfig');
+    const retryBtn = t('common.retry');
+    const actions = error.file ? [openConfigBtn, retryBtn] : [retryBtn];
+    const choice = await vscode.window.showErrorMessage(
+      t('ext.projectLoadFailed', { message: error.message }),
+      ...actions
+    );
+    if (choice === openConfigBtn) {
+      await openConfigFile(error.file);
+    } else if (choice === retryBtn) {
+      await retryLoadProject();
+    }
+  }
+
+  async function retryLoadProject(): Promise<void> {
+    const next = await serverUrlStore.reload();
+    applyProjectState(next, false);
+    if (next.kind === 'error') {
+      void showProjectErrorNotification(next.error);
+    } else {
+      vscode.window.setStatusBarMessage(t('ext.projectReloadedStatus'), 3000);
+    }
+  }
+
+  async function ensureProjectReadyForCommand(): Promise<boolean> {
+    const state = getProjectState();
+    if (state.kind === 'error') {
+      await showProjectErrorNotification(state.error);
+      return false;
+    }
+    if (state.kind === 'loading') {
+      void vscode.window.showInformationMessage(t('ext.projectLoadingWait'));
+      return false;
+    }
+    return true;
+  }
+
+  function applyProjectState(state: ProjectState, external: boolean): void {
+    if (state.kind === 'error') {
+      connectionState.clearManualDisconnect();
+      connectionState.syncUrl('');
+      probes.invalidate();
+      applyUrlToJupyter('', false);
+      sessionBackground?.sync();
+      metrics.sync();
+      updateStatusBar();
+      void provider?.refresh();
+      void workspaceView.refreshContents();
+      void mcpHost?.updateMetadata();
+      return;
+    }
+    if (state.kind === 'loading') {
+      updateStatusBar();
+      return;
+    }
+    if (state.kind === 'uninitialized') {
+      connectionState.clearManualDisconnect();
+      connectionState.syncUrl('');
+      probes.invalidate();
+      applyUrlToJupyter('', false);
+      sessionBackground?.sync();
+      metrics.sync();
+      updateStatusBar();
+      void provider?.refresh();
+      void workspaceView.refreshContents();
+      void mcpHost?.updateMetadata();
+      return;
+    }
+    if (state.project.paused) {
+      connectionState.disconnectManually();
+      probes.invalidate();
+      applyUrlToJupyter('', false);
+    } else {
+      connectionState.clearManualDisconnect();
+    }
+    updateStatusBar();
+    sessionBackground?.syncUi();
+    void provider?.syncMetricsConfig(getStatusMonitorConfig());
+    void mcpHost?.updateMetadata();
+    if (external) {
+      void provider?.refresh();
+    }
+    void workspaceView.refreshContents();
+    void initializeConnectionState()
+      .then(() => {
+        sessionBackground?.sync();
+        metrics.sync();
+        if (external) {
+          void provider?.refresh();
+        }
+      })
+      .catch(logError);
+  }
+
   function updateMetricsStatusBar(state: MetricsMonitorState): void {
     const config = getStatusMonitorConfig();
-    const text = formatStatusBarText(state, config.statusBar);
+    const text = config.enabled && formatStatusBarText(state, config.statusBar);
     if (!text) {
       metricsStatusBar.hide();
       return;
@@ -545,15 +780,29 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function updateStatusBar(): void {
+    const state = getProjectState();
+    if (state.kind === 'error') {
+      statusBar.text = '$(error) Kaggle';
+      statusBar.tooltip = t('ext.statusBar.errorTooltip', { message: state.error.message });
+      statusBar.command = 'kaggleConnector.retryLoadProject';
+      statusBar.show();
+      return;
+    }
     const remoteDir = getRemoteDir();
     const connected = connectionState.connected;
     const connectionText = connected
-      ? 'Kaggle 已连接'
-      : 'Kaggle 未连接（请在侧栏设置 URL 并连接）';
-    const remoteDirText = remoteDir ? `工作目录：${remoteDir}` : '尚未设置工作目录';
-    const keepAliveText = formatKeepAliveTooltip(keepAlive.getStatus());
+      ? t('ext.statusBar.connected')
+      : t('ext.statusBar.disconnected');
+    const remoteDirText = remoteDir
+      ? t('ext.statusBar.remoteDir', { dir: remoteDir })
+      : t('ext.statusBar.remoteDirUnset');
+    const tooltipLines = [connectionText, remoteDirText];
+    if (process.env.KC_KEEP_ALIVE !== '0' && sessionBackground) {
+      tooltipLines.push(sessionBackground.tooltip());
+    }
+    tooltipLines.push(t('ext.statusBar.clickToUpload'));
     statusBar.text = connected ? '$(cloud-upload) Kaggle' : '$(debug-disconnect) Kaggle';
-    statusBar.tooltip = `${connectionText}\n${remoteDirText}\n${keepAliveText}\n点击上传当前文件到 Kaggle`;
+    statusBar.tooltip = tooltipLines.join('\n');
     statusBar.command = 'kaggleConnector.uploadCurrent';
     statusBar.show();
   }
@@ -564,8 +813,12 @@ export function activate(context: vscode.ExtensionContext): void {
    * or sidebar refresh will surface the real error.
    */
   async function initializeConnectionState(): Promise<void> {
-    const url = (await context.secrets.get(SECRET_KEY)) ?? '';
-    if (connectionState.manuallyDisconnected) {
+    const state = getProjectState();
+    if (state.kind !== 'ready') {
+      return;
+    }
+    const url = await loadServerUrl();
+    if (connectionState.manuallyDisconnected || currentProjectOrUndefined()?.paused) {
       return;
     }
     lastAppliedUrl = url;
@@ -576,12 +829,74 @@ export function activate(context: vscode.ExtensionContext): void {
     await probes.probe(url);
   }
 
+  async function handleExternalUrlChange(nextUrl: string, force = false): Promise<void> {
+    const normalized = nextUrl.trim();
+    if (!force && normalized === connectionState.url) {
+      return;
+    }
+    log(
+      normalized
+        ? t('ext.externalUrlUpdatedLog', { url: displayServerUrl(normalized) })
+        : t('ext.externalUrlClearedLog')
+    );
+    connectionState.syncUrl(normalized);
+    probes.invalidate();
+    applyUrlToJupyter(normalized, false);
+    updateStatusBar();
+    await provider?.refresh();
+    void workspaceView.refreshContents();
+    void mcpHost?.updateMetadata();
+    sessionBackground?.sync();
+    metrics.sync();
+    if (normalized && !connectionState.manuallyDisconnected) {
+      void probes.probe(normalized);
+    }
+  }
+
+  async function handleWorkspaceFoldersChanged(): Promise<void> {
+    provider?.cancelPendingMcpUpdates();
+    const scopeChange = await serverUrlStore.refreshScope();
+    if (scopeChange.changed) {
+      log(
+        t('ext.scopeSwitchedLog', {
+          from: scopeChange.previousScope.label,
+          to: scopeChange.scope.label
+        })
+      );
+      probes.invalidate();
+      workingDirSync.reset();
+      metrics.resetForUrlChange();
+      if (scopeChange.state.kind === 'error') {
+        void showProjectErrorNotification(scopeChange.state.error);
+      } else {
+        const paused = scopeChange.state.kind === 'ready' && scopeChange.state.project.paused;
+        connectionState.clearManualDisconnect();
+        connectionState.syncUrl(scopeChange.url);
+        if (paused) connectionState.disconnectManually();
+        applyUrlToJupyter(paused ? '' : scopeChange.url, false);
+        updateStatusBar();
+        await provider?.refresh();
+        void workspaceView.refreshContents();
+        sessionBackground?.sync();
+        metrics.sync();
+        if (scopeChange.url && !paused) {
+          void probes.probe(scopeChange.url);
+        }
+      }
+    } else {
+      updateStatusBar();
+    }
+    void mcpHost?.updateMetadata();
+  }
+
   async function setServerUrl(): Promise<void> {
-    const current = (await context.secrets.get(SECRET_KEY)) ?? '';
+    if (!(await ensureProjectReadyForCommand())) return;
+    const current = await serverUrlStore.get();
     const value = await vscode.window.showInputBox({
-      title: '设置 Kaggle Jupyter URL',
-      prompt: '粘贴 Kaggle Notebook → Run → Kaggle Jupyter Server 中的“VS Code Compatible URL”',
+      title: t('ext.setUrlTitle'),
+      prompt: t('ext.setUrlPrompt'),
       value: current,
+      password: true,
       ignoreFocusOut: true,
       validateInput: (text) => {
         try {
@@ -597,28 +912,29 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     const normalized = normalizeServerUrl(value);
-    await context.secrets.store(SECRET_KEY, normalized);
+    await serverUrlStore.set(normalized);
     connectionState.clearManualDisconnect();
     connectionState.syncUrl(normalized);
     probes.invalidate();
     applyUrlToJupyter(normalized, true);
-    log(`已更新 Jupyter URL: ${displayServerUrl(normalized)}`);
+    log(t('ext.urlUpdatedLog', { url: displayServerUrl(normalized) }));
     updateStatusBar();
     await provider?.refresh();
     void workspaceView.refreshContents();
     void probes.probe(normalized);
-    vscode.window.setStatusBarMessage('$(check) Kaggle Jupyter URL 已保存', 3000);
+    vscode.window.setStatusBarMessage(t('ext.urlSavedStatus'), 3000);
   }
 
   async function setRemoteDirCommand(): Promise<void> {
+    if (!(await ensureProjectReadyForCommand())) return;
     const value = await vscode.window.showInputBox({
-      title: '设置工作目录 (REMOTE_DIR)',
-      prompt: '相对于 Jupyter 根目录，例如 news_recommender 或 news_recommender/src',
+      title: t('ext.setRemoteDirTitle'),
+      prompt: t('ext.setRemoteDirPrompt'),
       value: getRemoteDir(),
       ignoreFocusOut: true,
       validateInput: (text) => {
         try {
-          return normalizeRemotePath(text) ? undefined : '工作目录不能为空';
+          return normalizeRemotePath(text) ? undefined : t('cwd.empty');
         } catch (error) {
           return error instanceof Error ? error.message : String(error);
         }
@@ -638,108 +954,67 @@ export function activate(context: vscode.ExtensionContext): void {
     updateStatusBar();
     await provider?.refresh();
     void workspaceView.refreshContents();
-    vscode.window.setStatusBarMessage(`$(check) 工作目录已设为 ${getRemoteDir()}`, 3000);
+    vscode.window.setStatusBarMessage(t('ext.remoteDirSavedStatus', { dir: getRemoteDir() }), 3000);
   }
 
   async function clearServerUrl(): Promise<void> {
-    const stored = await context.secrets.get(SECRET_KEY);
-    if (!stored) {
-      vscode.window.setStatusBarMessage('当前没有保存 Jupyter URL', 3000);
+    if (!(await ensureProjectReadyForCommand())) return;
+    const original = currentProject();
+    const hasUrl = original.sealed || await serverUrlStore.hasLegacyUrl().catch(() => undefined);
+    if (hasUrl === undefined) {
+      void vscode.window.showErrorMessage(t('cwd.clearFailed'));
+      return;
+    }
+    if (!hasUrl) {
+      vscode.window.setStatusBarMessage(t('ext.noUrlSavedStatus'), 3000);
       return;
     }
 
-    const choice = await vscode.window.showWarningMessage(
-      '确定清除已保存的 Kaggle Jupyter URL？',
-      { modal: true },
-      '清除'
-    );
-    if (choice !== '清除') {
+    const scope = serverUrlStore.getScope();
+    const confirmText =
+      scope.kind === 'workspace'
+        ? t('ext.confirmClearWorkspaceUrl')
+        : t('ext.confirmClearGlobalUrl');
+    const clearBtn = t('ext.clearBtn');
+    const choice = await vscode.window.showWarningMessage(confirmText, { modal: true }, clearBtn);
+    if (choice !== clearBtn) {
       return;
     }
 
-    await context.secrets.delete(SECRET_KEY);
+    if (scope.hash !== original.id || currentProjectOrUndefined()?.revision !== original.revision) return;
+    try {
+      await serverUrlStore.delete();
+    } catch {
+      void vscode.window.showErrorMessage(t('cwd.clearFailed'));
+      return;
+    }
     connectionState.syncUrl('');
     probes.invalidate();
     applyUrlToJupyter('', true);
     updateStatusBar();
     await provider?.refresh();
     void workspaceView.refreshContents();
-    vscode.window.setStatusBarMessage('$(check) 已清除 Jupyter URL', 3000);
+    vscode.window.setStatusBarMessage(t('ext.urlClearedStatus'), 3000);
   }
 
   async function testConnection(): Promise<void> {
-    const url = await context.secrets.get(SECRET_KEY);
+    if (!(await ensureProjectReadyForCommand())) return;
+    const url = await serverUrlStore.get();
     if (!url) {
-      await promptForUrl();
+      void vscode.window.showWarningMessage(t('rws.noUrlError'));
       return;
     }
-
-    const remoteDir = getRemoteDir();
-    if (!remoteDir) {
-      await promptForRemoteDir();
-      return;
-    }
-
-    await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: '测试 Kaggle 连接',
-        cancellable: false
-      },
-      async () => {
-        try {
-          connectionState.clearManualDisconnect();
-          connectionState.syncUrl(url);
-          const client = createClient(url);
-          const probe = await probes.probeFresh(url);
-          if (!probe.alive) {
-            connectionState.markDisconnected();
-            probes.invalidate();
-            await offerProbeRecovery(probe);
-            return;
-          }
-          connectionState.markConnected(connectionState.captureTicket());
-          applyUrlToJupyter(url, true);
-          let result = await client.test(remoteDir);
-          if (!result.exists && remoteDir) {
-            await client.ensureDirectories([remoteDir]);
-            log(`远端工作目录不存在，已自动创建并进入: ${remoteDir}`);
-            result = await client.test(remoteDir);
-            void workspaceView.refreshContents();
-          }
-          void workingDirSync.sync({ force: true });
-          if (result.writable === false) {
-            void vscode.window.showWarningMessage(
-              `连接成功，但目录“${result.path}”不可写（Kaggle 只能写 /kaggle/working）。`
-            );
-          } else {
-            vscode.window.setStatusBarMessage(
-              `$(check) 连接成功：${result.path}${result.writable === true ? '（可写）' : ''}`,
-              3000
-            );
-          }
-        } catch (error) {
-          logError(error);
-          if (isConnectionError(error)) {
-            connectionState.markDisconnected();
-            probes.invalidate();
-          }
-          if (await offerSessionRecovery(error)) {
-            return;
-          }
-          const choice = await vscode.window.showErrorMessage(
-            `连接失败：${shortError(error)}`,
-            '查看日志'
-          );
-          if (choice === '查看日志') {
-            output.show();
-          }
-        }
-      }
+    const result = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: t('ext.testConnTitle') },
+      () => checkConnection(createClient(url), getRemoteDir(), getProbeTimeoutMs())
     );
+    if (result.kind === 'error') void vscode.window.showErrorMessage(result.message);
+    else if (result.kind === 'warning') void vscode.window.showWarningMessage(result.message);
+    else void vscode.window.showInformationMessage(result.message);
   }
 
   async function upload(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<void> {
+    if (!(await ensureProjectReadyForCommand())) return;
     const candidates = (uris && uris.length > 0 ? uris : uri ? [uri] : []).filter(
       (item) => item.scheme === 'file'
     );
@@ -752,11 +1027,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     if (candidates.length === 0) {
-      void vscode.window.showWarningMessage('请先在资源管理器中选择要上传的文件或文件夹。');
+      void vscode.window.showWarningMessage(t('ext.selectFilesFirst'));
       return;
     }
 
-    const url = await context.secrets.get(SECRET_KEY);
+    const url = await loadServerUrl();
     if (!url) {
       await promptForUrl();
       return;
@@ -781,10 +1056,19 @@ export function activate(context: vscode.ExtensionContext): void {
     };
 
     log(
-      `开始上传：${candidates.length} 个选择，REMOTE_DIR=${remoteDir}，路径模式=${config.pathMode}，排除规则=${config.exclude.length} 条，跳过未修改=${config.skipUnchanged}，冲突策略=${config.conflictPolicy}，重试=${config.retryCount}`
+      t('ext.uploadStartLog', {
+        count: candidates.length,
+        dir: remoteDir,
+        pathMode: config.pathMode,
+        excludeCount: config.exclude.length,
+        skipUnchanged: String(config.skipUnchanged),
+        conflictPolicy: config.conflictPolicy,
+        retries: config.retryCount
+      })
     );
     const client = createClient(url);
 
+    if (currentProjectOrUndefined()?.paused) throw new Error(t('ext.reconnectFirstError'));
     connectionState.clearManualDisconnect();
     connectionState.syncUrl(url);
     // Always probe fresh before an upload so a cached "alive" never masks a
@@ -801,14 +1085,20 @@ export function activate(context: vscode.ExtensionContext): void {
     const summary = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: '上传到 Kaggle',
+        title: t('ext.uploadProgressTitle'),
         cancellable: true
       },
       async (progress, token): Promise<UploadSummary> => {
-        progress.report({ message: '扫描文件…' });
+        progress.report({ message: t('ext.uploadScanning') });
         const collected = await collectSelections(candidates, config, token, log);
-
-        if (token.isCancellationRequested) {
+        const outside = collected.files.filter(file => !file.selectionRoot.workspaceRoot);
+        const proceed = !outside.length || (!token.isCancellationRequested &&
+          await vscode.window.showWarningMessage(
+            t('cwd.outside', { count: outside.length, dir: remoteDir }),
+            { modal: true, detail: outside.slice(0, 5).map(file => file.uri.fsPath).join('\n') },
+            t('cwd.upload')
+          ) === t('cwd.upload'));
+        if (!proceed || token.isCancellationRequested) {
           return {
             total: collected.failures.length + collected.skipped,
             uploaded: 0,
@@ -839,7 +1129,7 @@ export function activate(context: vscode.ExtensionContext): void {
           };
         }
 
-        progress.report({ message: '检查远端文件…' });
+        progress.report({ message: t('ext.uploadCheckingRemote') });
         const pre = await preflightUploads(client, planned.plans, config, token, log);
         const baseTotal = planned.plans.length + allFailures.length + collected.skipped;
 
@@ -886,7 +1176,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (pre.remoteNewer.length > 0) {
           if (config.conflictPolicy === 'skipNewer') {
             skippedNewer = pre.remoteNewer.length;
-            log(`跳过 ${skippedNewer} 个远端较新的文件（冲突策略：skipNewer）。`);
+            log(t('ext.uploadSkippedNewerPolicyLog', { count: skippedNewer }));
           } else if (config.conflictPolicy === 'ask') {
             const decision = await confirmRemoteNewer(pre.remoteNewer);
             if (decision === 'cancel') {
@@ -905,9 +1195,9 @@ export function activate(context: vscode.ExtensionContext): void {
             }
             if (decision === 'skip') {
               skippedNewer = pre.remoteNewer.length;
-              log(`跳过 ${skippedNewer} 个远端较新的文件（用户选择）。`);
+              log(t('ext.uploadSkippedNewerUserLog', { count: skippedNewer }));
             } else {
-              log(`用户选择覆盖 ${pre.remoteNewer.length} 个远端较新的文件。`);
+              log(t('ext.uploadOverwriteNewerUserLog', { count: pre.remoteNewer.length }));
               uploads = uploads.concat(pre.remoteNewer);
             }
           } else {
@@ -964,7 +1254,8 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   async function syncKernelWorkingDir(): Promise<void> {
-    const url = await context.secrets.get(SECRET_KEY);
+    if (!(await ensureProjectReadyForCommand())) return;
+    const url = await loadServerUrl();
     if (!url) {
       await promptForUrl();
       return;
@@ -979,10 +1270,11 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: '同步远端内核工作目录',
+        title: t('ext.syncCwdTitle'),
         cancellable: false
       },
       async () => {
+        if (currentProjectOrUndefined()?.paused) throw new Error(t('ext.reconnectFirstError'));
         connectionState.clearManualDisconnect();
         connectionState.syncUrl(url);
         const probe = await probes.probeFresh(url);
@@ -994,25 +1286,17 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         applyUrlToJupyter(url, false);
         if (!getAutoCdRemoteDir()) {
-          const choice = await vscode.window.showWarningMessage(
-            '已关闭“自动切换远端内核工作目录”，如需同步请先在设置中启用。',
-            '打开设置'
-          );
-          if (choice === '打开设置') {
-            await vscode.commands.executeCommand(
-              'workbench.action.openSettings',
-              'kaggleConnector.autoCdRemoteDir'
-            );
-          }
+          await chooseSync('toggle');
           return;
         }
         const result = await workingDirSync.sync({ force: true });
         if (!result) {
+          const viewLogsBtn = t('common.viewLogs');
           const choice = await vscode.window.showErrorMessage(
-            '同步远端内核工作目录失败。',
-            '查看日志'
+            t('ext.syncCwdFailed'),
+            viewLogsBtn
           );
-          if (choice === '查看日志') {
+          if (choice === viewLogsBtn) {
             output.show();
           }
           return;
@@ -1020,15 +1304,12 @@ export function activate(context: vscode.ExtensionContext): void {
         const target = result.projPath || remoteDir;
         if (!result.dirExists) {
           vscode.window.setStatusBarMessage(
-            `$(check) 已配置内核启动目录 ${target}（远端目录尚未创建，上传后自动生效）`,
+            t('ext.syncCwdDeferredStatus', { target }),
             5000
           );
           return;
         }
-        vscode.window.setStatusBarMessage(
-          `$(check) 内核工作目录已同步：${target}`,
-          4000
-        );
+        vscode.window.setStatusBarMessage(t('ext.syncCwdSuccessStatus', { target }), 4000);
       }
     );
   }
@@ -1036,48 +1317,28 @@ export function activate(context: vscode.ExtensionContext): void {
   async function uploadCurrent(): Promise<void> {
     const active = vscode.window.activeTextEditor?.document.uri;
     if (!active || active.scheme !== 'file') {
-      void vscode.window.showWarningMessage('当前没有可上传的本地文件。');
+      void vscode.window.showWarningMessage(t('ext.noLocalFileToUpload'));
       return;
     }
     await upload(active, [active]);
   }
 
   async function promptForUrl(): Promise<void> {
-    const choice = await vscode.window.showErrorMessage(
-      '尚未设置 Kaggle Jupyter URL。',
-      '设置 Jupyter URL'
-    );
-    if (choice === '设置 Jupyter URL') {
+    const setUrlBtn = t('rws.setUrlBtn');
+    const choice = await vscode.window.showErrorMessage(t('rws.noUrlError'), setUrlBtn);
+    if (choice === setUrlBtn) {
       await setServerUrl();
       await vscode.commands.executeCommand('kaggleConnector.connection.focus');
     }
   }
 
   async function promptForRemoteDir(): Promise<void> {
-    const choice = await vscode.window.showErrorMessage('尚未设置工作目录。', '设置工作目录');
-    if (choice === '设置工作目录') {
+    const setDirBtn = t('ext.setRemoteDirBtn');
+    const choice = await vscode.window.showErrorMessage(t('ext.noRemoteDirError'), setDirBtn);
+    if (choice === setDirBtn) {
       await setRemoteDirCommand();
       await vscode.commands.executeCommand('kaggleConnector.connection.focus');
     }
-  }
-
-  async function offerSessionRecovery(error: unknown): Promise<boolean> {
-    if (!isSessionError(error)) {
-      return false;
-    }
-
-    const choice = await vscode.window.showErrorMessage(
-      formatSessionProblem(error),
-      '更新 Jupyter URL',
-      '查看日志'
-    );
-    if (choice === '更新 Jupyter URL') {
-      await setServerUrl();
-      await vscode.commands.executeCommand('kaggleConnector.connection.focus');
-    } else if (choice === '查看日志') {
-      output.show();
-    }
-    return true;
   }
 
   /**
@@ -1091,44 +1352,61 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     logError(error);
+    const viewLogsBtn = t('common.viewLogs');
     if (probe.likelyExpired) {
+      const updateUrlBtn = t('rws.updateUrlBtn');
       const choice = await vscode.window.showErrorMessage(
         formatSessionProblem(error),
-        '更新 Jupyter URL',
-        '查看日志'
+        updateUrlBtn,
+        viewLogsBtn
       );
-      if (choice === '更新 Jupyter URL') {
+      if (choice === updateUrlBtn) {
         await setServerUrl();
         await vscode.commands.executeCommand('kaggleConnector.connection.focus');
-      } else if (choice === '查看日志') {
+      } else if (choice === viewLogsBtn) {
         output.show();
       }
       return;
     }
     const choice = await vscode.window.showErrorMessage(
-      `连接失败：${shortError(error)}`,
-      '查看日志'
+      t('rws.connectFailed', { error: shortError(error) }),
+      viewLogsBtn
     );
-    if (choice === '查看日志') {
+    if (choice === viewLogsBtn) {
       output.show();
     }
   }
 
   async function notifySummary(summary: UploadSummary, remoteDir: string): Promise<void> {
     log(
-      `结果：总计 ${summary.total}，成功 ${summary.uploaded}，失败 ${summary.failed}，跳过 ${summary.skipped}（未修改 ${summary.unchanged}，远端较新 ${summary.skippedNewer}），取消=${summary.cancelled}，会话过期=${summary.sessionExpired}`
+      t('ext.uploadSummaryLog', {
+        total: summary.total,
+        uploaded: summary.uploaded,
+        failed: summary.failed,
+        skipped: summary.skipped,
+        unchanged: summary.unchanged,
+        remoteNewer: summary.skippedNewer,
+        cancelled: String(summary.cancelled),
+        sessionExpired: String(summary.sessionExpired)
+      })
     );
 
+    const viewLogsBtn = t('common.viewLogs');
     if (summary.sessionExpired) {
+      const updateUrlBtn = t('rws.updateUrlBtn');
       const choice = await vscode.window.showErrorMessage(
-        `上传中断：Kaggle 会话可能已过期。成功 ${summary.uploaded}，失败 ${summary.failed}，跳过 ${summary.skipped}。`,
-        '更新 Jupyter URL',
-        '查看日志'
+        t('ext.uploadSessionExpired', {
+          uploaded: summary.uploaded,
+          failed: summary.failed,
+          skipped: summary.skipped
+        }),
+        updateUrlBtn,
+        viewLogsBtn
       );
-      if (choice === '更新 Jupyter URL') {
+      if (choice === updateUrlBtn) {
         await setServerUrl();
         await vscode.commands.executeCommand('kaggleConnector.connection.focus');
-      } else if (choice === '查看日志') {
+      } else if (choice === viewLogsBtn) {
         output.show();
       }
       return;
@@ -1136,14 +1414,18 @@ export function activate(context: vscode.ExtensionContext): void {
 
     if (summary.cancelled) {
       if (summary.uploaded === 0 && summary.failed === 0) {
-        vscode.window.setStatusBarMessage('已取消上传', 2000);
+        vscode.window.setStatusBarMessage(t('ext.uploadCancelledStatus'), 2000);
         return;
       }
       const choice = await vscode.window.showWarningMessage(
-        `已取消上传：成功 ${summary.uploaded}，失败 ${summary.failed}，跳过 ${summary.skipped}。`,
-        '查看日志'
+        t('ext.uploadCancelledSummary', {
+          uploaded: summary.uploaded,
+          failed: summary.failed,
+          skipped: summary.skipped
+        }),
+        viewLogsBtn
       );
-      if (choice === '查看日志') {
+      if (choice === viewLogsBtn) {
         output.show();
       }
       return;
@@ -1152,30 +1434,37 @@ export function activate(context: vscode.ExtensionContext): void {
     if (summary.failed === 0) {
       const skipDetails: string[] = [];
       if (summary.unchanged > 0) {
-        skipDetails.push(`${summary.unchanged} 个未修改`);
+        skipDetails.push(t('ext.uploadSkipUnchangedCount', { count: summary.unchanged }));
       }
       if (summary.skippedNewer > 0) {
-        skipDetails.push(`${summary.skippedNewer} 个远端较新`);
+        skipDetails.push(t('ext.uploadSkipNewerCount', { count: summary.skippedNewer }));
       }
-      const otherSkipped = Math.max(
-        0,
-        summary.skipped - summary.unchanged - summary.skippedNewer
-      );
+      const otherSkipped = Math.max(0, summary.skipped - summary.unchanged - summary.skippedNewer);
       if (otherSkipped > 0) {
-        skipDetails.push(`${otherSkipped} 个被排除/符号链接`);
+        skipDetails.push(t('ext.uploadSkipOtherCount', { count: otherSkipped }));
       }
-      const skippedText = skipDetails.length ? `；跳过 ${skipDetails.join('、')}` : '';
+      const sep = getLocale() === 'zh-CN' ? '、' : ', ';
+      const listSep = getLocale() === 'zh-CN' ? '，' : ', ';
+      const skippedText = skipDetails.length
+        ? t('ext.uploadSkippedSuffix', { details: skipDetails.join(sep) })
+        : '';
 
       if (summary.uploaded === 0) {
         vscode.window.setStatusBarMessage(
-          `没有需要上传的文件：${skipDetails.length ? skipDetails.join('，') : '0 个文件'}`,
+          t('ext.uploadNothingToUpload', {
+            details: skipDetails.length ? skipDetails.join(listSep) : t('ext.uploadZeroFiles')
+          }),
           5000
         );
         return;
       }
 
       vscode.window.setStatusBarMessage(
-        `$(check) 已上传 ${summary.uploaded} 个文件到“${remoteDir}”${skippedText}`,
+        t('ext.uploadSuccessStatus', {
+          count: summary.uploaded,
+          dir: remoteDir,
+          skipped: skippedText
+        }),
         6000
       );
       return;
@@ -1187,10 +1476,15 @@ export function activate(context: vscode.ExtensionContext): void {
       return `${target}: ${message.length > 160 ? `${message.slice(0, 160)}…` : message}`;
     });
     const choice = await vscode.window.showWarningMessage(
-      `上传完成：成功 ${summary.uploaded}，失败 ${summary.failed}，跳过 ${summary.skipped}。\n${details.join('\n')}`,
-      '查看日志'
+      t('ext.uploadPartialSummary', {
+        uploaded: summary.uploaded,
+        failed: summary.failed,
+        skipped: summary.skipped,
+        details: details.join('\n')
+      }),
+      viewLogsBtn
     );
-    if (choice === '查看日志') {
+    if (choice === viewLogsBtn) {
       output.show();
     }
   }
@@ -1202,19 +1496,22 @@ async function confirmRemoteNewer(
   const names = files.slice(0, 5).map((file) => file.remotePath);
   const detail =
     files.length > 5
-      ? `${names.join('\n')}\n… 另有 ${files.length - 5} 个`
+      ? `${names.join('\n')}\n${t('rws.moreItems', { count: files.length - 5 })}`
       : names.join('\n');
+  const overwriteBtn = t('ext.conflictOverwriteBtn');
+  const skipBtn = t('ext.conflictSkipBtn');
+  const cancelBtn = t('ext.conflictCancelBtn');
   const choice = await vscode.window.showWarningMessage(
-    `${files.length} 个远端文件比本地新，继续上传会覆盖 Kaggle 上的改动。`,
+    t('ext.conflictPrompt', { count: files.length }),
     { modal: true, detail },
-    '覆盖并上传',
-    '跳过这些文件',
-    '取消上传'
+    overwriteBtn,
+    skipBtn,
+    cancelBtn
   );
-  if (choice === '覆盖并上传') {
+  if (choice === overwriteBtn) {
     return 'overwrite';
   }
-  if (choice === '跳过这些文件') {
+  if (choice === skipBtn) {
     return 'skip';
   }
   return 'cancel';
@@ -1222,40 +1519,61 @@ async function confirmRemoteNewer(
 
 function formatKeepAliveTooltip(status: KeepAliveStatusSnapshot): string {
   if (!status.enabled) {
-    return '自动保活：已关闭';
+    return tKeepAlive('tooltip.disabled');
   }
   const minutes = Math.max(1, Math.round(status.intervalMs / 60000));
   if (!status.connected) {
     if (status.outcome === 'expired' && status.lastAttemptAt) {
-      return `自动保活：上次检查 ${formatClockTime(status.lastAttemptAt)} 检测到会话已失效`;
+      return tKeepAlive('tooltip.expired', { time: formatClockTime(status.lastAttemptAt) });
     }
-    return `自动保活：已开启（每 ${minutes} 分钟，连接后自动启动）`;
+    return tKeepAlive('tooltip.waiting', { minutes });
   }
   if (status.outcome === 'running') {
-    return `自动保活：已开启（每 ${minutes} 分钟）· 正在检查会话活跃状态…`;
+    return tKeepAlive('tooltip.running', { minutes });
   }
   if (status.outcome === 'refreshed' && status.lastPingAt) {
     if (status.endpoint === 'kernel-busy') {
-      return `自动保活：已开启（每 ${minutes} 分钟）· 上次检查 ${formatClockTime(status.lastPingAt)}（主内核运行中，跳过心跳）`;
+      return tKeepAlive('tooltip.kernelBusy', {
+        minutes,
+        time: formatClockTime(status.lastPingAt)
+      });
     }
     if (status.endpoint === 'kernel') {
-      return `自动保活：已开启（每 ${minutes} 分钟）· 上次成功 ${formatClockTime(status.lastPingAt)}（已刷新主内核活跃时间）`;
+      return tKeepAlive('tooltip.kernelRefreshed', {
+        minutes,
+        time: formatClockTime(status.lastPingAt)
+      });
     }
-    return `自动保活：已开启（每 ${minutes} 分钟）· 上次成功 ${formatClockTime(status.lastPingAt)}（已确认活跃时间刷新）`;
+    return tKeepAlive('tooltip.refreshed', {
+      minutes,
+      time: formatClockTime(status.lastPingAt)
+    });
   }
   if (status.outcome === 'alive-unconfirmed' && status.lastPingAt) {
-    return `自动保活：已开启（每 ${minutes} 分钟）· 上次成功 ${formatClockTime(status.lastPingAt)}（连接存活）`;
+    return tKeepAlive('tooltip.unconfirmed', {
+      minutes,
+      time: formatClockTime(status.lastPingAt)
+    });
   }
   if (status.outcome === 'activity-stale' && status.lastPingAt) {
-    return `自动保活：已开启（每 ${minutes} 分钟）· 上次检查 ${formatClockTime(status.lastPingAt)}（连接存活，但服务端活跃时间未刷新）`;
+    return tKeepAlive('tooltip.stale', {
+      minutes,
+      time: formatClockTime(status.lastPingAt)
+    });
   }
   if (status.outcome === 'network-error' && status.lastAttemptAt) {
-    return `自动保活：已开启（每 ${minutes} 分钟）· 上次检查 ${formatClockTime(status.lastAttemptAt)} 遇网络异常，将自动重试`;
+    return tKeepAlive('tooltip.networkError', {
+      minutes,
+      time: formatClockTime(status.lastAttemptAt)
+    });
   }
   if (status.nextPingAt) {
-    return `自动保活：已开启（每 ${minutes} 分钟）· 下次保活约 ${formatClockTime(status.nextPingAt)}`;
+    return tKeepAlive('tooltip.scheduled', {
+      minutes,
+      time: formatClockTime(status.nextPingAt)
+    });
   }
-  return `自动保活：已开启（每 ${minutes} 分钟）`;
+  return tKeepAlive('tooltip.enabled', { minutes });
 }
 
 function formatClockTime(epochMs: number): string {
@@ -1263,13 +1581,15 @@ function formatClockTime(epochMs: number): string {
 }
 
 function log(message: string): void {
-  output.appendLine(`[${new Date().toISOString()}] ${message}`);
+  output.appendLine(`[${new Date().toISOString()}] ${redactSensitiveUrls(message)}`);
 }
 
 function logError(error: unknown): void {
-  output.appendLine(`[${new Date().toISOString()}] [ERROR] ${describeError(error)}`);
+  output.appendLine(
+    `[${new Date().toISOString()}] [ERROR] ${redactSensitiveUrls(describeError(error))}`
+  );
   if (error instanceof Error && error.stack) {
-    output.appendLine(error.stack);
+    output.appendLine(redactSensitiveUrls(error.stack));
   }
 }
 
@@ -1283,8 +1603,8 @@ export function deactivate(): Thenable<void> | undefined {
   if (metricsMonitor) {
     tasks.push(metricsMonitor.dispose().catch(() => undefined));
   }
-  if (aiBridgeHost) {
-    tasks.push(aiBridgeHost.disposeAsync().catch(() => undefined));
+  if (mcpHost) {
+    tasks.push(mcpHost.disposeAsync().catch(() => undefined));
   }
   if (tasks.length === 0) {
     return undefined;

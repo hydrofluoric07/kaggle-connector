@@ -2,8 +2,16 @@ import { createHash, getHashes } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { JupyterClient, type JupyterContentsEntry } from './client';
-import { isExcluded } from './core/exclude';
+import {
+  isExcluded,
+  isSensitivePath,
+  isSelectionExcluded,
+  KAGGLE_IGNORE_FILENAME,
+  loadWorkspaceKaggleIgnore,
+  mergeExcludePatterns
+} from './core/exclude';
 import { KaggleError, isSessionError, shortError } from './core/errors';
+import { t } from './core/i18n';
 import { withRetries } from './core/retry';
 import {
   decideUpload,
@@ -128,14 +136,14 @@ export async function collectSelections(
     } catch (error) {
       failures.push({
         localPath: uri.fsPath,
-        error: localFileError('读取本地文件信息失败', error)
+        error: localFileError(t('upload.readLocalStatFailed'), error)
       });
       continue;
     }
 
     if ((stat.type & vscode.FileType.SymbolicLink) !== 0) {
       skipped += 1;
-      log(`跳过符号链接: ${uri.fsPath}`);
+      log(t('upload.skipSymlink', { path: uri.fsPath }));
       continue;
     }
 
@@ -148,7 +156,7 @@ export async function collectSelections(
 
     if (!root.isDirectory && (stat.type & vscode.FileType.File) === 0) {
       skipped += 1;
-      log(`跳过未知文件类型: ${uri.fsPath}`);
+      log(t('upload.skipUnknownType', { path: uri.fsPath }));
       continue;
     }
 
@@ -163,12 +171,39 @@ export async function collectSelections(
   });
 
   const files: CollectedFile[] = [];
+  const workspaceExcludesCache = new Map<string, string[]>();
+  const getExcludesForRoot = async (workspaceRoot?: string): Promise<string[]> => {
+    if (!workspaceRoot) {
+      return config.exclude;
+    }
+    let cached = workspaceExcludesCache.get(workspaceRoot);
+    if (!cached) {
+      const ignorePatterns = await loadWorkspaceKaggleIgnore(workspaceRoot);
+      if (ignorePatterns.length > 0) {
+        log(t('upload.loadedIgnore', {
+          file: KAGGLE_IGNORE_FILENAME,
+          count: ignorePatterns.length,
+          root: workspaceRoot
+        }));
+      }
+      cached = mergeExcludePatterns(config.exclude, ignorePatterns);
+      workspaceExcludesCache.set(workspaceRoot, cached);
+    }
+    return cached;
+  };
 
   for (const root of roots) {
     if (token.isCancellationRequested) {
       break;
     }
 
+    const excludes = await getExcludesForRoot(root.workspaceRoot);
+    const relative = exclusionPath(root.uri, root);
+    if (isSensitivePath(root.uri.fsPath) || isSelectionExcluded(relative, excludes, root.isDirectory)) {
+      skipped += 1;
+      log(t(root.isDirectory ? 'upload.excludedDir' : 'upload.excludedFile', { path: relative }));
+      continue;
+    }
     if (!root.isDirectory) {
       try {
         const stat = await vscode.workspace.fs.stat(root.uri);
@@ -181,13 +216,13 @@ export async function collectSelections(
       } catch (error) {
         failures.push({
           localPath: root.uri.fsPath,
-          error: localFileError('读取本地文件信息失败', error)
+          error: localFileError(t('upload.readLocalStatFailed'), error)
         });
       }
       continue;
     }
 
-    await walkDirectory(root.uri, root, config, token, files, failures, log, 0, (count) => {
+    await walkDirectory(root.uri, root, excludes, token, files, failures, log, 0, (count) => {
       skipped += count;
     });
   }
@@ -198,7 +233,7 @@ export async function collectSelections(
 async function walkDirectory(
   directory: vscode.Uri,
   root: SelectedRoot,
-  config: UploadConfig,
+  excludes: readonly string[],
   token: vscode.CancellationToken,
   files: CollectedFile[],
   failures: UploadFailure[],
@@ -212,7 +247,7 @@ async function walkDirectory(
   if (depth > MAX_DEPTH) {
     failures.push({
       localPath: directory.fsPath,
-      error: new KaggleError('unknown', `目录层级超过 ${MAX_DEPTH} 层，已跳过`)
+      error: new KaggleError('unknown', t('upload.maxDepthSkipped', { maxDepth: MAX_DEPTH }))
     });
     return;
   }
@@ -223,7 +258,7 @@ async function walkDirectory(
   } catch (error) {
     failures.push({
       localPath: directory.fsPath,
-      error: localFileError('读取本地目录失败', error)
+      error: localFileError(t('upload.readLocalDirFailed'), error)
     });
     return;
   }
@@ -237,7 +272,7 @@ async function walkDirectory(
 
     if ((type & vscode.FileType.SymbolicLink) !== 0) {
       addSkipped(1);
-      log(`跳过符号链接: ${child.fsPath}`);
+      log(t('upload.skipSymlink', { path: child.fsPath }));
       continue;
     }
 
@@ -246,24 +281,24 @@ async function walkDirectory(
     const isFile = (type & vscode.FileType.File) !== 0;
 
     if (isDirectory) {
-      if (isExcluded(relative, config.exclude, true)) {
+      if (isSensitivePath(child.fsPath) || isExcluded(relative, excludes, true)) {
         addSkipped(1);
-        log(`排除目录: ${relative}`);
+        log(t('upload.excludedDir', { path: relative }));
         continue;
       }
-      await walkDirectory(child, root, config, token, files, failures, log, depth + 1, addSkipped);
+      await walkDirectory(child, root, excludes, token, files, failures, log, depth + 1, addSkipped);
       continue;
     }
 
     if (!isFile) {
       addSkipped(1);
-      log(`跳过未知文件类型: ${child.fsPath}`);
+      log(t('upload.skipUnknownType', { path: child.fsPath }));
       continue;
     }
 
-    if (isExcluded(relative, config.exclude, false)) {
+    if (isSensitivePath(child.fsPath) || isExcluded(relative, excludes, false)) {
       addSkipped(1);
-      log(`排除文件: ${relative}`);
+      log(t('upload.excludedFile', { path: relative }));
       continue;
     }
 
@@ -278,7 +313,7 @@ async function walkDirectory(
     } catch (error) {
       failures.push({
         localPath: child.fsPath,
-        error: localFileError('读取本地文件信息失败', error)
+        error: localFileError(t('upload.readLocalStatFailed'), error)
       });
     }
   }
@@ -347,7 +382,7 @@ export function planUploads(
     if (!remotePath) {
       failures.push({
         localPath: file.uri.fsPath,
-        error: new KaggleError('unknown', '计算出的远端路径为空')
+        error: new KaggleError('unknown', t('upload.emptyRemotePath'))
       });
       continue;
     }
@@ -358,8 +393,8 @@ export function planUploads(
         remotePath,
         error: new KaggleError(
           'tooLarge',
-          `文件大小 ${formatSize(file.size)} 超过上限 ${config.maxFileSizeMB} MB，已跳过`,
-          { hint: '请调大设置中的 kaggleConnector.maxFileSizeMB，或改用 Kaggle Dataset 上传大文件。' }
+          t('upload.fileTooLarge', { size: formatSize(file.size), limit: config.maxFileSizeMB }),
+          { hint: t('upload.fileTooLargeHint') }
         )
       });
       continue;
@@ -372,8 +407,8 @@ export function planUploads(
         remotePath,
         error: new KaggleError(
           'unknown',
-          `远端路径冲突：${remotePath} 已被 ${owner} 占用`,
-          { hint: '请使用“保留工作区相对路径”模式，或避免在选择多个同名文件时使用“仅文件名”模式。' }
+          t('upload.pathConflict', { remotePath, owner }),
+          { hint: t('upload.pathConflictHint') }
         )
       });
       continue;
@@ -389,7 +424,7 @@ export function planUploads(
     });
   }
 
-  log(`计划上传 ${plans.length} 个文件，${failures.length} 个在规划阶段被跳过。`);
+  log(t('upload.planSummary', { planned: plans.length, skipped: failures.length }));
   return { plans, failures };
 }
 
@@ -458,7 +493,7 @@ export async function preflightUploads(
             directoryCache.set(directory, new Map());
           } else {
             log(
-              `无法检查远端目录“${directory || '/'}”，该目录下的文件将直接上传：${shortError(error)}`
+              t('upload.checkRemoteDirFailed', { dir: directory || '/', error: shortError(error) })
             );
             directoryCache.set(directory, null);
           }
@@ -500,14 +535,14 @@ export async function preflightUploads(
           localHash = await hashLocalFile(plan.uri, remote.hashAlgorithm);
           if (localHash === undefined) {
             log(
-              `Jupyter 返回的 hash 算法 “${remote.hashAlgorithm}” 不受支持，改用大小/时间判断：${plan.remotePath}`
+              t('upload.unsupportedHashAlgo', { algo: remote.hashAlgorithm, path: plan.remotePath })
             );
           }
         } catch (error) {
           // Never hide an unreadable local file by skipping it; let the
           // upload attempt surface the real error.
           log(
-            `无法读取本地文件计算 hash，将直接上传：${plan.localPath}：${shortError(error)}`
+            t('upload.readLocalHashFailed', { path: plan.localPath, error: shortError(error) })
           );
           result.uploads.push(plan);
           continue;
@@ -525,7 +560,7 @@ export async function preflightUploads(
       if (decision === 'unchanged') {
         if (config.skipUnchanged) {
           result.unchanged.push(plan);
-          log(`跳过未修改文件：${plan.remotePath}`);
+          log(t('upload.skipUnchanged', { path: plan.remotePath }));
         } else {
           result.uploads.push(plan);
         }
@@ -541,8 +576,8 @@ export async function preflightUploads(
           remotePath: plan.remotePath,
           error: new KaggleError(
             'badRequest',
-            `远端同路径已存在一个目录：${plan.remotePath}`,
-            { hint: '请修改本地文件名，或先在远端删除同名目录。' }
+            t('upload.remoteDirConflict', { path: plan.remotePath }),
+            { hint: t('upload.remoteDirConflictHint') }
           )
         });
       } else {
@@ -554,7 +589,12 @@ export async function preflightUploads(
   }
 
   log(
-    `远端检查完成：待上传 ${result.uploads.length}，未修改 ${result.unchanged.length}，远端较新 ${result.remoteNewer.length}，路径冲突 ${result.failures.length}。`
+    t('upload.preflightSummary', {
+  uploads: result.uploads.length,
+  unchanged: result.unchanged.length,
+  newer: result.remoteNewer.length,
+  conflicts: result.failures.length
+})
   );
   return result;
 }
@@ -600,17 +640,17 @@ export async function executeUpload(
     ];
 
     if (directories.length > 0) {
-      progress.report({ message: '创建工作目录…' });
+      progress.report({ message: t('upload.creatingDirs') });
       try {
         await withRetries(
           () => client.ensureDirectories(directories, controller.signal),
           config.retryCount,
           controller.signal,
           {
-            cancelMessage: '上传已取消',
+            cancelMessage: t('client.uploadCancelled'),
             onRetry: (attempt, error, delayMs) => {
               log(
-                `创建工作目录失败，${delayMs} ms 后重试（${attempt}/${config.retryCount}）：${shortError(error)}`
+                t('upload.createDirRetry', { delayMs, attempt, max: config.retryCount, error: shortError(error) })
               );
             }
           }
@@ -626,7 +666,7 @@ export async function executeUpload(
           }
           fileFailures = plans.length;
           sessionExpired = isSessionError(error);
-          log(`创建工作目录失败: ${String(error)}`);
+          log(t('upload.createDirFailed', { error: String(error) }));
         }
       }
     }
@@ -659,7 +699,7 @@ export async function executeUpload(
             try {
               bytes = await vscode.workspace.fs.readFile(plan.uri);
             } catch (error) {
-              throw localFileError('读取本地文件失败', error);
+              throw localFileError(t('upload.readLocalFileFailed'), error);
             }
             // Build a Buffer view instead of copying the whole file again.
             const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -668,16 +708,16 @@ export async function executeUpload(
               config.retryCount,
               controller.signal,
               {
-                cancelMessage: '上传已取消',
+                cancelMessage: t('client.uploadCancelled'),
                 onRetry: (attempt, error, delayMs) => {
                   log(
-                    `上传失败，${delayMs} ms 后重试（${attempt}/${config.retryCount}）：${plan.remotePath}：${shortError(error)}`
+                    t('upload.fileRetry', { delayMs, attempt, max: config.retryCount, path: plan.remotePath, error: shortError(error) })
                   );
                 }
               }
             );
             uploaded += 1;
-            log(`上传成功: ${plan.localPath} -> ${plan.remotePath}`);
+            log(t('upload.fileSuccess', { localPath: plan.localPath, remotePath: plan.remotePath }));
           } catch (error) {
             if (!(error instanceof KaggleError && error.kind === 'cancelled')) {
               failures.push({
@@ -686,7 +726,7 @@ export async function executeUpload(
                 error
               });
               fileFailures += 1;
-              log(`上传失败: ${plan.localPath} -> ${plan.remotePath}: ${String(error)}`);
+              log(t('upload.fileFailed', { localPath: plan.localPath, remotePath: plan.remotePath, error: String(error) }));
 
               if (isSessionError(error)) {
                 sessionExpired = true;
@@ -725,7 +765,7 @@ export async function executeUpload(
 function localFileError(message: string, error: unknown): KaggleError {
   return new KaggleError('unknown', message, {
     detail: error instanceof Error ? error.message : String(error),
-    hint: '检查本地文件是否存在、是否可读，以及是否被其他程序占用。',
+    hint: t('upload.localFileErrorHint'),
     cause: error
   });
 }

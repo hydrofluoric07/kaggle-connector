@@ -29,13 +29,13 @@ export function parseMarkedJsonOutput<T>(
       try {
         return JSON.parse(rawJson) as T;
       } catch (error) {
-        throw new AiToolError('INTERNAL_ERROR', '解析远端内核返回的 JSON 结果失败。', {
+        throw new AiToolError('INTERNAL_ERROR', 'Failed to parse JSON result from remote kernel.', {
           cause: error
         });
       }
     }
   }
-  throw new AiToolError('INTERNAL_ERROR', '远端内核脚本未返回预期的结构化结果。', {
+  throw new AiToolError('INTERNAL_ERROR', 'Remote kernel script did not return structured output.', {
     details: { stdoutTail: (stdout ?? '').slice(-400) }
   });
 }
@@ -58,9 +58,9 @@ export function buildListInputScript(params: ListInputScriptParams): string {
     '        return {"ok": True, "root": "/kaggle/input", "path": "", "exists": False, "entries": [], "truncated": False}',
     '    target = os.path.realpath(p["targetAbsPath"])',
     '    if target != root and not target.startswith(root + os.sep):',
-    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "路径超出 /kaggle/input 只读范围"}',
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "Path is outside read-only /kaggle/input"}',
     '    if not os.path.exists(target):',
-    '        return {"ok": False, "code": "NOT_FOUND", "message": f"数据集路径不存在: {p[\'targetAbsPath\']}"}',
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"Dataset path not found: {p[\'targetAbsPath\']}"}',
     '    if not os.path.isdir(target):',
     '        st = os.stat(target)',
     '        rel = os.path.relpath(target, root).replace(os.sep, "/")',
@@ -135,9 +135,9 @@ export function buildInspectDataScript(params: InspectDataScriptParams): string 
     '    root = os.path.realpath(p["allowedRootAbsPath"])',
     '    target = os.path.realpath(p["targetAbsPath"])',
     '    if target != root and not target.startswith(root + os.sep):',
-    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "目标路径超出允许范围"}',
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "Target path is outside the allowed scope"}',
     '    if not os.path.exists(target):',
-    '        return {"ok": False, "code": "NOT_FOUND", "message": f"路径不存在: {p[\'targetAbsPath\']}"}',
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"Path not found: {p[\'targetAbsPath\']}"}',
     '    sample_rows = max(1, min(20, int(p.get("sampleRows", 5))))',
     '    if os.path.isdir(target):',
     '        ext_counts = {}',
@@ -227,7 +227,7 @@ export function buildInspectDataScript(params: InspectDataScriptParams): string 
     '                head = [{str(k): __kc_safe_val(v) for k, v in r.items()} for r in df.head(sample_rows).to_dict(orient="records")]',
     '                return {"ok": True, "kind": "tabular", "format": ext.lstrip("."), "absolutePath": target, "sizeBytes": size, "columnCount": len(cols), "columns": cols, "rowCount": int(len(df)), "sampleRows": head}',
     '            except Exception as e2:',
-    '                return {"ok": False, "code": "INTERNAL_ERROR", "message": f"无法解析 {ext} 文件: {e2 or e}"}',
+    '                return {"ok": False, "code": "INTERNAL_ERROR", "message": f"Failed to parse {ext} file: {e2 or e}"}',
     '    if ext in (".json", ".jsonl", ".ndjson"):',
     '        if ext in (".jsonl", ".ndjson"):',
     '            samples = []',
@@ -317,9 +317,9 @@ export function buildSearchFilesScript(params: SearchFilesScriptParams): string 
     '    working_root = os.path.realpath(p["workingRootAbsPath"])',
     '    search_root = os.path.realpath(p["searchRootAbsPath"])',
     '    if search_root != allowed_root and not search_root.startswith(allowed_root + os.sep):',
-    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "搜索目录超出允许范围"}',
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "Search directory is outside the allowed scope"}',
     '    if not os.path.exists(search_root):',
-    '        return {"ok": False, "code": "NOT_FOUND", "message": f"目录不存在: {p[\'searchRootAbsPath\']}"}',
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"Directory not found: {p[\'searchRootAbsPath\']}"}',
     '    name_pat = (p.get("namePattern") or "").strip()',
     '    query = p.get("query")',
     '    is_regex = bool(p.get("isRegex"))',
@@ -336,7 +336,7 @@ export function buildSearchFilesScript(params: SearchFilesScriptParams): string 
     '        try:',
     '            regex = re.compile(query if is_regex else re.escape(query), flags)',
     '        except re.error as e:',
-    '            return {"ok": False, "code": "INVALID_ARGS", "message": f"无效的正则表达式: {e}"}',
+    '            return {"ok": False, "code": "INVALID_ARGS", "message": f"Invalid regular expression: {e}"}',
     '    matches = []',
     '    scanned_files = 0',
     '    truncated = False',
@@ -421,11 +421,11 @@ export function buildTailFileScript(params: TailFileScriptParams): string {
     '    root = os.path.realpath(p["allowedRootAbsPath"])',
     '    target = os.path.realpath(p["targetAbsPath"])',
     '    if target != root and not target.startswith(root + os.sep):',
-    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "目标文件超出允许范围"}',
+    '        return {"ok": False, "code": "OUT_OF_SCOPE", "message": "Target file is outside the allowed scope"}',
     '    if not os.path.exists(target):',
-    '        return {"ok": False, "code": "NOT_FOUND", "message": f"文件不存在: {p[\'targetAbsPath\']}"}',
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"File not found: {p[\'targetAbsPath\']}"}',
     '    if os.path.isdir(target):',
-    '        return {"ok": False, "code": "INVALID_ARGS", "message": "目标是目录而不是文件"}',
+    '        return {"ok": False, "code": "INVALID_ARGS", "message": "Target is a directory, not a file"}',
     '    st = os.stat(target)',
     '    total_bytes = st.st_size',
     '    last_modified = int(st.st_mtime * 1000)',
@@ -450,7 +450,7 @@ export function buildTailFileScript(params: TailFileScriptParams): string {
     '                truncated_by_bytes = pos > 0',
     '                break',
     '    if b"\\x00" in buf[:8192]:',
-    '        return {"ok": False, "code": "BINARY_FILE", "message": "检测到二进制文件，无法按文本尾行读取"}',
+    '        return {"ok": False, "code": "BINARY_FILE", "message": "Binary file detected; cannot read tail lines as text"}',
     '    text = bytes(buf).decode("utf-8", errors="replace")',
     '    all_lines = text.splitlines()',
     '    tail_lines = all_lines[-want_lines:]',
@@ -599,7 +599,7 @@ export function buildStartJobScript(params: StartJobScriptParams): string {
     '                pass',
     '        time.sleep(0.05)',
     '    if not meta:',
-    '        return {"ok": False, "code": "INTERNAL_ERROR", "message": "后台任务启动超时，未能读取任务元数据"}',
+    '        return {"ok": False, "code": "INTERNAL_ERROR", "message": "Timed out starting background job; metadata not found"}',
     '    return {"ok": True, "job": meta}',
     `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
   ].join('\n');
@@ -609,6 +609,8 @@ export interface JobLogsScriptParams {
   jobId?: string;
   tailLines: number;
   maxBytes: number;
+  /** Set false during wait-polling to avoid re-reading log files on every tick. */
+  includeLogs?: boolean;
 }
 
 export function buildJobLogsScript(params: JobLogsScriptParams): string {
@@ -690,7 +692,9 @@ export function buildJobLogsScript(params: JobLogsScriptParams): string {
     '    jd = os.path.join(jobs_dir, job_id)',
     '    m = __kc_load_meta(jd)',
     '    if not m:',
-    '        return {"ok": False, "code": "NOT_FOUND", "message": f"未找到后台任务: {job_id}"}',
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"Background job not found: {job_id}"}',
+    '    if p.get("includeLogs") is False:',
+    '        return {"ok": True, "job": m}',
     '    tail_text, returned_lines, total_bytes, trunc = __kc_tail(m.get("logFile"), max(1, min(500, int(p.get("tailLines", 100)))), max(1024, int(p.get("maxBytes", 256 * 1024))))',
     '    return {"ok": True, "job": m, "logs": tail_text, "returnedLines": returned_lines, "logBytes": total_bytes, "truncatedByBytes": trunc}',
     `print("${AI_KERNEL_JSON_MARKER}" + json.dumps(__kc_run(__kc_p), ensure_ascii=False))`
@@ -719,7 +723,7 @@ export function buildStopJobScript(params: StopJobScriptParams): string {
     '    job_id = p["jobId"]',
     '    mp = os.path.join("/tmp/.kc_jobs", job_id, "meta.json")',
     '    if not os.path.exists(mp):',
-    '        return {"ok": False, "code": "NOT_FOUND", "message": f"未找到后台任务: {job_id}"}',
+    '        return {"ok": False, "code": "NOT_FOUND", "message": f"Background job not found: {job_id}"}',
     '    with open(mp, "r", encoding="utf-8") as fh:',
     '        m = json.load(fh)',
     '    pid = m.get("pid")',

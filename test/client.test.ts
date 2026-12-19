@@ -8,6 +8,7 @@ import { KaggleError } from '../src/core/errors';
 interface RecordedCall {
   method: string;
   path: string;
+  rawPath: string;
   query: string;
   body: string;
 }
@@ -49,10 +50,12 @@ before(async () => {
     });
     request.on('end', () => {
       const requestUrl = new URL(request.url ?? '/', 'http://localhost');
-      const pathname = decodeURIComponent(requestUrl.pathname);
+      const rawPath = requestUrl.pathname;
+      const pathname = decodeURIComponent(rawPath);
       calls.push({
         method: request.method ?? '',
         path: pathname,
+        rawPath,
         query: requestUrl.search,
         body
       });
@@ -107,6 +110,28 @@ before(async () => {
       if (mode === 'status-unauthorized' && pathname.endsWith('/api/status')) {
         response.writeHead(401, { 'Content-Type': 'application/json' });
         response.end('{"message":"Unauthorized"}');
+        return;
+      }
+
+      // Mirror Jupyter Server's default_handlers order on the raw (un-decoded) URI pathname.
+      if (/\/api\/contents(?:\/.*)?\/checkpoints$/.test(rawPath)) {
+        if (request.method === 'GET') {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end('[]');
+          return;
+        }
+        response.writeHead(405, { 'Content-Type': 'application/json' });
+        response.end('{"message":"Method Not Allowed"}');
+        return;
+      }
+      if (/\/api\/contents(?:\/.*)?\/checkpoints\/[A-Za-z0-9_-]+$/.test(rawPath)) {
+        response.writeHead(405, { 'Content-Type': 'application/json' });
+        response.end('{"message":"Method Not Allowed"}');
+        return;
+      }
+      if (/\/api\/contents(?:\/.*)?\/trust$/.test(rawPath)) {
+        response.writeHead(405, { 'Content-Type': 'text/html' });
+        response.end('<html>Method Not Allowed</html>');
         return;
       }
 
@@ -233,6 +258,90 @@ before(async () => {
           response.end(JSON.stringify({ type: 'file', path: 'notadir', writable: true }));
           return;
         }
+        if (pathname.endsWith('/api/contents/array-response')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end('[]');
+          return;
+        }
+        if (pathname.endsWith('/api/contents/runs/exp1/checkpoints')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(
+            JSON.stringify({
+              name: 'checkpoints',
+              path: 'runs/exp1/checkpoints',
+              type: 'directory',
+              writable: true,
+              content: [
+                {
+                  name: 'fold_0.pt',
+                  path: 'runs/exp1/checkpoints/fold_0.pt',
+                  type: 'file',
+                  size: 1024
+                },
+                {
+                  name: 'epoch_10',
+                  path: 'runs/exp1/checkpoints/epoch_10',
+                  type: 'directory'
+                }
+              ]
+            })
+          );
+          return;
+        }
+        if (pathname.endsWith('/api/contents/runs/exp1/checkpoints/epoch_10')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(
+            JSON.stringify({
+              name: 'epoch_10',
+              path: 'runs/exp1/checkpoints/epoch_10',
+              type: 'directory',
+              writable: true,
+              content: [
+                {
+                  name: 'weights.pt',
+                  path: 'runs/exp1/checkpoints/epoch_10/weights.pt',
+                  type: 'file',
+                  size: 512
+                }
+              ]
+            })
+          );
+          return;
+        }
+        if (pathname.endsWith('/api/contents/runs/exp1/checkpoints/best_model')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(
+            JSON.stringify({
+              name: 'best_model',
+              path: 'runs/exp1/checkpoints/best_model',
+              type: 'file',
+              format: 'text',
+              content: 'checkpoint-bytes',
+              size: 16
+            })
+          );
+          return;
+        }
+        if (pathname.endsWith('/api/contents/runs/exp1/trust')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(
+            JSON.stringify({
+              name: 'trust',
+              path: 'runs/exp1/trust',
+              type: 'directory',
+              writable: true,
+              content: [
+                {
+                  name: 'config.json',
+                  path: 'runs/exp1/trust/config.json',
+                  type: 'file',
+                  size: 12
+                }
+              ]
+            })
+          );
+          return;
+        }
         if (pathname.endsWith('/api/contents/models/jupytext.py')) {
           response.writeHead(200, { 'Content-Type': 'application/json' });
           response.end(
@@ -256,6 +365,18 @@ before(async () => {
         if (pathname.endsWith('/files/models/weights.bin')) {
           response.writeHead(200, { 'Content-Type': 'application/octet-stream' });
           response.end(Buffer.from([9, 8, 7, 6]));
+          return;
+        }
+        if (pathname.endsWith('/api/contents/models/weights.bin')) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(
+            JSON.stringify({
+              type: 'file',
+              format: 'base64',
+              content: Buffer.from([9, 8, 7, 6]).toString('base64'),
+              size: 4
+            })
+          );
           return;
         }
         if (pathname.endsWith('/files/models/fallback-404.bin')) {
@@ -1003,6 +1124,98 @@ test('downloadFile uses /files fast-path for large files and falls back safely',
     'hello kaggle'
   );
   assert.equal(calls[0].path, '/api/contents/file.txt');
+
+  // Verify the 64 KB raw-download threshold boundary.
+  calls = [];
+  const atThreshold = await client.downloadFile('models/weights.bin', {
+    type: 'file',
+    sizeHint: 64 * 1024
+  });
+  assert.deepEqual([...atThreshold], [9, 8, 7, 6]);
+  assert.equal(calls[0].path, '/files/models/weights.bin');
+
+  calls = [];
+  const belowThreshold = await client.downloadFile('models/weights.bin', {
+    type: 'file',
+    sizeHint: 64 * 1024 - 1
+  });
+  assert.deepEqual([...belowThreshold], [9, 8, 7, 6]);
+  assert.equal(calls[0].path, '/api/contents/models/weights.bin');
+});
+
+test('checkpoints and trust paths bypass Jupyter reserved routes across Contents API methods', async () => {
+  const client = reset();
+
+  const ckptEntries = await client.listDirectory('runs/exp1/checkpoints');
+  assert.deepEqual(
+    ckptEntries.map((e) => `${e.type}:${e.name}`),
+    ['directory:epoch_10', 'file:fold_0.pt']
+  );
+  assert.equal(calls[0].rawPath, '/api/contents/runs/exp1/%63heckpoints');
+
+  calls = [];
+  const epochEntries = await client.listDirectory('runs/exp1/checkpoints/epoch_10');
+  assert.deepEqual(
+    epochEntries.map((e) => e.name),
+    ['weights.pt']
+  );
+  assert.equal(calls[0].rawPath, '/api/contents/runs/exp1/%63heckpoints/epoch_10');
+
+  calls = [];
+  const bestModel = await client.readFile('runs/exp1/checkpoints/best_model');
+  assert.equal(bestModel.toString('utf8'), 'checkpoint-bytes');
+  assert.equal(calls[0].rawPath, '/api/contents/runs/exp1/%63heckpoints/best_model');
+
+  calls = [];
+  const trustEntries = await client.listDirectory('runs/exp1/trust');
+  assert.deepEqual(
+    trustEntries.map((e) => e.name),
+    ['config.json']
+  );
+  assert.equal(calls[0].rawPath, '/api/contents/runs/exp1/%74rust');
+
+  calls = [];
+  await client.putDirectory('runs/exp1/checkpoints');
+  await client.putFile('runs/exp1/checkpoints/best_model', Buffer.from('abc'));
+  await client.renameContents('runs/exp1/checkpoints', 'runs/exp1/checkpoints_bak');
+  await client.deleteContents('runs/exp1/checkpoints/best_model');
+  await client.deleteContents('runs/exp1/trust');
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.rawPath}`),
+    [
+      'PUT /api/contents/runs/exp1/%63heckpoints',
+      'PUT /api/contents/runs/exp1/%63heckpoints/best_model',
+      'PATCH /api/contents/runs/exp1/%63heckpoints',
+      'DELETE /api/contents/runs/exp1/%63heckpoints/best_model',
+      'DELETE /api/contents/runs/exp1/%74rust'
+    ]
+  );
+});
+
+test('array responses from Contents API are rejected cleanly instead of misclassified', async () => {
+  const client = reset();
+
+  await assert.rejects(
+    client.listDirectory('array-response'),
+    (error: unknown) =>
+      error instanceof KaggleError &&
+      error.kind === 'badRequest' &&
+      /Invalid directory response/i.test(error.message)
+  );
+  await assert.rejects(
+    client.readFile('array-response'),
+    (error: unknown) =>
+      error instanceof KaggleError &&
+      error.kind === 'badRequest' &&
+      /Invalid file response/i.test(error.message)
+  );
+  await assert.rejects(
+    client.test('array-response'),
+    (error: unknown) =>
+      error instanceof KaggleError &&
+      error.kind === 'badRequest' &&
+      /Invalid remote path metadata response/i.test(error.message)
+  );
 });
 
 test('request timeoutMs aborts slow responses as retryable timeout errors', async () => {
@@ -1069,7 +1282,8 @@ test('deleteContents falls back to helper kernel on send2trash 400 and cleans up
   // Explicit "Directory not empty" 400 stays REST-only so deleteRemoteTree handles it.
   await assert.rejects(
     client.deleteContents('nonempty-dir'),
-    (error: unknown) => error instanceof KaggleError && error.kind === 'badRequest' && /目录非空/.test(error.message)
+    (error: unknown) =>
+      error instanceof KaggleError && error.kind === 'badRequest' && /not empty/i.test(error.message)
   );
 
   await client.dispose();

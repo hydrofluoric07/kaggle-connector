@@ -12,7 +12,8 @@ import {
   splitRemoteDirParts,
   type ConfigureWorkingDirResult
 } from '../src/core/remoteCwd';
-import { WorkingDirSyncManager } from '../src/workingDirSync';
+import { checkConnection } from '../src/checkConnection';
+import { resolveConsent, WorkingDirSyncManager } from '../src/workingDirSync';
 
 test('splitRemoteDirParts normalizes and validates segments', () => {
   assert.deepEqual(splitRemoteDirParts('/news_recommender/'), ['news_recommender']);
@@ -183,9 +184,12 @@ test('WorkingDirSyncManager deduplicates repeated syncs, updates on dir change/u
   assert.equal(calls.length, 3);
   assert.equal(calls[2].remoteDir, 'other_proj');
 
-  // Disabling cleans up startup script.
+  // Disabling never executes cleanup implicitly.
   enabled = false;
-  await manager.sync();
+  manager.reset();
+  await manager.sync({ force: true });
+  assert.equal(calls.length, 3);
+  assert.equal(await manager.removeStartup(), true);
   assert.equal(calls.length, 4);
   assert.equal(calls[3].enabled, false);
 
@@ -215,3 +219,110 @@ test('WorkingDirSyncManager deduplicates repeated syncs, updates on dir change/u
   assert.equal(state.connected, false);
 });
 
+
+test('consent is explicit and stale prompts cannot change another target', () => {
+  const project = { id: 'one', target: 'a', revision: '1' };
+  assert.equal(resolveConsent(project, project, true, true), 'allowed');
+  assert.equal(resolveConsent(project, project, true, false), 'denied');
+  assert.equal(resolveConsent(project, project, true, undefined), undefined);
+  assert.equal(resolveConsent(project, project, false, true), undefined);
+  for (const change of [{ id: 'two' }, { target: 'b' }, { revision: '2' }]) {
+    assert.equal(resolveConsent(project, { ...project, ...change }, true, true), undefined);
+  }
+});
+
+test('read-only diagnostics use only probe and metadata, even on missing directories', async () => {
+  const calls: string[] = [];
+  const client = {
+    async probeSession() {
+      calls.push('probe');
+      return { alive: true, likelyExpired: false };
+    },
+    async test(path: string) {
+      calls.push(path);
+      return { path, exists: path === 'present' };
+    },
+    async dispose() { calls.push('dispose'); }
+  };
+  assert.equal((await checkConnection(client, 'missing', 500)).kind, 'warning');
+  assert.equal((await checkConnection(client, 'present', 500)).kind, 'success');
+  assert.deepEqual(calls, ['probe', 'missing', 'dispose', 'probe', 'present', 'dispose']);
+});
+
+test('revoking consent aborts active work and drops pending work', async () => {
+  const state = new ConnectionState();
+  state.syncUrl('https://example.invalid');
+  state.markConnected(state.captureTicket());
+  let enabled = true;
+  let calls = 0;
+  let started!: () => void;
+  const pending = new Promise<void>(resolve => { started = resolve; });
+  const manager = new WorkingDirSyncManager({
+    state, isEnabled: () => enabled, loadUrl: async () => state.url,
+    getRemoteDir: () => 'example', log: () => undefined,
+    clientFactory: () => ({
+      async configureKernelWorkingDir(_: string, opts: { signal: AbortSignal }) {
+        calls++;
+        started();
+        return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(Error('aborted'))));
+      },
+      async dispose() {}
+    } as unknown as JupyterClient)
+  });
+  const work = manager.sync();
+  await pending;
+  const queued = manager.sync({ force: true });
+  enabled = false;
+  manager.reset();
+  await Promise.all([work, queued, manager.sync({ force: true })]);
+  assert.equal(calls, 1);
+});
+
+test('generated IPython startup script protects other projects, edits and legacy scripts', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'kc-cwd-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const result = spawnSync(python, ['-I', '-S', '-'], {
+    cwd: root, encoding: 'utf8',
+    input: [
+      'import os, sys, types, pathlib',
+      'root = pathlib.Path.cwd()',
+      'sys.modules["IPython.paths"] = types.SimpleNamespace(get_ipython_dir=lambda: str(root))',
+      'if os.name == "nt":',
+      '    sys.modules["fcntl"] = types.SimpleNamespace(flock=lambda *args: None, LOCK_EX=1)',
+      '    original = os.open',
+      '    os.open = lambda p, *a, **kw: original(os.devnull if os.path.isdir(p) else p, *a, **kw)',
+      'script = root / "profile_default" / "startup" / "' + STARTUP_SCRIPT_NAME + '"',
+      'install = ' + JSON.stringify(buildKernelConfigureCwdCode(['demo'], true, 'a')),
+      'remove = ' + JSON.stringify(buildKernelConfigureCwdCode([], false, 'a')),
+      'foreign = ' + JSON.stringify(buildKernelConfigureCwdCode(['other'], true, 'b')),
+      'foreign_remove = ' + JSON.stringify(buildKernelConfigureCwdCode([], false, 'b')),
+      'def blocked(code):',
+      '    old = script.read_bytes()',
+      '    try: exec(code, globals())',
+      '    except RuntimeError: pass',
+      '    else: raise AssertionError("missing protection")',
+      '    assert old == script.read_bytes()',
+      'exec(install)',
+      'blocked(foreign)',
+      'blocked(foreign_remove)',
+      'exec(remove)',
+      'assert not script.exists()',
+      'exec(install)',
+      'script.write_bytes(script.read_bytes() + b"# custom")',
+      'blocked(remove)',
+      'blocked(install)',
+      'script.write_bytes(b"# legacy")',
+      'blocked(remove)'
+    ].join('\n')
+  });
+  if (result.error && (result.error as NodeJS.ErrnoException).code === 'ENOENT') {
+    t.skip('Python interpreter unavailable');
+    return;
+  }
+  assert.equal(result.status, 0, result.stderr);
+});

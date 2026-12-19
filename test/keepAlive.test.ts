@@ -129,7 +129,7 @@ test('KeepAliveManager does not schedule timer when disabled or disconnected', (
   manager.dispose();
 });
 
-test('triggerNow pings successfully and logs activity refresh', async () => {
+test('triggerNow pings successfully and logs activity refresh', async (t) => {
   const state = new ConnectionState();
   state.syncUrl('https://host/proxy');
   const ticket = state.beginProbe('https://host/proxy');
@@ -149,6 +149,7 @@ test('triggerNow pings successfully and logs activity refresh', async () => {
     log: (msg) => logs.push(msg),
     now: () => currentTime
   });
+  t.after(() => manager.dispose());
 
   const ok = await manager.triggerNow();
   assert.equal(ok, true);
@@ -156,12 +157,12 @@ test('triggerNow pings successfully and logs activity refresh', async () => {
   assert.equal(calls[0].deadlineMs, 5000);
   assert.equal(manager.getLastPingAt(), 1700000000000);
   assert.equal(logs.length, 1);
-  assert.match(logs[0], /\[保活\] Kaggle 会话活跃时间已刷新/);
+  assert.match(logs[0], /\[Keep-Alive\] Kaggle session activity refreshed/);
 
   manager.dispose();
 });
 
-test('triggerNow handles session expiration by marking disconnected', async () => {
+test('triggerNow handles session expiration by marking disconnected', async (t) => {
   const state = new ConnectionState();
   state.syncUrl('https://host/proxy');
   const ticket = state.beginProbe('https://host/proxy');
@@ -184,17 +185,18 @@ test('triggerNow handles session expiration by marking disconnected', async () =
     state,
     log: (msg) => logs.push(msg)
   });
+  t.after(() => manager.dispose());
 
   const ok = await manager.triggerNow();
   assert.equal(ok, false);
   assert.equal(state.connected, false);
   assert.equal(manager.isScheduled(), false);
-  assert.match(logs[0], /\[保活\] Kaggle 会话已失效/);
+  assert.match(logs[0], /\[Keep-Alive\] Kaggle session expired/);
 
   manager.dispose();
 });
 
-test('triggerNow handles transient network error without disconnecting', async () => {
+test('triggerNow handles transient network error without disconnecting', async (t) => {
   const state = new ConnectionState();
   state.syncUrl('https://host/proxy');
   const ticket = state.beginProbe('https://host/proxy');
@@ -217,11 +219,12 @@ test('triggerNow handles transient network error without disconnecting', async (
     state,
     log: (msg) => logs.push(msg)
   });
+  t.after(() => manager.dispose());
 
   const ok = await manager.triggerNow();
   assert.equal(ok, false);
   assert.equal(state.connected, true);
-  assert.match(logs[0], /\[保活\] 保活请求异常/);
+  assert.match(logs[0], /\[Keep-Alive\] Keep-alive request failed/);
 
   manager.dispose();
 });
@@ -261,7 +264,7 @@ test('scheduled timer tick triggers keep-alive ping', async () => {
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   assert.equal(calls.length, 1);
-  assert.match(logs[0], /\[保活\] Kaggle 会话活跃时间已刷新/);
+  assert.match(logs[0], /\[Keep-Alive\] Kaggle session activity refreshed/);
 
   manager.dispose();
 });
@@ -408,7 +411,7 @@ test('KeepAliveManager reports refreshed and activity-stale status snapshots', a
   await manager.triggerNow();
   assert.equal(manager.getStatus().outcome, 'activity-stale');
   assert.equal(seenPrev[1], '2026-11-25T03:10:00.000Z');
-  assert.match(logs[1], /last_activity 未刷新/);
+  assert.match(logs[1], /last_activity did not advance/);
   assert.ok(snapshots.some((s) => s.outcome === 'running'));
   assert.ok(snapshots.some((s) => s.outcome === 'refreshed'));
   assert.ok(snapshots.some((s) => s.outcome === 'activity-stale'));
@@ -486,7 +489,7 @@ test('KeepAliveManager logs primary kernel transition and kernel-busy skip', asy
   assert.equal(manager.getStatus().outcome, 'refreshed');
   assert.equal(manager.getStatus().endpoint, 'kernel');
   assert.equal(manager.getStatus().kernelLastActivity, '2026-11-30T07:50:17.000Z');
-  assert.match(logs[0], /复用 __notebook_source__\.ipynb/);
+  assert.match(logs[0], /reused __notebook_source__\.ipynb/);
   assert.match(logs[0], /06:41:00\.000Z -> 2026-11-30T07:50:17\.000Z/);
 
   response = {
@@ -498,7 +501,7 @@ test('KeepAliveManager logs primary kernel transition and kernel-busy skip', asy
   await manager.triggerNow();
   assert.equal(manager.getStatus().outcome, 'refreshed');
   assert.equal(manager.getStatus().endpoint, 'kernel-busy');
-  assert.match(logs[1], /正在运行，跳过心跳/);
+  assert.match(logs[1], /is busy, skipped heartbeat/);
 
   manager.dispose();
 });

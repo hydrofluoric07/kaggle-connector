@@ -220,16 +220,16 @@ export function parseNotebookJson(rawText: string): NotebookDocument {
   try {
     parsed = JSON.parse(rawText);
   } catch (error) {
-    throw new AiToolError('INVALID_ARGS', 'Notebook (.ipynb) 不是合法的 JSON 文件。', {
+    throw new AiToolError('INVALID_ARGS', 'Notebook (.ipynb) is not valid JSON.', {
       cause: error
     });
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new AiToolError('INVALID_ARGS', 'Notebook 根节点必须是 JSON 对象。');
+    throw new AiToolError('INVALID_ARGS', 'Notebook root must be a JSON object.');
   }
   const record = parsed as Record<string, unknown>;
   if (!Array.isArray(record.cells)) {
-    throw new AiToolError('INVALID_ARGS', 'Notebook 缺少 cells 数组，无法按结构化方式解析。');
+    throw new AiToolError('INVALID_ARGS', 'Notebook is missing a cells array.');
   }
   const nbformat = typeof record.nbformat === 'number' && Number.isFinite(record.nbformat)
     ? record.nbformat
@@ -245,7 +245,7 @@ export function parseNotebookJson(rawText: string): NotebookDocument {
 
   const cells: NotebookCell[] = record.cells.map((rawCell, idx) => {
     if (!rawCell || typeof rawCell !== 'object' || Array.isArray(rawCell)) {
-      throw new AiToolError('INVALID_ARGS', `Notebook 第 ${idx} 个 cell 不是有效对象。`);
+      throw new AiToolError('INVALID_ARGS', `Notebook cell #${idx} is not a valid object.`);
     }
     const cellRecord = rawCell as Record<string, unknown>;
     const cellType = normalizeCellType(cellRecord.cell_type);
@@ -305,7 +305,7 @@ export function summarizeNotebookCells(
   if (options.endIndex !== undefined && Math.floor(options.endIndex) < startIndex) {
     throw new AiToolError(
       'INVALID_ARGS',
-      `endIndex (${Math.floor(options.endIndex)}) 不能小于 startIndex (${startIndex})。`
+      `endIndex (${Math.floor(options.endIndex)}) cannot be less than startIndex (${startIndex}).`
     );
   }
 
@@ -408,7 +408,7 @@ export function applyNotebookCellEdits(
   operations: readonly NotebookCellEditOp[]
 ): ApplyNotebookEditsResult {
   if (!Array.isArray(operations) || operations.length === 0) {
-    throw new AiToolError('INVALID_ARGS', 'operations 不能为空，至少需要提供一项 Cell 编辑操作。');
+    throw new AiToolError('INVALID_ARGS', 'operations cannot be empty; provide at least one cell edit operation.');
   }
 
   const nextCells: NotebookCell[] = doc.cells.map((cell) => ({
@@ -601,7 +601,7 @@ export function applyCellExecutionResult(
   execResult: KernelExecutionOutputLike
 ): NotebookDocument {
   if (cellIndex < 0 || cellIndex >= doc.cells.length) {
-    throw new AiToolError('INVALID_ARGS', `cellIndex (${cellIndex}) 超出范围（共 ${doc.cells.length} 个 cell）。`);
+    throw new AiToolError('INVALID_ARGS', `cellIndex (${cellIndex}) is out of range (total ${doc.cells.length} cells).`);
   }
   const target = doc.cells[cellIndex];
   const outputs = buildNotebookOutputsFromExecution(execResult);
@@ -688,18 +688,18 @@ function resolveCellIndex(
   if (typeof cellId === 'string' && cellId.trim()) {
     const found = cells.findIndex((c) => c.id === cellId.trim());
     if (found < 0) {
-      throw new AiToolError('NOT_FOUND', `第 ${opIdx + 1} 项操作未找到 cellId="${cellId}"。`);
+      throw new AiToolError('NOT_FOUND', `Operation #${opIdx + 1} did not find cellId="${cellId}".`);
     }
     return found;
   }
   if (typeof index !== 'number' || !Number.isFinite(index)) {
-    throw new AiToolError('INVALID_ARGS', `第 ${opIdx + 1} 项操作必须提供 index 或 cellId。`);
+    throw new AiToolError('INVALID_ARGS', `Operation #${opIdx + 1} must provide index or cellId.`);
   }
   const normalized = Math.floor(index);
   if (normalized < 0 || normalized >= cells.length) {
     throw new AiToolError(
       'INVALID_ARGS',
-      `第 ${opIdx + 1} 项操作的 index (${normalized}) 超出范围（当前共 ${cells.length} 个 cell）。`
+      `Operation #${opIdx + 1} index (${normalized}) is out of range (total ${cells.length} cells).`
     );
   }
   return normalized;

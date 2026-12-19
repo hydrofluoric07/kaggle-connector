@@ -5,7 +5,6 @@ import { JupyterClient } from './client';
 import {
   getConcurrency,
   getRetryCount,
-  SECRET_KEY,
   setRemoteDir
 } from './config';
 import type { ConnectionState } from './core/connectionState';
@@ -17,6 +16,7 @@ import {
   KaggleError,
   shortError
 } from './core/errors';
+import { t } from './core/i18n';
 import {
   filterOutNestedRemotePaths,
   isRemoteInsideOrEqual,
@@ -48,6 +48,7 @@ export interface RemoteMutationHint {
 
 export interface RemoteWorkspaceServiceOptions {
   context: vscode.ExtensionContext;
+  loadUrl: () => Promise<string>;
   clientFactory: (serverUrl: string) => JupyterClient;
   connectionState: ConnectionState;
   probes: ProbeCoordinator;
@@ -73,13 +74,14 @@ export class RemoteWorkspaceService {
       return;
     }
     if (files.length > 10) {
+      const openBtn = t('rws.continueOpen');
       const choice = await vscode.window.showWarningMessage(
-        `确定同时打开选中的 ${files.length} 个远端文件？`,
+        t('rws.confirmOpenMany', { count: files.length }),
         { modal: true },
-        '继续打开',
-        '取消'
+        openBtn,
+        t('common.cancel')
       );
-      if (choice !== '继续打开') {
+      if (choice !== openBtn) {
         return;
       }
     }
@@ -107,7 +109,7 @@ export class RemoteWorkspaceService {
           await vscode.languages.setTextDocumentLanguage(editor.document, languageId);
         }
       }
-      this.options.log(`打开远端文件: ${normalized}`);
+      this.options.log(t('rws.openedFileLog', { path: normalized }));
     }
   }
 
@@ -146,9 +148,12 @@ export class RemoteWorkspaceService {
       name = inlineName.trim();
     } else {
       const input = await vscode.window.showInputBox({
-        title: isDirectory ? '新建远端文件夹' : '新建远端文件',
-        prompt: `在“${targetParent || '/'}”下创建${isDirectory ? '文件夹' : '文件'}。`,
-        placeHolder: isDirectory ? '文件夹名' : '文件名，例如 notes.md',
+        title: isDirectory ? t('rws.newFolderTitle') : t('rws.newFileTitle'),
+        prompt: t('rws.createPrompt', {
+          parent: targetParent || '/',
+          kind: isDirectory ? t('rws.kindFolder') : t('rws.kindFile')
+        }),
+        placeHolder: isDirectory ? t('rws.folderPlaceholder') : t('rws.filePlaceholder'),
         ignoreFocusOut: true,
         validateInput: validateEntryName
       });
@@ -161,13 +166,13 @@ export class RemoteWorkspaceService {
     await this.withRemoteClient(async (client) => {
       const target = joinRemotePath(targetParent, name);
       if (await remoteExists(client, target)) {
-        throw new KaggleError('badRequest', `目标路径已存在：${target}`);
+        throw new KaggleError('badRequest', t('rws.targetExists', { target }));
       }
 
       const retryCount = getRetryCount();
       if (isDirectory) {
         await withRetries(() => client.putDirectory(target), retryCount);
-        this.options.log(`新建远端文件夹: ${target}`);
+        this.options.log(t('rws.createdFolderLog', { target }));
       } else {
         const bytes = name.toLowerCase().endsWith('.ipynb')
           ? Buffer.from(
@@ -180,14 +185,14 @@ export class RemoteWorkspaceService {
             )
           : Buffer.alloc(0);
         await withRetries(() => client.putFile(target, bytes), retryCount);
-        this.options.log(`新建远端文件: ${target}`);
+        this.options.log(t('rws.createdFileLog', { target }));
       }
 
       this.options.onMutated({ parents: [targetParent] });
       if (isDirectory) {
         this.options.onWorkingDirCreated();
       }
-      vscode.window.setStatusBarMessage(`$(check) 已创建 ${target}`, 3000);
+      vscode.window.setStatusBarMessage(t('rws.createdStatus', { target }), 3000);
       if (!isDirectory && inlineName === undefined) {
         await this.openItems([
           {
@@ -219,18 +224,18 @@ export class RemoteWorkspaceService {
       normalizedTarget = joinRemotePath(dirnameRemotePath(remotePath), inlineNewName.trim());
     } else if (isRoot) {
       const target = await vscode.window.showInputBox({
-        title: '重命名 / 移动远端工作目录',
-        prompt: '输入新的完整远端路径；可以改名，也可以移动到其他目录。',
+        title: t('rws.renameRootTitle'),
+        prompt: t('rws.renameRootPrompt'),
         value: remotePath,
         ignoreFocusOut: true,
         validateInput: (value) => {
           try {
             const normalized = normalizeRemotePath(value);
             if (!normalized) {
-              return '目标路径不能为空';
+              return t('rws.targetPathEmpty');
             }
             if (normalized !== remotePath && isRemoteInsideOrEqual(remotePath, normalized)) {
-              return '不能把文件夹移动到它自己内部';
+              return t('rws.cannotMoveIntoSelf');
             }
             return undefined;
           } catch (error) {
@@ -245,8 +250,10 @@ export class RemoteWorkspaceService {
     } else {
       const dot = !isDirectory ? base.lastIndexOf('.') : -1;
       const input = await vscode.window.showInputBox({
-        title: `重命名${isDirectory ? '文件夹' : '文件'}`,
-        prompt: `输入“${base}”的新名称`,
+        title: t('rws.renameTitle', {
+          kind: isDirectory ? t('rws.kindFolder') : t('rws.kindFile')
+        }),
+        prompt: t('rws.renamePrompt', { name: base }),
         value: base,
         valueSelection: dot > 0 ? [0, dot] : undefined,
         ignoreFocusOut: true,
@@ -265,10 +272,10 @@ export class RemoteWorkspaceService {
     await this.withRemoteClient(async (client) => {
       await prepareRemoteTarget(client, normalizedTarget);
       if (await remoteExists(client, normalizedTarget)) {
-        throw new KaggleError('badRequest', `目标路径已存在：${normalizedTarget}`);
+        throw new KaggleError('badRequest', t('rws.targetExists', { target: normalizedTarget }));
       }
 
-      this.options.log(`重命名/移动远端: ${remotePath} -> ${normalizedTarget}`);
+      this.options.log(t('rws.renamedLog', { from: remotePath, to: normalizedTarget }));
       await withRetries(
         () => client.renameContents(remotePath, normalizedTarget),
         getRetryCount()
@@ -279,7 +286,7 @@ export class RemoteWorkspaceService {
         this.options.onRemoteDirUpdated();
         this.options.onMutated({ fullRefresh: true });
         vscode.window.setStatusBarMessage(
-          `$(check) 已移动工作目录，并更新为“${normalizedTarget}”`,
+          t('rws.movedRootStatus', { target: normalizedTarget }),
           4000
         );
         return;
@@ -290,7 +297,7 @@ export class RemoteWorkspaceService {
         parents: [dirnameRemotePath(remotePath), dirnameRemotePath(normalizedTarget)]
       });
       vscode.window.setStatusBarMessage(
-        `$(check) 已重命名为 ${remoteBasename(normalizedTarget)}`,
+        t('rws.renamedStatus', { name: remoteBasename(normalizedTarget) }),
         3000
       );
     });
@@ -321,7 +328,7 @@ export class RemoteWorkspaceService {
       return false;
     }
     if (items.some((item) => item.isRoot)) {
-      void vscode.window.showErrorMessage('不支持复制或移动工作区根目录。');
+      void vscode.window.showErrorMessage(t('rws.cannotTransferRoot'));
       return false;
     }
 
@@ -362,27 +369,34 @@ export class RemoteWorkspaceService {
           .slice(0, 5)
           .map((entry) => entry.baseName)
           .join('\n');
+        const keepBothBtn = t('rws.keepBoth');
+        const overwriteBtn = t('common.overwrite');
+        const skipConflictsBtn = t('rws.skipConflicts');
+        const cancelBtn = t('common.cancel');
         const options =
           mode === 'copy'
-            ? ['保留两者（副本）', '覆盖', '跳过冲突', '取消']
-            : ['覆盖', '跳过冲突', '取消'];
+            ? [keepBothBtn, overwriteBtn, skipConflictsBtn, cancelBtn]
+            : [overwriteBtn, skipConflictsBtn, cancelBtn];
         const choice = await vscode.window.showWarningMessage(
-          `目标目录“${normalizedTargetDir || '/'}”中已存在 ${conflicts.length} 个同名项目：`,
+          t('rws.transferConflicts', {
+            dir: normalizedTargetDir || '/',
+            count: conflicts.length
+          }),
           {
             modal: true,
             detail:
               conflicts.length > 5
-                ? `${detail}\n… 另有 ${conflicts.length - 5} 项`
+                ? `${detail}\n${t('rws.moreItems', { count: conflicts.length - 5 })}`
                 : detail
           },
           ...options
         );
-        if (!choice || choice === '取消') {
+        if (!choice || choice === cancelBtn) {
           return;
         }
-        if (choice === '覆盖') {
+        if (choice === overwriteBtn) {
           conflictAction = 'overwrite';
-        } else if (choice === '保留两者（副本）') {
+        } else if (choice === keepBothBtn) {
           conflictAction = 'keepBoth';
         } else {
           conflictAction = 'skip';
@@ -446,8 +460,8 @@ export class RemoteWorkspaceService {
           location: vscode.ProgressLocation.Notification,
           title:
             mode === 'move'
-              ? `移动 ${executions.length} 个远端项目`
-              : `复制 ${executions.length} 个远端项目`,
+              ? t('rws.progressMove', { count: executions.length })
+              : t('rws.progressCopy', { count: executions.length }),
           cancellable: true
         },
         async (progress, token) => {
@@ -483,16 +497,24 @@ export class RemoteWorkspaceService {
                 }
 
                 if (mode === 'move') {
-                  this.options.log(`移动远端: ${item.source} -> ${item.target}`);
+                  this.options.log(
+                    t('rws.moveLog', { source: item.source, target: item.target })
+                  );
                   await withRetries(
                     () => client.renameContents(item.source, item.target, controller.signal),
                     retryCount,
                     controller.signal,
                     {
-                      cancelMessage: '移动已取消',
+                      cancelMessage: t('rws.moveCancelled'),
                       onRetry: (attempt, error, delayMs) => {
                         this.options.log(
-                          `移动失败，${delayMs} ms 后重试（${attempt}/${retryCount}）：${item.source}：${shortError(error)}`
+                          t('rws.moveRetry', {
+                            delayMs,
+                            attempt,
+                            max: retryCount,
+                            source: item.source,
+                            error: shortError(error)
+                          })
                         );
                       }
                     }
@@ -501,7 +523,9 @@ export class RemoteWorkspaceService {
                   movedSources.push(item.source);
                   sourceParents.add(dirnameRemotePath(item.source));
                 } else {
-                  this.options.log(`复制远端: ${item.source} -> ${item.target}`);
+                  this.options.log(
+                    t('rws.copyLog', { source: item.source, target: item.target })
+                  );
                   try {
                     copiedFilesCount += await copyRemoteTree(
                       client,
@@ -536,8 +560,13 @@ export class RemoteWorkspaceService {
                   break;
                 }
                 failures.push({ source: item.source, error });
+                const actionLabel = mode === 'move' ? t('rws.actionMove') : t('rws.actionCopy');
                 this.options.log(
-                  `${mode === 'move' ? '移动' : '复制'}失败: ${item.source}: ${describeError(error)}`
+                  t('rws.transferFailedLog', {
+                    action: actionLabel,
+                    source: item.source,
+                    error: describeError(error)
+                  })
                 );
                 if (isSessionError(error)) {
                   sessionExpiredError = error;
@@ -559,11 +588,16 @@ export class RemoteWorkspaceService {
         });
       }
 
+      const actionLabel = mode === 'move' ? t('rws.actionMove') : t('rws.actionCopy');
       if (sessionExpiredError) {
         this.options.connectionState.markDisconnected();
         this.options.probes.invalidate();
         await this.promptFailure(
-          `${mode === 'move' ? '移动' : '复制'}中断：Kaggle 会话可能已过期（成功 ${succeededCount}，失败 ${failures.length}）。`,
+          t('rws.transferSessionExpired', {
+            action: actionLabel,
+            succeeded: succeededCount,
+            failed: failures.length
+          }),
           { offerUpdateUrl: true, level: 'error' }
         );
         return;
@@ -571,7 +605,10 @@ export class RemoteWorkspaceService {
 
       if (cancelled) {
         vscode.window.setStatusBarMessage(
-          `已取消${mode === 'move' ? '移动' : '复制'}（已完成 ${succeededCount} 项）`,
+          t('rws.transferCancelledStatus', {
+            action: actionLabel,
+            succeeded: succeededCount
+          }),
           3000
         );
         return;
@@ -583,23 +620,33 @@ export class RemoteWorkspaceService {
           .map((item) => `${item.source}: ${shortError(item.error)}`)
           .join('\n');
         await this.promptFailure(
-          `${mode === 'move' ? '移动' : '复制'}完成：成功 ${succeededCount}，失败 ${failures.length}。\n${detailText}`,
+          t('rws.transferPartial', {
+            action: actionLabel,
+            succeeded: succeededCount,
+            failed: failures.length,
+            details: detailText
+          }),
           { level: 'warning' }
         );
         return;
       }
 
       completedCleanly = true;
+      const targetLabel = normalizedTargetDir || t('rws.jupyterRoot');
       if (mode === 'move') {
         vscode.window.setStatusBarMessage(
           executions.length === 1
-            ? `$(check) 已移动到 ${executions[0].target}`
-            : `$(check) 已移动 ${succeededCount} 个项目到 ${normalizedTargetDir || 'Jupyter 根目录'}`,
+            ? t('rws.movedSingleStatus', { target: executions[0].target })
+            : t('rws.movedMultiStatus', { count: succeededCount, dir: targetLabel }),
           3000
         );
       } else {
         vscode.window.setStatusBarMessage(
-          `$(check) 已复制 ${succeededCount} 个项目（${copiedFilesCount} 个文件）到 ${normalizedTargetDir || 'Jupyter 根目录'}`,
+          t('rws.copiedStatus', {
+            count: succeededCount,
+            files: copiedFilesCount,
+            dir: targetLabel
+          }),
           3000
         );
       }
@@ -612,18 +659,19 @@ export class RemoteWorkspaceService {
     action: (client: JupyterClient) => Promise<void>
   ): Promise<void> {
     if (this.operationInProgress) {
-      vscode.window.setStatusBarMessage('另一个远端操作正在进行，请稍候。', 3000);
+      vscode.window.setStatusBarMessage(t('rws.opBusyStatus'), 3000);
       return;
     }
     this.operationInProgress = true;
     let client: JupyterClient | undefined;
     try {
-      const url = (await this.options.context.secrets.get(SECRET_KEY)) ?? '';
+      const url = await this.options.loadUrl();
       if (!url) {
+        const setUrlBtn = t('rws.setUrlBtn');
         void vscode.window
-          .showErrorMessage('尚未设置 Kaggle Jupyter URL。', '设置 Jupyter URL')
+          .showErrorMessage(t('rws.noUrlError'), setUrlBtn)
           .then(async (choice) => {
-            if (choice === '设置 Jupyter URL') {
+            if (choice === setUrlBtn) {
               await vscode.commands.executeCommand('kaggleConnector.setServerUrl');
               await vscode.commands.executeCommand('kaggleConnector.connection.focus');
             }
@@ -637,7 +685,7 @@ export class RemoteWorkspaceService {
         await this.promptFailure(
           probe.likelyExpired
             ? formatSessionProblem(probe.error)
-            : `连接失败：${shortError(probe.error)}`,
+            : t('rws.connectFailed', { error: shortError(probe.error) }),
           { offerUpdateUrl: probe.likelyExpired, level: 'error' }
         );
         return;
@@ -650,11 +698,11 @@ export class RemoteWorkspaceService {
         this.options.probes.invalidate();
       }
       if (error instanceof KaggleError && error.kind === 'cancelled') {
-        vscode.window.setStatusBarMessage('已取消', 2000);
+        vscode.window.setStatusBarMessage(t('rws.cancelledStatus'), 2000);
         return;
       }
-      this.options.log(`远端操作失败: ${describeError(error)}`);
-      await this.promptFailure(`操作失败：${shortError(error)}`, {
+      this.options.log(t('rws.opFailedLog', { error: describeError(error) }));
+      await this.promptFailure(t('rws.opFailedPrompt', { error: shortError(error) }), {
         offerUpdateUrl: isSessionError(error),
         level: 'error'
       });
@@ -674,7 +722,7 @@ export class RemoteWorkspaceService {
       canSelectFiles: false,
       canSelectFolders: true,
       canSelectMany: false,
-      openLabel: '下载到此文件夹',
+      openLabel: t('rws.downloadFolderOpenLabel'),
       defaultUri: this.defaultLocalFolder()
     });
     if (!destination || destination.length === 0) {
@@ -686,17 +734,18 @@ export class RemoteWorkspaceService {
     if (existing && (existing.type & vscode.FileType.Directory) === 0) {
       throw new KaggleError(
         'badRequest',
-        `本地目标已存在且不是文件夹：${targetDirectory.fsPath}`
+        t('rws.localTargetNotDir', { path: targetDirectory.fsPath })
       );
     }
     if (existing) {
+      const continueBtn = t('rws.continueDownload');
       const choice = await vscode.window.showWarningMessage(
-        `本地文件夹“${targetDirectory.fsPath}”已存在，继续会覆盖同名文件。`,
+        t('rws.localFolderExistsConfirm', { path: targetDirectory.fsPath }),
         { modal: true },
-        '继续下载',
-        '取消'
+        continueBtn,
+        t('common.cancel')
       );
-      if (choice !== '继续下载') {
+      if (choice !== continueBtn) {
         return;
       }
     }
@@ -704,13 +753,18 @@ export class RemoteWorkspaceService {
     const concurrency = getConcurrency();
     const retryCount = getRetryCount();
     this.options.log(
-      `下载远端文件夹: ${remotePath} -> ${targetDirectory.fsPath}（并发=${concurrency}，重试=${retryCount}）`
+      t('rws.downloadDirLog', {
+        remotePath,
+        localPath: targetDirectory.fsPath,
+        concurrency,
+        retries: retryCount
+      })
     );
 
     const summary = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `下载 ${name}`,
+        title: t('rws.downloadProgressTitle', { name }),
         cancellable: true
       },
       async (progress, token): Promise<DownloadSummary> => {
@@ -732,14 +786,14 @@ export class RemoteWorkspaceService {
               try {
                 await vscode.workspace.fs.writeFile(target, bytes);
               } catch (error) {
-                throw localFileSystemError('写入本地文件失败', target, error);
+                throw localFileSystemError(t('rws.writeLocalFileFailed'), target, error);
               }
             },
             formatLocalPath: (parts) => uriFor(parts).fsPath,
             onProgress: (event) => {
               if (event.phase === 'scanning') {
                 progress.report({
-                  message: `正在扫描远端目录（已发现 ${event.filesFound} 个文件）…`
+                  message: t('rws.scanningRemoteProgress', { count: event.filesFound })
                 });
                 return;
               }
@@ -774,18 +828,18 @@ export class RemoteWorkspaceService {
     );
     const saveUri = await vscode.window.showSaveDialog({
       defaultUri,
-      saveLabel: '下载'
+      saveLabel: t('rws.downloadSaveLabel')
     });
     if (!saveUri) {
       return;
     }
 
-    this.options.log(`下载远端文件: ${remotePath} -> ${saveUri.fsPath}`);
+    this.options.log(t('rws.downloadFileLog', { remotePath, localPath: saveUri.fsPath }));
     try {
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `下载 ${name}`,
+          title: t('rws.downloadProgressTitle', { name }),
           cancellable: true
         },
         async (_progress, token) => {
@@ -802,10 +856,16 @@ export class RemoteWorkspaceService {
               retryCount,
               controller.signal,
               {
-                cancelMessage: '下载已取消',
+                cancelMessage: t('download.cancelled'),
                 onRetry: (attempt, error, delayMs) => {
                   this.options.log(
-                    `下载失败，${delayMs} ms 后重试（${attempt}/${retryCount}）：${remotePath}：${shortError(error)}`
+                    t('download.fileRetry', {
+                      delayMs,
+                      attempt,
+                      max: retryCount,
+                      path: remotePath,
+                      error: shortError(error)
+                    })
                   );
                 }
               }
@@ -813,18 +873,24 @@ export class RemoteWorkspaceService {
             try {
               await vscode.workspace.fs.writeFile(saveUri, bytes);
             } catch (error) {
-              throw localFileSystemError('写入本地文件失败', saveUri, error);
+              throw localFileSystemError(t('rws.writeLocalFileFailed'), saveUri, error);
             }
+            const openBtn = t('rws.openBtn');
+            const revealBtn = t('rws.revealInFolderBtn');
             void vscode.window
               .showInformationMessage(
-                `已下载 ${name}（${formatSize(bytes.length)}）到“${saveUri.fsPath}”。`,
-                '打开',
-                '在文件夹中显示'
+                t('rws.downloadedFileMsg', {
+                  name,
+                  size: formatSize(bytes.length),
+                  path: saveUri.fsPath
+                }),
+                openBtn,
+                revealBtn
               )
               .then((choice) => {
-                if (choice === '打开') {
+                if (choice === openBtn) {
                   void vscode.commands.executeCommand('vscode.open', saveUri);
-                } else if (choice === '在文件夹中显示') {
+                } else if (choice === revealBtn) {
                   void vscode.commands.executeCommand('revealFileInOS', saveUri);
                 }
               });
@@ -835,18 +901,21 @@ export class RemoteWorkspaceService {
       );
     } catch (error) {
       if (error instanceof KaggleError && error.kind === 'cancelled') {
-        vscode.window.setStatusBarMessage('已取消下载', 2000);
+        vscode.window.setStatusBarMessage(t('rws.downloadCancelledStatus'), 2000);
         return;
       }
-      this.options.log(`下载文件失败: ${remotePath}: ${describeError(error)}`);
+      this.options.log(t('rws.downloadFileFailedLog', { path: remotePath, error: describeError(error) }));
       if (isConnectionError(error)) {
         this.options.connectionState.markDisconnected();
         this.options.probes.invalidate();
       }
-      await this.promptFailure(`下载 ${name} 失败：${shortError(error)}`, {
-        offerUpdateUrl: isSessionError(error),
-        level: 'error'
-      });
+      await this.promptFailure(
+        t('rws.downloadFileFailedPrompt', { name, error: shortError(error) }),
+        {
+          offerUpdateUrl: isSessionError(error),
+          level: 'error'
+        }
+      );
     }
   }
 
@@ -863,7 +932,7 @@ export class RemoteWorkspaceService {
       canSelectFiles: false,
       canSelectFolders: true,
       canSelectMany: false,
-      openLabel: '下载到此文件夹',
+      openLabel: t('rws.downloadFolderOpenLabel'),
       defaultUri: this.defaultLocalFolder()
     });
     if (!destination || destination.length === 0) {
@@ -882,15 +951,16 @@ export class RemoteWorkspaceService {
       const preview = existingNames.slice(0, 5).join('\n');
       const detail =
         existingNames.length > 5
-          ? `${preview}\n… 另有 ${existingNames.length - 5} 项`
+          ? `${preview}\n${t('rws.moreItems', { count: existingNames.length - 5 })}`
           : preview;
+      const continueBtn = t('rws.continueDownload');
       const choice = await vscode.window.showWarningMessage(
-        `目标文件夹中已存在 ${existingNames.length} 个同名文件或文件夹，继续会覆盖同名文件。`,
+        t('rws.multiDownloadConflictConfirm', { count: existingNames.length }),
         { modal: true, detail },
-        '继续下载',
-        '取消'
+        continueBtn,
+        t('common.cancel')
       );
-      if (choice !== '继续下载') {
+      if (choice !== continueBtn) {
         return;
       }
     }
@@ -898,13 +968,18 @@ export class RemoteWorkspaceService {
     const concurrency = getConcurrency();
     const retryCount = getRetryCount();
     this.options.log(
-      `批量下载 ${planned.length} 个远端项目 -> ${rootTarget.fsPath}（并发=${concurrency}，重试=${retryCount}）`
+      t('rws.batchDownloadLog', {
+        count: planned.length,
+        localPath: rootTarget.fsPath,
+        concurrency,
+        retries: retryCount
+      })
     );
 
     const summary = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `下载 ${planned.length} 个项目`,
+        title: t('rws.batchDownloadTitle', { count: planned.length }),
         cancellable: true
       },
       async (progress, token): Promise<DownloadSummary> => {
@@ -936,14 +1011,14 @@ export class RemoteWorkspaceService {
               try {
                 await vscode.workspace.fs.writeFile(target, bytes);
               } catch (error) {
-                throw localFileSystemError('写入本地文件失败', target, error);
+                throw localFileSystemError(t('rws.writeLocalFileFailed'), target, error);
               }
             },
             formatLocalPath: (parts) => uriFor(parts).fsPath,
             onProgress: (event) => {
               if (event.phase === 'scanning') {
                 progress.report({
-                  message: `正在扫描远端目录（已发现 ${event.filesFound} 个文件）…`
+                  message: t('rws.scanningRemoteProgress', { count: event.filesFound })
                 });
                 return;
               }
@@ -970,14 +1045,25 @@ export class RemoteWorkspaceService {
     targetDirectory: vscode.Uri
   ): Promise<void> {
     this.options.log(
-      `下载结果：总计 ${summary.total}，成功 ${summary.downloaded}，失败 ${summary.failed}，跳过 ${summary.skipped}，取消=${summary.cancelled}，会话过期=${summary.sessionExpired}`
+      t('rws.downloadSummaryLog', {
+        total: summary.total,
+        downloaded: summary.downloaded,
+        failed: summary.failed,
+        skipped: summary.skipped,
+        cancelled: String(summary.cancelled),
+        sessionExpired: String(summary.sessionExpired)
+      })
     );
 
     if (summary.sessionExpired) {
       this.options.connectionState.markDisconnected();
       this.options.probes.invalidate();
       await this.promptFailure(
-        `下载中断：Kaggle 会话可能已过期。成功 ${summary.downloaded}，失败 ${summary.failed}，跳过 ${summary.skipped}。`,
+        t('rws.downloadSessionExpired', {
+          downloaded: summary.downloaded,
+          failed: summary.failed,
+          skipped: summary.skipped
+        }),
         {
           offerUpdateUrl: true,
           revealUri: summary.downloaded > 0 ? targetDirectory : undefined,
@@ -990,7 +1076,11 @@ export class RemoteWorkspaceService {
     if (summary.cancelled) {
       if (summary.downloaded > 0 || summary.failed > 0) {
         await this.promptFailure(
-          `已取消下载：成功 ${summary.downloaded}，失败 ${summary.failed}，跳过 ${summary.skipped}。`,
+          t('rws.downloadCancelledSummary', {
+            downloaded: summary.downloaded,
+            failed: summary.failed,
+            skipped: summary.skipped
+          }),
           {
             revealUri: summary.downloaded > 0 ? targetDirectory : undefined,
             level: 'warning'
@@ -1011,9 +1101,13 @@ export class RemoteWorkspaceService {
       const headline = shortError(summary.fatalError ?? summary.failures[0]?.error);
       const prefix =
         summary.downloaded > 0
-          ? `下载中断（已保存 ${summary.downloaded}，失败 ${summary.failed}，跳过 ${summary.skipped}）`
-          : '下载失败';
-      await this.promptFailure(`${prefix}：${headline}`, {
+          ? t('rws.downloadInterruptedPrefix', {
+              downloaded: summary.downloaded,
+              failed: summary.failed,
+              skipped: summary.skipped
+            })
+          : t('rws.downloadFailedPrefix');
+      await this.promptFailure(`${prefix}: ${headline}`, {
         revealUri: summary.downloaded > 0 ? targetDirectory : undefined,
         level: 'error'
       });
@@ -1026,7 +1120,11 @@ export class RemoteWorkspaceService {
         return `${failure.remotePath}: ${message.length > 160 ? `${message.slice(0, 160)}…` : message}`;
       });
       await this.promptFailure(
-        `下载完成：成功 ${summary.downloaded}，失败 ${summary.failed}。\n${details.join('\n')}`,
+        t('rws.downloadPartial', {
+          downloaded: summary.downloaded,
+          failed: summary.failed,
+          details: details.join('\n')
+        }),
         {
           revealUri: summary.downloaded > 0 ? targetDirectory : undefined,
           level: 'warning'
@@ -1035,13 +1133,14 @@ export class RemoteWorkspaceService {
       return;
     }
 
+    const revealBtn = t('rws.revealInFolderBtn');
     void vscode.window
       .showInformationMessage(
-        `已下载 ${summary.downloaded} 个文件到“${targetDirectory.fsPath}”。`,
-        '在文件夹中显示'
+        t('rws.downloadedDirMsg', { count: summary.downloaded, path: targetDirectory.fsPath }),
+        revealBtn
       )
       .then((choice) => {
-        if (choice === '在文件夹中显示') {
+        if (choice === revealBtn) {
           void vscode.commands.executeCommand('revealFileInOS', targetDirectory);
         }
       });
@@ -1056,30 +1155,37 @@ export class RemoteWorkspaceService {
     const isDirectory = item.entryType === 'directory' || isRoot;
 
     let detail = isDirectory
-      ? `${remotePath}\n文件夹及其内容会被递归删除，且无法恢复。`
-      : `${remotePath}\n删除后无法恢复。`;
+      ? t('rws.deleteDirDetail', { path: remotePath })
+      : t('rws.deleteFileDetail', { path: remotePath });
     if (isRoot) {
-      detail +=
-        '\n\n这是当前工作目录；删除后刷新工作区或下次上传时会自动重建空目录。';
+      detail += t('rws.deleteRootExtra');
     }
 
+    const deleteBtn = t('rws.deleteBtn');
     const choice = await vscode.window.showWarningMessage(
-      `确定删除远端${isDirectory ? '文件夹' : '文件'}？`,
+      t('rws.deleteSinglePrompt', {
+        kind: isDirectory ? t('rws.kindFolder') : t('rws.kindFile')
+      }),
       { modal: true, detail },
-      '删除',
-      '取消'
+      deleteBtn,
+      t('common.cancel')
     );
-    if (choice !== '删除') {
+    if (choice !== deleteBtn) {
       return;
     }
 
-    this.options.log(`删除远端: ${remotePath}${isDirectory ? '（目录）' : ''}`);
+    this.options.log(
+      t('rws.deleteLog', {
+        path: remotePath,
+        dirSuffix: isDirectory ? t('rws.dirSuffix') : ''
+      })
+    );
     await this.deleteSingleRemotePath(client, remotePath, isDirectory, getRetryCount());
 
     if (isRoot) {
       this.options.onMutated({ fullRefresh: true });
       vscode.window.setStatusBarMessage(
-        `已删除工作目录“${remotePath}”；刷新或下次上传时会自动重建。`,
+        t('rws.deletedRootStatus', { path: remotePath }),
         4000
       );
       return;
@@ -1089,7 +1195,7 @@ export class RemoteWorkspaceService {
       invalidate: [remotePath],
       parents: [dirnameRemotePath(remotePath)]
     });
-    vscode.window.setStatusBarMessage(`$(check) 已删除 ${remotePath}`, 3000);
+    vscode.window.setStatusBarMessage(t('rws.deletedSingleStatus', { path: remotePath }), 3000);
   }
 
   private async deleteMultiple(
@@ -1103,16 +1209,18 @@ export class RemoteWorkspaceService {
 
     const preview = items.slice(0, 5).map((item) => item.path).join('\n');
     const detail =
-      (items.length > 5 ? `${preview}\n… 另有 ${items.length - 5} 项` : preview) +
-      '\n\n文件夹及其内容会被递归删除，且无法恢复。';
+      (items.length > 5
+        ? `${preview}\n${t('rws.moreItems', { count: items.length - 5 })}`
+        : preview) + t('rws.deleteMultiDetailSuffix');
 
+    const deleteBtn = t('rws.deleteBtn');
     const choice = await vscode.window.showWarningMessage(
-      `确定删除选中的 ${items.length} 个远端项目？`,
+      t('rws.deleteMultiPrompt', { count: items.length }),
       { modal: true, detail },
-      '删除',
-      '取消'
+      deleteBtn,
+      t('common.cancel')
     );
-    if (choice !== '删除') {
+    if (choice !== deleteBtn) {
       return;
     }
 
@@ -1125,7 +1233,7 @@ export class RemoteWorkspaceService {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `删除 ${items.length} 个远端项目`,
+        title: t('rws.deleteMultiTitle', { count: items.length }),
         cancellable: true
       },
       async (progress, token) => {
@@ -1143,7 +1251,12 @@ export class RemoteWorkspaceService {
             });
             try {
               const isDirectory = item.entryType === 'directory' || Boolean(item.isRoot);
-              this.options.log(`批量删除远端: ${item.path}${isDirectory ? '（目录）' : ''}`);
+              this.options.log(
+                t('rws.batchDeleteLog', {
+                  path: item.path,
+                  dirSuffix: isDirectory ? t('rws.dirSuffix') : ''
+                })
+              );
               await this.deleteSingleRemotePath(
                 client,
                 item.path,
@@ -1158,7 +1271,9 @@ export class RemoteWorkspaceService {
                 break;
               }
               failures.push({ path: item.path, error });
-              this.options.log(`删除失败: ${item.path}: ${describeError(error)}`);
+              this.options.log(
+                t('rws.deleteFailedLog', { path: item.path, error: describeError(error) })
+              );
               if (isSessionError(error)) {
                 sessionExpiredError = error;
                 controller.abort();
@@ -1183,7 +1298,10 @@ export class RemoteWorkspaceService {
       this.options.connectionState.markDisconnected();
       this.options.probes.invalidate();
       await this.promptFailure(
-        `删除中断：Kaggle 会话可能已过期（已删除 ${deletedPaths.length}，失败 ${failures.length}）。`,
+        t('rws.deleteSessionExpired', {
+          deleted: deletedPaths.length,
+          failed: failures.length
+        }),
         { offerUpdateUrl: true, level: 'error' }
       );
       return;
@@ -1195,13 +1313,20 @@ export class RemoteWorkspaceService {
         .map((item) => `${item.path}: ${shortError(item.error)}`)
         .join('\n');
       await this.promptFailure(
-        `批量删除完成：成功 ${deletedPaths.length}，失败 ${failures.length}。\n${detailText}`,
+        t('rws.deletePartial', {
+          deleted: deletedPaths.length,
+          failed: failures.length,
+          details: detailText
+        }),
         { level: 'warning' }
       );
       return;
     }
 
-    vscode.window.setStatusBarMessage(`$(check) 已删除 ${deletedPaths.length} 个项目`, 3000);
+    vscode.window.setStatusBarMessage(
+      t('rws.deletedMultiStatus', { count: deletedPaths.length }),
+      3000
+    );
   }
 
   private async deleteSingleRemotePath(
@@ -1217,10 +1342,16 @@ export class RemoteWorkspaceService {
         retryCount,
         signal,
         {
-          cancelMessage: '删除已取消',
+          cancelMessage: t('rws.deleteCancelled'),
           onRetry: (attempt, error, delayMs) => {
             this.options.log(
-              `删除失败，${delayMs} ms 后重试（${attempt}/${retryCount}）：${remotePath}：${shortError(error)}`
+              t('rws.deleteRetry', {
+                delayMs,
+                attempt,
+                max: retryCount,
+                path: remotePath,
+                error: shortError(error)
+              })
             );
           }
         }
@@ -1229,7 +1360,7 @@ export class RemoteWorkspaceService {
       if (!isDirectory || !isNonEmptyDirectoryError(error)) {
         throw error;
       }
-      this.options.log(`服务器拒绝直接删除非空目录，改为逐项删除: ${remotePath}`);
+      this.options.log(t('rws.deleteFallbackLog', { path: remotePath }));
       await deleteRemoteTree(client, remotePath, this.options.log, retryCount, signal);
     }
   }
@@ -1242,25 +1373,28 @@ export class RemoteWorkspaceService {
       level: 'error' | 'warning';
     }
   ): Promise<void> {
+    const updateUrlBtn = t('rws.updateUrlBtn');
+    const revealBtn = t('rws.revealInFolderBtn');
+    const viewLogsBtn = t('common.viewLogs');
     const actions: string[] = [];
     if (options.offerUpdateUrl) {
-      actions.push('更新 Jupyter URL');
+      actions.push(updateUrlBtn);
     }
     if (options.revealUri) {
-      actions.push('在文件夹中显示');
+      actions.push(revealBtn);
     }
-    actions.push('查看日志');
+    actions.push(viewLogsBtn);
 
     const show =
       options.level === 'error'
         ? vscode.window.showErrorMessage
         : vscode.window.showWarningMessage;
     const choice = await show(message, ...actions);
-    if (choice === '更新 Jupyter URL') {
+    if (choice === updateUrlBtn) {
       await vscode.commands.executeCommand('kaggleConnector.setServerUrl');
-    } else if (choice === '在文件夹中显示' && options.revealUri) {
+    } else if (choice === revealBtn && options.revealUri) {
       void vscode.commands.executeCommand('revealFileInOS', options.revealUri);
-    } else if (choice === '查看日志') {
+    } else if (choice === viewLogsBtn) {
       this.options.showOutput();
     }
   }
@@ -1305,18 +1439,19 @@ async function prepareRemoteTarget(
   try {
     const model = await client.getContents(parent);
     if (!model || typeof model !== 'object' || (model as { type?: unknown }).type !== 'directory') {
-      throw new KaggleError('badRequest', `目标父路径不是目录：${parent}`);
+      throw new KaggleError('badRequest', t('rws.parentNotDir', { parent }));
     }
   } catch (error) {
     if (error instanceof KaggleError && error.kind === 'notFound') {
+      const createBtn = t('rws.createAndContinueBtn');
       const choice = await vscode.window.showWarningMessage(
-        `目标目录“${parent}”不存在，是否创建？`,
+        t('rws.createParentPrompt', { parent }),
         { modal: true },
-        '创建并继续',
-        '取消'
+        createBtn,
+        t('common.cancel')
       );
-      if (choice !== '创建并继续') {
-        throw new KaggleError('cancelled', '已取消');
+      if (choice !== createBtn) {
+        throw new KaggleError('cancelled', t('rws.cancelledStatus'));
       }
       await client.ensureDirectories([parent]);
       return;
@@ -1348,11 +1483,11 @@ async function deleteRemoteTree(
     () => client.listDirectory(remotePath, signal),
     retryCount,
     signal,
-    { cancelMessage: '删除已取消' }
+    { cancelMessage: t('rws.deleteCancelled') }
   );
   for (const entry of entries) {
     if (signal?.aborted) {
-      throw new KaggleError('cancelled', '删除已取消');
+      throw new KaggleError('cancelled', t('rws.deleteCancelled'));
     }
     if (entry.type === 'directory') {
       await deleteRemoteTree(client, entry.path, log, retryCount, signal);
@@ -1361,7 +1496,7 @@ async function deleteRemoteTree(
         () => client.deleteContents(entry.path, signal),
         retryCount,
         signal,
-        { cancelMessage: '删除已取消' }
+        { cancelMessage: t('rws.deleteCancelled') }
       );
     }
   }
@@ -1369,9 +1504,9 @@ async function deleteRemoteTree(
     () => client.deleteContents(remotePath, signal),
     retryCount,
     signal,
-    { cancelMessage: '删除已取消' }
+    { cancelMessage: t('rws.deleteCancelled') }
   );
-  log(`删除目录完成: ${remotePath}`);
+  log(t('remoteFs.deletedDir', { path: remotePath }));
 }
 
 async function copyRemoteTree(
@@ -1385,22 +1520,30 @@ async function copyRemoteTree(
   log: (message: string) => void
 ): Promise<number> {
   if (signal.aborted) {
-    throw new KaggleError('cancelled', '复制已取消');
+    throw new KaggleError('cancelled', t('rws.copyCancelled'));
   }
 
   const retry = <T>(label: string, action: () => Promise<T>): Promise<T> =>
     withRetries(action, retryCount, signal, {
-      cancelMessage: '复制已取消',
+      cancelMessage: t('rws.copyCancelled'),
       onRetry: (attempt, error, delayMs) => {
         log(
-          `${label}失败，${delayMs} ms 后重试（${attempt}/${retryCount}）：${shortError(error)}`
+          t('rws.copyStepRetry', {
+            label,
+            delayMs,
+            attempt,
+            max: retryCount,
+            error: shortError(error)
+          })
         );
       }
     });
 
   if (isDirectory) {
-    await retry(`创建目录 ${target}`, () => client.putDirectory(target, signal));
-    const entries = await retry(`列出目录 ${source}`, () =>
+    await retry(t('rws.copyStepCreateDir', { path: target }), () =>
+      client.putDirectory(target, signal)
+    );
+    const entries = await retry(t('rws.copyStepListDir', { path: source }), () =>
       client.listDirectory(source, signal)
     );
     let files = 0;
@@ -1409,7 +1552,7 @@ async function copyRemoteTree(
         continue;
       }
       if (signal.aborted) {
-        throw new KaggleError('cancelled', '复制已取消');
+        throw new KaggleError('cancelled', t('rws.copyCancelled'));
       }
       files += await copyRemoteTree(
         client,
@@ -1425,10 +1568,14 @@ async function copyRemoteTree(
     return files;
   }
 
-  const bytes = await retry(`读取 ${source}`, () => client.readFile(source, signal));
-  await retry(`写入 ${target}`, () => client.putFile(target, bytes, signal));
-  progress.report({ message: `已复制：${target}` });
-  log(`复制文件: ${source} -> ${target}`);
+  const bytes = await retry(t('rws.copyStepReadFile', { path: source }), () =>
+    client.readFile(source, signal)
+  );
+  await retry(t('rws.copyStepWriteFile', { path: target }), () =>
+    client.putFile(target, bytes, signal)
+  );
+  progress.report({ message: t('rws.copiedFileProgress', { target }) });
+  log(t('rws.copiedFileLog', { source, target }));
   return 1;
 }
 
@@ -1444,14 +1591,14 @@ async function ensureLocalDirectory(uri: vscode.Uri): Promise<void> {
   const stat = await statSafe(uri);
   if (stat) {
     if ((stat.type & vscode.FileType.Directory) === 0) {
-      throw new KaggleError('badRequest', `本地路径不是文件夹：${uri.fsPath}`);
+      throw new KaggleError('badRequest', t('rws.localPathNotDir', { path: uri.fsPath }));
     }
     return;
   }
   try {
     await vscode.workspace.fs.createDirectory(uri);
   } catch (error) {
-    throw localFileSystemError('创建本地文件夹失败', uri, error);
+    throw localFileSystemError(t('rws.createLocalFolderFailed'), uri, error);
   }
 }
 
@@ -1460,9 +1607,9 @@ function localFileSystemError(
   uri: vscode.Uri,
   error: unknown
 ): KaggleError {
-  return new KaggleError('unknown', `${action}：${uri.fsPath}`, {
+  return new KaggleError('unknown', `${action}: ${uri.fsPath}`, {
     detail: error instanceof Error ? error.message : String(error),
-    hint: '检查本地路径、写入权限和磁盘空间。',
+    hint: t('rws.localFsErrorHint'),
     cause: error
   });
 }

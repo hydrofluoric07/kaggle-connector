@@ -14,5 +14,12 @@ CLAUDE.md
 *.py
 *.ipynb
 *.vsix
+*.tgz
+.package/**
+.vsix-stage/**
+media/webview.js
+media/webview.css
+scripts/**
+**/*.ticket
 ui-refiner-for-vscode/**
 ui-refiner-for-vscode.zip

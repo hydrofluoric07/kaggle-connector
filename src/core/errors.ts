@@ -1,3 +1,5 @@
+import { getLocale, t } from './i18n';
+import { redactSensitiveUrls } from './url';
 export type ErrorKind =
   | 'auth'
   | 'forbidden'
@@ -53,7 +55,9 @@ export interface HttpResponseInfo {
   contentType?: string;
 }
 
-const URL_HINT = '请重新复制 Kaggle Notebook → Run → Kaggle Jupyter Server 中的“VS Code Compatible URL”，并在侧栏更新。';
+function urlHint(): string {
+  return t('error.urlHint');
+}
 
 export function classifyHttpError(info: HttpResponseInfo): KaggleError {
   const { status } = info;
@@ -61,33 +65,33 @@ export function classifyHttpError(info: HttpResponseInfo): KaggleError {
   const detail = truncate([parsed.message, parsed.reason].filter(Boolean).join(' — ') || info.body, 300);
 
   if (status >= 300 && status < 400) {
-    return new KaggleError('redirect', `请求被重定向（HTTP ${status}）`, {
+    return new KaggleError('redirect', t('error.http.redirect', { status }), {
       status,
       detail: truncate(info.location || detail, 300),
-      hint: `这通常表示 Kaggle 会话已结束并跳转到了登录页。${URL_HINT}`
+      hint: t('error.http.redirect.hint', { urlHint: urlHint() })
     });
   }
 
   switch (status) {
     case 401:
-      return new KaggleError('auth', '认证失败（HTTP 401）', {
+      return new KaggleError('auth', t('error.http.auth401'), {
         status,
         detail,
-        hint: URL_HINT
+        hint: urlHint()
       });
 
     case 403: {
       if (/permission denied|read[- ]only|\/kaggle\/input/i.test(info.body)) {
-        return new KaggleError('forbidden', '远端目录不可写（HTTP 403）', {
+        return new KaggleError('forbidden', t('error.http.forbiddenWrite'), {
           status,
           detail,
-          hint: 'Kaggle 上只有 /kaggle/working 可写；请将工作目录设置到可写目录。'
+          hint: t('error.http.forbiddenWrite.hint')
         });
       }
-      return new KaggleError('auth', '访问被拒绝（HTTP 403）', {
+      return new KaggleError('auth', t('error.http.forbidden'), {
         status,
         detail,
-        hint: `会话可能已过期，或该目录不可写。${URL_HINT}`
+        hint: t('error.http.forbidden.hint', { urlHint: urlHint() })
       });
     }
 
@@ -101,69 +105,69 @@ export function classifyHttpError(info: HttpResponseInfo): KaggleError {
       const looksJson = isJsonHttpResponse(info.contentType, info.body);
       const isPlainNotFound = !looksJson && isPlainTextNotFoundBody(info.contentType, info.body);
       if (isFixedSessionEndpoint(info.url) || (!looksJson && !isPlainNotFound)) {
-        return new KaggleError('auth', 'Kaggle 会话可能已失效（HTTP 404）', {
+        return new KaggleError('auth', t('error.http.session404'), {
           status,
           detail,
-          hint: `当前链接已无法访问。${URL_HINT}`
+          hint: t('error.http.session404.hint', { urlHint: urlHint() })
         });
       }
-      return new KaggleError('notFound', '远端路径不存在（HTTP 404）', {
+      return new KaggleError('notFound', t('error.http.notFound'), {
         status,
         detail,
-        hint: '请检查工作目录和 Jupyter URL；若链接缺少 /proxy 或会话已结束也会返回 404。'
+        hint: t('error.http.notFound.hint')
       });
     }
 
     case 400:
       if (/not empty/i.test(info.body)) {
-        return new KaggleError('badRequest', '目录非空（HTTP 400）', {
+        return new KaggleError('badRequest', t('error.http.dirNotEmpty'), {
           status,
           detail,
-          hint: '服务器禁止直接删除非空目录；请先删除目录内的文件，或确认服务器允许递归删除。'
+          hint: t('error.http.dirNotEmpty.hint')
         });
       }
-      return new KaggleError('badRequest', '请求被 Jupyter 拒绝（HTTP 400）', {
+      return new KaggleError('badRequest', t('error.http.badRequest'), {
         status,
         detail,
-        hint: '常见原因是路径格式不合法、文件格式异常或目标目录冲突，可查看日志了解详情。'
+        hint: t('error.http.badRequest.hint')
       });
 
     case 409:
-      return new KaggleError('badRequest', '目标路径已存在（HTTP 409）', {
+      return new KaggleError('badRequest', t('error.http.conflict'), {
         status,
         detail,
-        hint: '请换一个目标名称，或先删除/重命名目标路径。'
+        hint: t('error.http.conflict.hint')
       });
 
     case 413:
-      return new KaggleError('tooLarge', '文件过大，服务器拒绝接收（HTTP 413）', {
+      return new KaggleError('tooLarge', t('error.http.tooLarge'), {
         status,
         detail,
-        hint: '请调低设置中的 kaggleConnector.maxFileSizeMB，或改用 Kaggle Dataset 上传大文件。'
+        hint: t('error.http.tooLarge.hint')
       });
 
     case 500:
-      return new KaggleError('server', 'Jupyter 服务器保存文件失败（HTTP 500）', {
+      return new KaggleError('server', t('error.http.server500'), {
         status,
         detail,
         hint: /No such file or directory|Not a directory|Permission denied/i.test(info.body)
-          ? '远端父目录不存在或路径冲突。插件会尝试自动创建目录；若仍失败请检查工作目录设置。'
-          : '服务器内部错误；可稍后重试，并查看日志了解详情。',
+          ? t('error.http.server500.missingParentHint')
+          : t('error.http.server500.hint'),
         retryable: true
       });
 
     case 502:
     case 503:
     case 504:
-      return new KaggleError('gateway', `Kaggle 代理暂不可用（HTTP ${status}）`, {
+      return new KaggleError('gateway', t('error.http.gateway', { status }), {
         status,
         detail,
-        hint: 'Kaggle 会话可能尚未启动、已停止或正在重启，请确认 Notebook 会话仍在运行。',
+        hint: t('error.http.gateway.hint'),
         retryable: true
       });
 
     default:
-      return new KaggleError('unknown', `请求失败（HTTP ${status}）`, {
+      return new KaggleError('unknown', t('error.http.generic', { status }), {
         status,
         detail,
         retryable: status >= 500
@@ -172,10 +176,10 @@ export function classifyHttpError(info: HttpResponseInfo): KaggleError {
 }
 
 export function nonJsonError(_url: string, body: string, status = 200): KaggleError {
-  return new KaggleError('nonJson', `服务器返回了非预期的响应（HTTP ${status}）`, {
+  return new KaggleError('nonJson', t('error.http.nonJson', { status }), {
     status,
     detail: truncate(body, 200),
-    hint: `这通常表示 Kaggle 会话已过期并跳转到了登录页。${URL_HINT}`
+    hint: t('error.http.nonJson.hint', { urlHint: urlHint() })
   });
 }
 
@@ -189,7 +193,7 @@ export function classifyNetworkError(error: unknown): KaggleError {
   const message = typeof candidate?.message === 'string' ? candidate.message : String(error);
 
   if (candidate?.name === 'AbortError' || /cancelled|canceled|aborted/i.test(message)) {
-    return new KaggleError('cancelled', '操作已取消', { cause: error });
+    return new KaggleError('cancelled', t('common.cancelled'), { cause: error });
   }
 
   switch (code) {
@@ -197,18 +201,18 @@ export function classifyNetworkError(error: unknown): KaggleError {
     case 'UND_ERR_CONNECT_TIMEOUT':
     case 'UND_ERR_HEADERS_TIMEOUT':
     case 'UND_ERR_BODY_TIMEOUT':
-      return new KaggleError('timeout', '请求超时', {
+      return new KaggleError('timeout', t('error.net.timeout'), {
         detail: message,
-        hint: '请检查网络、代理，或确认 Kaggle Jupyter Server 是否仍在运行或已过期。',
+        hint: t('error.net.timeout.hint'),
         retryable: true,
         cause: error
       });
 
     case 'ENOTFOUND':
     case 'EAI_AGAIN':
-      return new KaggleError('dns', '无法解析 Kaggle 域名（DNS 失败）', {
+      return new KaggleError('dns', t('error.net.dns'), {
         detail: message,
-        hint: '请检查网络或代理设置；部分网络环境下需要在 VS Code 设置中配置 kaggleConnector.proxy。',
+        hint: t('error.net.dns.hint'),
         retryable: true,
         cause: error
       });
@@ -218,9 +222,9 @@ export function classifyNetworkError(error: unknown): KaggleError {
     case 'EHOSTUNREACH':
     case 'ENETUNREACH':
     case 'ERR_PROXY_CONNECTION_FAILED':
-      return new KaggleError('network', '无法连接 Kaggle 服务器', {
+      return new KaggleError('network', t('error.net.connect'), {
         detail: `${code}${message ? `: ${message}` : ''}`,
-        hint: '请检查网络或代理；如使用本地代理，请在 VS Code 设置中配置 kaggleConnector.proxy。',
+        hint: t('error.net.connect.hint'),
         retryable: true,
         cause: error
       });
@@ -231,17 +235,17 @@ export function classifyNetworkError(error: unknown): KaggleError {
     case 'SELF_SIGNED_CERT_IN_CHAIN':
     case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':
     case 'ERR_TLS_CERT_ALTNAME_INVALID':
-      return new KaggleError('tls', 'TLS/证书校验失败', {
+      return new KaggleError('tls', t('error.net.tls'), {
         detail: `${code}${message ? `: ${message}` : ''}`,
-        hint: '代理或网络可能拦截了 HTTPS 请求，请检查代理证书设置。',
+        hint: t('error.net.tls.hint'),
         cause: error
       });
 
     default:
       if (/timeout/i.test(message)) {
-        return new KaggleError('timeout', '请求超时', {
+        return new KaggleError('timeout', t('error.net.timeout'), {
           detail: message,
-          hint: '请检查网络、代理，或确认 Kaggle Jupyter Server 是否仍在运行或已过期。',
+          hint: t('error.net.timeout.hint'),
           retryable: true,
           cause: error
         });
@@ -249,11 +253,11 @@ export function classifyNetworkError(error: unknown): KaggleError {
       if (!code) {
         // A plain Error (validation, local I/O) is not a network failure;
         // keep its own message instead of blaming the proxy.
-        return new KaggleError('unknown', message || '操作失败', { cause: error });
+        return new KaggleError('unknown', message || t('error.opFailed'), { cause: error });
       }
-      return new KaggleError('network', '网络请求失败', {
+      return new KaggleError('network', t('error.net.failed'), {
         detail: `${code}: ${message}`,
-        hint: '请检查网络或代理设置（kaggleConnector.proxy 或 HTTPS_PROXY）。',
+        hint: t('error.net.failed.hint'),
         cause: error
       });
   }
@@ -292,22 +296,23 @@ export function describeError(error: unknown): string {
   if (typed.hint) {
     parts.push(typed.hint);
   }
-  return parts.join(' | ');
+  return redactSensitiveUrls(parts.join(' | '));
 }
 
 export function shortError(error: unknown): string {
   const typed = error instanceof KaggleError ? error : classifyNetworkError(error);
   if (!typed.hint) {
-    return typed.message;
+    return redactSensitiveUrls(typed.message);
   }
   const message = typed.message.trim();
-  const separator = /[。！？.!?]$/.test(message) ? ' ' : '。';
-  return `${message}${separator}${typed.hint}`;
+  const separator = /[。！？.!?]$/.test(message) ? ' ' : getLocale() === 'zh-CN' ? '。' : '. ';
+  return redactSensitiveUrls(`${message}${separator}${typed.hint}`);
 }
 
 export function formatSessionProblem(error: unknown): string {
   const summary = shortError(error);
-  return /^Kaggle 会话可能已失效/.test(summary) ? summary : `Kaggle 会话可能已失效：${summary}`;
+  const prefix = t('error.sessionProblemPrefix');
+  return summary.startsWith(prefix) ? summary : t('error.sessionProblem', { summary });
 }
 
 export function isJsonHttpResponse(contentType: string | undefined, body: string): boolean {

@@ -34,9 +34,9 @@ import {
 } from './core/aiPolicy';
 import { KaggleError, isConnectionError, isSessionError, shortError } from './core/errors';
 import {
-  selectPrimaryKeepAliveSession,
+  selectPrimaryNotebookSession,
   type JupyterSessionSummary
-} from './core/keepAliveActivity';
+} from './core/jupyterSessions';
 import {
   createRichToolResult,
   type AiToolImageAttachment
@@ -87,7 +87,9 @@ export interface AiKernelOpsDeps {
   loadServerUrl: () => Promise<string>;
   createClient: (serverUrl: string) => AiKernelClient;
   isManuallyDisconnected?: () => boolean;
-  checkRemoteEditorConflict?: (remotePath: string) => string | undefined;
+  checkRemoteEditorConflict?: (
+    remotePath: string
+  ) => string | undefined | Promise<string | undefined>;
   onMutated?: (event: {
     invalidate?: readonly string[];
     parents?: readonly string[];
@@ -97,6 +99,7 @@ export interface AiKernelOpsDeps {
   log: (message: string) => void;
   executionKernelIdleMs?: number;
   utilityKernelIdleMs?: number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 type KernelTarget = 'ai' | 'primary' | 'kernel';
@@ -185,7 +188,7 @@ export class AiKernelOps {
         signal
       );
       this.assertScriptOk(res);
-      this.deps.log(`[AI] list_input path="${scoped.relativePath || '/'}"`);
+      this.deps.log(`[MCP] list_input path="${scoped.relativePath || '/'}"`);
       return res;
     });
   }
@@ -198,7 +201,7 @@ export class AiKernelOps {
     const rawPath = requiredString(args.path, 'path');
     const rootRaw = optionalString(args.root, 'root') ?? 'kaggleInput';
     if (rootRaw !== 'kaggleInput' && rootRaw !== 'remoteDir' && rootRaw !== 'jupyterRoot') {
-      throw new AiToolError('INVALID_ARGS', `无效的 root 参数 "${rootRaw}"。`);
+      throw new AiToolError('INVALID_ARGS', `Invalid root parameter "${rootRaw}".`);
     }
     const sampleRows = clampInt(optionalNumber(args.sampleRows, 'sampleRows'), 5, 1, 20);
     const delimiter = optionalString(args.delimiter, 'delimiter');
@@ -237,7 +240,7 @@ export class AiKernelOps {
           }
       >(client, script, 45_000, signal);
       this.assertScriptOk(res);
-      this.deps.log(`[AI] inspect_data root=${rootRaw} target="${targetAbsPath}"`);
+      this.deps.log(`[MCP] inspect_data root=${rootRaw} target="${targetAbsPath}"`);
 
       if (res.previewImage && typeof res.previewImage.data === 'string') {
         const mime =
@@ -308,7 +311,7 @@ export class AiKernelOps {
       );
       this.assertScriptOk(res);
       this.deps.log(
-        `[AI] search_files path="${resolvedRel || '/'}" matches=${String(res.matchCount ?? 0)}`
+        `[MCP] search_files path="${resolvedRel || '/'}" matches=${String(res.matchCount ?? 0)}`
       );
       return {
         ...res,
@@ -356,7 +359,7 @@ export class AiKernelOps {
         signal
       );
       this.assertScriptOk(res);
-      this.deps.log(`[AI] tail_file path="${resolvedRel}" lines=${String(res.returnedLines ?? 0)}`);
+      this.deps.log(`[MCP] tail_file path="${resolvedRel}" lines=${String(res.returnedLines ?? 0)}`);
       return {
         path: resolvedRel,
         ...res
@@ -413,7 +416,7 @@ export class AiKernelOps {
         maxImages
       });
       this.deps.log(
-        `[AI] run_code target=${resolved.target} kernel=${resolved.kernelId} ok=${formatted.ok} durationMs=${durationMs}`
+        `[MCP] run_code target=${resolved.target} kernel=${resolved.kernelId} ok=${formatted.ok} durationMs=${durationMs}`
       );
 
       const payload: Record<string, unknown> = {
@@ -488,7 +491,7 @@ export class AiKernelOps {
         this.assertScriptOk(res);
       }
       this.deps.log(
-        `[AI] run_shell cwd="${resolvedCwdRel || '/'}" exitCode=${String(res.exitCode ?? '')} timedOut=${String(res.timedOut ?? false)}`
+        `[MCP] run_shell cwd="${resolvedCwdRel || '/'}" exitCode=${String(res.exitCode ?? '')} timedOut=${String(res.timedOut ?? false)}`
       );
       return res;
     });
@@ -542,7 +545,7 @@ export class AiKernelOps {
         signal
       );
       this.assertScriptOk(res);
-      this.deps.log(`[AI] start_job id=${jobId} cwd="${resolvedCwdRel || '/'}"`);
+      this.deps.log(`[MCP] start_job id=${jobId} cwd="${resolvedCwdRel || '/'}"`);
       return res;
     });
   }
@@ -575,8 +578,99 @@ export class AiKernelOps {
         signal
       );
       this.assertScriptOk(res);
-      this.deps.log(`[AI] job_logs jobId=${jobId ?? '<list>'}`);
+      this.deps.log(`[MCP] job_logs jobId=${jobId ?? '<list>'}`);
       return res;
+    });
+  }
+
+  async waitJob(
+    args: Record<string, unknown>,
+    settings: AiKernelOpsSettings,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const jobId = validateJobId(requiredString(args.jobId, 'jobId'));
+    const timeoutSeconds = clampExecutionTimeoutSeconds(
+      optionalNumber(args.timeoutSeconds, 'timeoutSeconds')
+    );
+    const pollIntervalMs =
+      clampInt(optionalNumber(args.pollIntervalSeconds, 'pollIntervalSeconds'), 3, 1, 30) * 1000;
+    const tailLines = clampInt(optionalNumber(args.tailLines, 'tailLines'), 100, 1, 500);
+    const maxCap = clampAiMaxReadBytes(settings.maxReadBytes);
+    const requestedMaxBytes = optionalNumber(args.maxBytes, 'maxBytes');
+    const maxBytes =
+      requestedMaxBytes !== undefined
+        ? Math.min(maxCap, Math.max(1024, Math.floor(requestedMaxBytes)))
+        : maxCap;
+    const sleep = this.deps.sleep ?? sleepAbortable;
+
+    return this.withClient(async (client) => {
+      const startedAt = Date.now();
+      const deadline = startedAt + timeoutSeconds * 1000;
+      let polls = 0;
+
+      const fetchSnapshot = async (includeLogs: boolean) => {
+        if (signal?.aborted) {
+          throw new KaggleError('cancelled', 'Waiting for background job was cancelled.');
+        }
+        const script = buildJobLogsScript({
+          jobId,
+          tailLines,
+          maxBytes,
+          includeLogs
+        });
+        const res = await this.runUtilityJson<
+          ScriptResponseBase & { job?: Record<string, unknown> } & Record<string, unknown>
+        >(client, script, 30_000, signal);
+        this.assertScriptOk(res);
+        return res;
+      };
+
+      while (true) {
+        const statusRes = await fetchSnapshot(false);
+        polls += 1;
+        const job = statusRes.job;
+        const stillRunning = isJobRunning(job);
+
+        if (!stillRunning) {
+          // If the process just exited before runner.py finished atomic meta.json update,
+          // pause briefly so the final snapshot captures exitCode and endedAt.
+          if (job?.exitCode === undefined && job?.status === 'exited') {
+            await sleep(150, signal);
+          }
+          const finalRes = await fetchSnapshot(true);
+          const finalRunning = isJobRunning(finalRes.job);
+          const waitedMs = Date.now() - startedAt;
+          this.deps.log(
+            `[MCP] job_wait jobId=${jobId} completed=${!finalRunning} polls=${polls} waitedMs=${waitedMs}`
+          );
+          return {
+            ...finalRes,
+            completed: !finalRunning,
+            timedOut: finalRunning,
+            waitedMs,
+            polls
+          };
+        }
+
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          const finalRes = await fetchSnapshot(true);
+          const finalRunning = isJobRunning(finalRes.job);
+          const waitedMs = Date.now() - startedAt;
+          this.deps.log(
+            `[MCP] job_wait jobId=${jobId} timedOut=${finalRunning} polls=${polls} waitedMs=${waitedMs}`
+          );
+          return {
+            ...finalRes,
+            completed: !finalRunning,
+            timedOut: finalRunning,
+            waitedMs,
+            polls
+          };
+        }
+
+        await sleep(Math.min(pollIntervalMs, remainingMs), signal);
+      }
     });
   }
 
@@ -593,7 +687,7 @@ export class AiKernelOps {
         signal
       );
       this.assertScriptOk(res);
-      this.deps.log(`[AI] stop_job jobId=${jobId} force=${force}`);
+      this.deps.log(`[MCP] stop_job jobId=${jobId} force=${force}`);
       return res;
     });
   }
@@ -604,7 +698,7 @@ export class AiKernelOps {
         client.listKernels(signal),
         client.listSessions(10_000, signal).catch(() => [] as JupyterSessionSummary[])
       ]);
-      const primary = selectPrimaryKeepAliveSession(sessions);
+      const primary = selectPrimaryNotebookSession(sessions);
       const sessionByKernelId = new Map<string, JupyterSessionSummary>();
       for (const s of sessions) {
         sessionByKernelId.set(s.kernelId, s);
@@ -631,7 +725,7 @@ export class AiKernelOps {
         };
       });
 
-      this.deps.log(`[AI] list_kernels count=${items.length}`);
+      this.deps.log(`[MCP] list_kernels count=${items.length}`);
       return {
         total: items.length,
         activeAiKernelId: this.executionKernelId,
@@ -648,7 +742,7 @@ export class AiKernelOps {
   ): Promise<unknown> {
     const action = requiredString(args.action, 'action');
     if (action !== 'interrupt' && action !== 'restart' && action !== 'shutdown') {
-      throw new AiToolError('INVALID_ARGS', `不支持的内核操作 "${action}"。`);
+      throw new AiToolError('INVALID_ARGS', `Unsupported kernel action "${action}".`);
     }
     const target = optionalKernelTarget(args.target, args.kernelId);
     const explicitKernelId = optionalString(args.kernelId, 'kernelId');
@@ -664,14 +758,14 @@ export class AiKernelOps {
         if (action === 'shutdown') {
           throw new AiToolError(
             'FORBIDDEN',
-            '出于安全保护，关闭 Kaggle 主 Notebook 内核必须显式传入 kernelId。',
-            { hint: '请先调用 kaggle_kernel(action="list") 确认主内核 ID，再显式指定 kernelId 执行。' }
+            'Shutting down the primary Kaggle notebook kernel requires an explicit kernelId.',
+            { hint: 'Call kaggle_kernel(action="list") first to confirm the primary kernel ID, then pass kernelId explicitly.' }
           );
         }
         const sessions = await client.listSessions(10_000, signal);
-        const primary = selectPrimaryKeepAliveSession(sessions);
+        const primary = selectPrimaryNotebookSession(sessions);
         if (!primary) {
-          throw new AiToolError('NOT_FOUND', '未找到运行中的 Kaggle 主 Notebook 内核。');
+          throw new AiToolError('NOT_FOUND', 'No running primary Kaggle notebook kernel found.');
         }
         kernelId = primary.kernelId;
       } else {
@@ -681,11 +775,11 @@ export class AiKernelOps {
               ok: true,
               action,
               target: 'ai',
-              message: '当前没有运行中的 AI 持久会话内核。'
+              message: 'No persistent AI session kernel is currently running.'
             };
           }
-          throw new AiToolError('NOT_FOUND', '当前尚未启动 AI 持久会话内核。', {
-            hint: '可先执行 kaggle_run_code，或通过 kaggle_kernel(action="list") 查看其他可用内核。'
+          throw new AiToolError('NOT_FOUND', 'No persistent AI session kernel has been started yet.', {
+            hint: 'Run kaggle_run_code first, or list other available kernels with kaggle_kernel(action="list").'
           });
         }
         kernelId = this.executionKernelId;
@@ -716,7 +810,7 @@ export class AiKernelOps {
         }
       }
 
-      this.deps.log(`[AI] control_kernel action=${action} target=${resolvedTarget} kernel=${kernelId}`);
+      this.deps.log(`[MCP] control_kernel action=${action} target=${resolvedTarget} kernel=${kernelId}`);
       return {
         ok: true,
         action,
@@ -752,18 +846,18 @@ export class AiKernelOps {
     if (saveOutputs && settings.permissionMode === 'readOnly') {
       throw new AiToolError(
         'PERMISSION_DENIED',
-        '当前 AI 权限模式为 "readOnly"，无法将 Cell 执行输出写回 .ipynb 文件。',
+        'Current MCP permission mode is "readOnly"; cannot write cell outputs back to .ipynb.',
         {
-          hint: '可传 saveOutputs: false 仅执行不落盘，或在侧栏设置将权限级别调整为“读写”。'
+          hint: 'Pass saveOutputs: false to execute without saving, or set permissions to readWrite via kaggle-connector config or the sidebar.'
         }
       );
     }
 
     if (saveOutputs) {
-      const conflict = this.deps.checkRemoteEditorConflict?.(resolvedPath);
+      const conflict = await this.deps.checkRemoteEditorConflict?.(resolvedPath);
       if (conflict) {
         throw new AiToolError('CONFLICT', conflict, {
-          hint: '请先在 VS Code 中保存远端编辑器改动，或传 saveOutputs: false。',
+          hint: 'Save the open remote editor in VS Code first, or pass saveOutputs: false.',
           details: { path: resolvedPath }
         });
       }
@@ -781,7 +875,7 @@ export class AiKernelOps {
       if (cellIdArg) {
         const found = doc.cells.findIndex((c) => c.id === cellIdArg);
         if (found < 0) {
-          throw new AiToolError('NOT_FOUND', `Notebook 中未找到 cellId="${cellIdArg}"。`);
+          throw new AiToolError('NOT_FOUND', `cellId="${cellIdArg}" not found in notebook.`);
         }
         indices.push(found);
       } else if (cellIndicesArg && cellIndicesArg.length > 0) {
@@ -790,7 +884,7 @@ export class AiKernelOps {
           if (n < 0 || n >= doc.cells.length) {
             throw new AiToolError(
               'INVALID_ARGS',
-              `cellIndices 中的索引 ${n} 超出范围（共 ${doc.cells.length} 个 cell）。`
+              `Index ${n} in cellIndices is out of range (total ${doc.cells.length} cells).`
             );
           }
           indices.push(n);
@@ -800,14 +894,14 @@ export class AiKernelOps {
         if (n < 0 || n >= doc.cells.length) {
           throw new AiToolError(
             'INVALID_ARGS',
-            `cellIndex (${n}) 超出范围（共 ${doc.cells.length} 个 cell）。`
+            `cellIndex (${n}) is out of range (total ${doc.cells.length} cells).`
           );
         }
         indices.push(n);
       } else {
         throw new AiToolError(
           'INVALID_ARGS',
-          '必须提供 cellIndex、cellIndices 或 cellId 之一以指定要运行的 Cell。'
+          'Provide one of cellIndex, cellIndices, or cellId to specify cells to run.'
         );
       }
 
@@ -834,7 +928,7 @@ export class AiKernelOps {
             id: cell.id,
             cellType: cell.cell_type,
             skipped: true,
-            reason: '非 code 类型 Cell，跳过执行'
+            reason: 'Skipped non-code cell'
           });
           continue;
         }
@@ -905,7 +999,7 @@ export class AiKernelOps {
       }
 
       this.deps.log(
-        `[AI] notebook_run_cell path="${resolvedPath}" ran=${ranCount} saved=${saved} images=${collectedImages.length}`
+        `[MCP] notebook_run_cell path="${resolvedPath}" ran=${ranCount} saved=${saved} images=${collectedImages.length}`
       );
 
       const payload: Record<string, unknown> = {
@@ -939,8 +1033,8 @@ export class AiKernelOps {
     if (explicitKernelId) {
       const kernels = await client.listKernels(signal);
       if (!kernels.some((k) => k.id === explicitKernelId)) {
-        throw new AiToolError('NOT_FOUND', `未找到指定的内核 kernelId="${explicitKernelId}"。`, {
-          hint: '请先调用 kaggle_kernel(action="list") 查看当前活跃内核列表。'
+        throw new AiToolError('NOT_FOUND', `Kernel not found: kernelId="${explicitKernelId}".`, {
+          hint: 'Call kaggle_kernel(action="list") to inspect active kernels.'
         });
       }
       return { kernelId: explicitKernelId, target: 'kernel', created: false };
@@ -948,10 +1042,10 @@ export class AiKernelOps {
 
     if (target === 'primary') {
       const sessions = await client.listSessions(10_000, signal);
-      const primary = selectPrimaryKeepAliveSession(sessions);
+      const primary = selectPrimaryNotebookSession(sessions);
       if (!primary) {
-        throw new AiToolError('NOT_FOUND', '当前没有运行中的 Kaggle 主 Notebook 内核。', {
-          hint: '请改用默认的 target="ai" 在托管 AI 内核中执行，或先在 Kaggle 打开 Notebook。'
+        throw new AiToolError('NOT_FOUND', 'No running primary Kaggle notebook kernel found.', {
+          hint: 'Use the default target="ai" to run in the managed AI kernel, or open the notebook in Kaggle first.'
         });
       }
       return { kernelId: primary.kernelId, target: 'primary', created: false };
@@ -972,7 +1066,7 @@ export class AiKernelOps {
     if (remoteDir) {
       await this.syncKernelCwdBestEffort(client, newId, remoteDir, signal, true);
     }
-    this.deps.log(`[AI] 已创建持久 AI 执行内核: ${newId}`);
+    this.deps.log(`[MCP] Created persistent AI execution kernel: ${newId}`);
     return { kernelId: newId, target: 'ai', created: true };
   }
 
@@ -1009,7 +1103,7 @@ export class AiKernelOps {
       if (exec.errorName) {
         throw new AiToolError(
           'INTERNAL_ERROR',
-          `远端辅助脚本执行异常：${exec.errorName}: ${exec.errorValue ?? ''}`
+          `Remote utility script failed: ${exec.errorName}: ${exec.errorValue ?? ''}`
         );
       }
       return parseMarkedJsonOutput<T>(exec.stdout);
@@ -1037,7 +1131,7 @@ export class AiKernelOps {
       if (retryExec.errorName) {
         throw new AiToolError(
           'INTERNAL_ERROR',
-          `远端辅助脚本执行异常：${retryExec.errorName}: ${retryExec.errorValue ?? ''}`
+          `Remote utility script failed: ${retryExec.errorName}: ${retryExec.errorValue ?? ''}`
         );
       }
       return parseMarkedJsonOutput<T>(retryExec.stdout);
@@ -1074,7 +1168,7 @@ export class AiKernelOps {
         storeHistory: false
       });
     } catch (error) {
-      this.deps.log(`[AI] 同步内核工作目录跳过: ${shortError(error)}`);
+      this.deps.log(`[MCP] Skipped syncing kernel cwd: ${shortError(error)}`);
     }
   }
 
@@ -1083,7 +1177,7 @@ export class AiKernelOps {
       return;
     }
     const code = res?.code;
-    const message = res?.message || '远端脚本执行失败';
+    const message = res?.message || 'Remote script execution failed';
     if (
       code === 'NOT_FOUND' ||
       code === 'OUT_OF_SCOPE' ||
@@ -1151,7 +1245,7 @@ export class AiKernelOps {
     const client = this.deps.createClient(url);
     try {
       await client.deleteKernel(id);
-      this.deps.log(`[AI] 空闲自动回收远端内核 (${kind}): ${id}`);
+      this.deps.log(`[MCP] Reaped idle remote kernel (${kind}): ${id}`);
     } catch {
       // Ignore cleanup failures.
     } finally {
@@ -1161,14 +1255,14 @@ export class AiKernelOps {
 
   private async withClient<T>(action: (client: AiKernelClient) => Promise<T>): Promise<T> {
     if (this.deps.isManuallyDisconnected?.()) {
-      throw new AiToolError('NOT_CONNECTED', '已手动断开 Kaggle 连接。', {
-        hint: '请在 VS Code 的 Kaggle Connector 侧栏点击“连接”恢复会话后再重试。'
+      throw new AiToolError('NOT_CONNECTED', 'Kaggle connection is manually disconnected.', {
+        hint: 'Run kaggle-connector connect or reconnect from the sidebar.'
       });
     }
     const url = (await this.deps.loadServerUrl()) ?? '';
     if (!url) {
-      throw new AiToolError('NOT_CONNECTED', '尚未设置 Kaggle Jupyter URL。', {
-        hint: '请先在 VS Code 的 Kaggle Connector 侧栏粘贴运行中的 Jupyter URL 并连接。'
+      throw new AiToolError('NOT_CONNECTED', 'Kaggle Jupyter URL is not configured.', {
+        hint: 'Run kaggle-connector connect or enter the Jupyter URL in the sidebar.'
       });
     }
 
@@ -1196,6 +1290,31 @@ export class AiKernelOps {
 function toWorkingAbsPath(relativePath: string): string {
   const normalized = normalizeRemotePath(relativePath);
   return normalized ? `${KAGGLE_WORKING_ROOT}/${normalized}` : KAGGLE_WORKING_ROOT;
+}
+
+function isJobRunning(job: Record<string, unknown> | undefined): boolean {
+  return job?.status === 'running' && job?.alive !== false;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new KaggleError('cancelled', 'Waiting for background job was cancelled.'));
+  }
+  const duration = Math.max(0, Math.floor(ms));
+  if (duration === 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new KaggleError('cancelled', 'Waiting for background job was cancelled.'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, duration);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function formatRichExecutionPayload(
@@ -1292,7 +1411,7 @@ function formatRichExecutionPayload(
 
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) {
-    throw new AiToolError('INVALID_ARGS', `${field} 必须是非空字符串。`);
+    throw new AiToolError('INVALID_ARGS', `${field} must be a non-empty string.`);
   }
   return value.trim();
 }
@@ -1302,7 +1421,7 @@ function optionalString(value: unknown, field: string): string | undefined {
     return undefined;
   }
   if (typeof value !== 'string') {
-    throw new AiToolError('INVALID_ARGS', `${field} 必须是字符串。`);
+    throw new AiToolError('INVALID_ARGS', `${field} must be a string.`);
   }
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
@@ -1313,7 +1432,7 @@ function optionalBoolean(value: unknown, field: string): boolean | undefined {
     return undefined;
   }
   if (typeof value !== 'boolean') {
-    throw new AiToolError('INVALID_ARGS', `${field} 必须是布尔值。`);
+    throw new AiToolError('INVALID_ARGS', `${field} must be a boolean.`);
   }
   return value;
 }
@@ -1323,7 +1442,7 @@ function optionalNumber(value: unknown, field: string): number | undefined {
     return undefined;
   }
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new AiToolError('INVALID_ARGS', `${field} 必须是有效数字。`);
+    throw new AiToolError('INVALID_ARGS', `${field} must be a finite number.`);
   }
   return value;
 }
@@ -1333,7 +1452,7 @@ function optionalStringArray(value: unknown, field: string): string[] | undefine
     return undefined;
   }
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-    throw new AiToolError('INVALID_ARGS', `${field} 必须是字符串数组。`);
+    throw new AiToolError('INVALID_ARGS', `${field} must be an array of strings.`);
   }
   return value.map((item) => item.trim()).filter(Boolean);
 }
@@ -1346,7 +1465,7 @@ function optionalNumberArray(value: unknown, field: string): number[] | undefine
     !Array.isArray(value) ||
     value.some((item) => typeof item !== 'number' || !Number.isFinite(item))
   ) {
-    throw new AiToolError('INVALID_ARGS', `${field} 必须是数字数组。`);
+    throw new AiToolError('INVALID_ARGS', `${field} must be an array of numbers.`);
   }
   return value as number[];
 }
@@ -1359,7 +1478,7 @@ function optionalStringRecord(
     return undefined;
   }
   if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new AiToolError('INVALID_ARGS', `${field} 必须是字符串键值对对象。`);
+    throw new AiToolError('INVALID_ARGS', `${field} must be a string key-value object.`);
   }
   const result: Record<string, string> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
@@ -1375,7 +1494,7 @@ function optionalPathRoot(value: unknown): 'remoteDir' | 'jupyterRoot' | undefin
   if (value === 'remoteDir' || value === 'jupyterRoot') {
     return value;
   }
-  throw new AiToolError('INVALID_ARGS', `无效的 pathRoot "${String(value)}"。`);
+  throw new AiToolError('INVALID_ARGS', `Invalid pathRoot "${String(value)}".`);
 }
 
 function optionalKernelTarget(target: unknown, kernelId: unknown): KernelTarget {
@@ -1388,7 +1507,7 @@ function optionalKernelTarget(target: unknown, kernelId: unknown): KernelTarget 
   if (target === 'primary' || target === 'kernel') {
     return target;
   }
-  throw new AiToolError('INVALID_ARGS', `无效的 target 参数 "${String(target)}"。`);
+  throw new AiToolError('INVALID_ARGS', `Invalid target parameter "${String(target)}".`);
 }
 
 function clampInt(

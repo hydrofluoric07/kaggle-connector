@@ -13,6 +13,7 @@ import {
   parseMarkedJsonOutput
 } from '../src/core/aiKernelScripts';
 import { AiToolError } from '../src/core/aiPolicy';
+import { KaggleError } from '../src/core/errors';
 import type { KernelExecuteResult } from '../src/ws';
 
 const SAMPLE_PNG_BASE64 =
@@ -287,6 +288,28 @@ test('AiKernelOps: reuses managed persistent AI kernel for runCode and returns m
   }
 });
 
+test('independent clients only dispose their own managed kernels', async () => {
+  const shared = new FakeKernelClient();
+  const create = () => new AiKernelOps({
+    loadServerUrl:async ()=>'https://example.test/k/s/proxy',
+    createClient:()=>shared,log:()=>undefined
+  });
+  const first=create(),second=create();
+  try{
+    await first.runCode({code:'x=1'},BASE_SETTINGS);
+    await second.runCode({code:'x=2'},BASE_SETTINGS);
+    const a=first.getActiveAiKernelId()!, b=second.getActiveAiKernelId()!;
+    assert.notEqual(a,b);
+    await first.dispose();
+    assert.equal(shared.kernels.has(a),false);
+    assert.equal(shared.kernels.has(b),true);
+    assert.equal(shared.kernels.has('k-primary'),true);
+  }finally{
+    await first.dispose();
+    await second.dispose();
+  }
+});
+
 test('AiKernelOps: runNotebookCells saves outputs by default and respects saveOutputs=false and readOnly mode', async () => {
   const fake = new FakeKernelClient();
   const initialNb = JSON.stringify({
@@ -477,6 +500,129 @@ test('AiKernelOps: runShell returns exitCode/stdout/stderr cleanly for non-zero 
     assert.equal(timeoutRes.exitCode, -9);
     assert.equal(timeoutRes.stdout, 'partial_out\n');
     assert.equal(timeoutRes.stderr, 'partial_err\n');
+  } finally {
+    await ops.dispose();
+  }
+});
+
+test('AiKernelOps: waitJob polls without logs, returns final logs on completion, handles timeout and abort', async () => {
+  const fake = new FakeKernelClient();
+  const seenIncludeLogs: boolean[] = [];
+  let pollCount = 0;
+  let scenario: 'finish-on-3rd' | 'always-running' | 'not-found' = 'finish-on-3rd';
+
+  const extractPayload = (code: string): Record<string, unknown> => {
+    const m = code.match(/base64\.b64decode\("([^"]+)"\)/);
+    assert.ok(m, 'expected base64 payload in job script');
+    return JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) as Record<string, unknown>;
+  };
+
+  fake.executeHandler = (_kernelId, code) => {
+    const payload = extractPayload(code);
+    const includeLogs = payload.includeLogs !== false;
+    seenIncludeLogs.push(includeLogs);
+
+    if (scenario === 'not-found') {
+      return {
+        stdout: `${AI_KERNEL_JSON_MARKER}${JSON.stringify({
+          ok: false,
+          code: 'NOT_FOUND',
+          message: '未找到后台任务: job_missing'
+        })}\n`,
+        stderr: ''
+      };
+    }
+
+    if (!includeLogs) {
+      pollCount += 1;
+    }
+    const done = scenario === 'finish-on-3rd' && pollCount >= 3;
+    const job = done
+      ? { jobId: 'job_abc', status: 'exited', alive: false, exitCode: 0 }
+      : { jobId: 'job_abc', status: 'running', alive: true };
+    const body = includeLogs
+      ? { ok: true, job, logs: done ? 'epoch 3 done' : 'epoch 1 running', returnedLines: 1, logBytes: 12, truncatedByBytes: false }
+      : { ok: true, job };
+    return {
+      stdout: `${AI_KERNEL_JSON_MARKER}${JSON.stringify(body)}\n`,
+      stderr: ''
+    };
+  };
+
+  let sleepCalls = 0;
+  const ops = new AiKernelOps({
+    loadServerUrl: async () => 'https://example.kaggle.net/k/sess/proxy',
+    createClient: () => fake,
+    log: () => undefined,
+    sleep: async (ms, signal) => {
+      sleepCalls += 1;
+      if (signal?.aborted) {
+        throw new KaggleError('cancelled', '等待后台任务已取消');
+      }
+      // Keep test fast while advancing real clock for timeout case when requested.
+      await new Promise((r) => setTimeout(r, Math.min(ms, 5)));
+    }
+  });
+
+  try {
+    // 1. Completes on 3rd poll: polls use includeLogs=false, final fetch uses includeLogs=true
+    const finished = (await ops.waitJob(
+      { jobId: 'job_abc', timeoutSeconds: 30, pollIntervalSeconds: 2, tailLines: 20 },
+      BASE_SETTINGS
+    )) as {
+      ok: boolean;
+      completed: boolean;
+      timedOut: boolean;
+      polls: number;
+      logs: string;
+      job: { exitCode?: number };
+    };
+    assert.equal(finished.ok, true);
+    assert.equal(finished.completed, true);
+    assert.equal(finished.timedOut, false);
+    assert.equal(finished.polls, 3);
+    assert.equal(finished.job.exitCode, 0);
+    assert.equal(finished.logs, 'epoch 3 done');
+    assert.deepEqual(seenIncludeLogs, [false, false, false, true]);
+    assert.equal(sleepCalls, 2);
+
+    // 2. Timeout returns timedOut=true, completed=false with latest logs
+    scenario = 'always-running';
+    seenIncludeLogs.length = 0;
+    const origDateNow = Date.now;
+    let fakeNow = 1000;
+    Date.now = () => {
+      fakeNow += 600;
+      return fakeNow;
+    };
+    try {
+      const timedOut = (await ops.waitJob(
+        { jobId: 'job_abc', timeoutSeconds: 1, pollIntervalSeconds: 1 },
+        BASE_SETTINGS
+      )) as { completed: boolean; timedOut: boolean; logs: string; polls: number };
+      assert.equal(timedOut.completed, false);
+      assert.equal(timedOut.timedOut, true);
+      assert.equal(timedOut.logs, 'epoch 1 running');
+      assert.ok(timedOut.polls >= 1);
+      assert.equal(seenIncludeLogs[seenIncludeLogs.length - 1], true);
+    } finally {
+      Date.now = origDateNow;
+    }
+
+    // 3. AbortSignal cancels immediately
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => ops.waitJob({ jobId: 'job_abc', timeoutSeconds: 10 }, BASE_SETTINGS, ac.signal),
+      (e: unknown) => e instanceof KaggleError && e.kind === 'cancelled'
+    );
+
+    // 4. Missing job surfaces NOT_FOUND
+    scenario = 'not-found';
+    await assert.rejects(
+      () => ops.waitJob({ jobId: 'job_missing', timeoutSeconds: 10 }, BASE_SETTINGS),
+      (e: unknown) => e instanceof AiToolError && e.code === 'NOT_FOUND'
+    );
   } finally {
     await ops.dispose();
   }

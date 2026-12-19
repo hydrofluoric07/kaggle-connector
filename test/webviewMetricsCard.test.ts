@@ -224,6 +224,7 @@ function createWebviewHarness() {
     ['keepAliveInterval', 'input'],
     ['keepAliveIntervalGroup', 'div'],
     ['save', 'button'],
+    ['testConnection', 'button'],
     ['metricsCard', 'section'],
     ['metricsDot', 'span'],
     ['metricsStatusText', 'span'],
@@ -238,19 +239,21 @@ function createWebviewHarness() {
     ['drawerBody', 'div'],
     ['drawerScrollbar', 'div'],
     ['drawerScrollbarThumb', 'div'],
-    ['aiEnabled', 'input'],
-    ['aiPermissionMode', 'div'],
-    ['aiPermissionHint', 'div'],
-    ['aiPermissionHintText', 'span'],
-    ['aiAllowOutsideRemoteDir', 'input'],
-    ['aiAllowCodeExecution', 'input'],
-    ['aiBridgeStatus', 'div'],
-    ['aiStatusLabel', 'span'],
-    ['aiBridgeStatusText', 'span'],
-    ['aiSubControls', 'div'],
-    ['aiMcpFormat', 'select'],
-    ['aiCopyMcpConfig', 'button'],
-    ['aiCopyMcpConfigLabel', 'span'],
+    ['mcpEnabled', 'input'],
+    ['mcpPermissionMode', 'div'],
+    ['mcpPermissionHint', 'div'],
+    ['mcpPermissionHintText', 'span'],
+    ['mcpAllowOutsideRemoteDir', 'input'],
+    ['mcpAllowCodeExecution', 'input'],
+    ['mcpSubControls', 'div'],
+    ['mcpFormat', 'select'],
+    ['mcpCopyConfig', 'button'],
+    ['mcpCopyConfigLabel', 'span'],
+    ['projectErrorBanner', 'section'],
+    ['projectErrorReason', 'div'],
+    ['projectErrorPath', 'div'],
+    ['projectErrorOpen', 'button'],
+    ['projectErrorRetry', 'button'],
     ['settingsBody', 'div'],
     ['settingsScrollbar', 'div'],
     ['settingsScrollbarThumb', 'div'],
@@ -267,7 +270,7 @@ function createWebviewHarness() {
     });
   };
 
-  const aiPermissionButtons = addSegmentOptions('aiPermissionMode', [
+  const mcpPermissionButtons = addSegmentOptions('mcpPermissionMode', [
     'readOnly',
     'readWrite',
     'full'
@@ -275,14 +278,15 @@ function createWebviewHarness() {
 
   byId.get('pathMode')!.value = 'workspaceRelative';
   byId.get('workspaceLocation')!.value = 'sidebar';
-  byId.get('aiMcpFormat')!.value = 'mcpServers';
-  byId.get('aiCopyMcpConfigLabel')!.textContent = '复制 MCP 配置';
-  byId.get('save')!.textContent = '连接';
+  byId.get('mcpFormat')!.value = 'mcpServers';
+  byId.get('mcpCopyConfigLabel')!.textContent = 'Copy MCP Config';
+  byId.get('save')!.textContent = 'Connect';
 
   byId.get('settingsDrawer')!.setAttribute('hidden', '');
   byId.get('settingsDrawer')!.setAttribute('aria-hidden', 'true');
   byId.get('settingsDrawerBackdrop')!.setAttribute('hidden', '');
   byId.get('settingsDrawerBackdrop')!.setAttribute('aria-hidden', 'true');
+  byId.get('projectErrorBanner')!.classList.add('hidden');
 
   const settingsScrollArea = new FakeElement('div');
   const drawerScrollArea = new FakeElement('div');
@@ -426,19 +430,22 @@ function createWebviewHarness() {
     keepAliveInput: byId.get('keepAlive')!,
     keepAliveIntervalInput: byId.get('keepAliveInterval')!,
     keepAliveIntervalGroup: byId.get('keepAliveIntervalGroup')!,
-    aiEnabledInput: byId.get('aiEnabled')!,
-    aiPermissionButtons,
-    aiPermissionHint: byId.get('aiPermissionHint')!,
-    aiPermissionHintText: byId.get('aiPermissionHintText')!,
-    aiAllowOutsideInput: byId.get('aiAllowOutsideRemoteDir')!,
-    aiAllowCodeExecutionInput: byId.get('aiAllowCodeExecution')!,
-    aiBridgeStatus: byId.get('aiBridgeStatus')!,
-    aiStatusLabel: byId.get('aiStatusLabel')!,
-    aiBridgeStatusText: byId.get('aiBridgeStatusText')!,
-    aiSubControls: byId.get('aiSubControls')!,
-    aiMcpFormat: byId.get('aiMcpFormat')!,
-    aiCopyMcpConfig: byId.get('aiCopyMcpConfig')!,
-    aiCopyMcpConfigLabel: byId.get('aiCopyMcpConfigLabel')!,
+    mcpEnabledInput: byId.get('mcpEnabled')!,
+    mcpPermissionButtons,
+    mcpPermissionHint: byId.get('mcpPermissionHint')!,
+    mcpPermissionHintText: byId.get('mcpPermissionHintText')!,
+    mcpAllowOutsideInput: byId.get('mcpAllowOutsideRemoteDir')!,
+    mcpAllowCodeExecutionInput: byId.get('mcpAllowCodeExecution')!,
+    mcpSubControls: byId.get('mcpSubControls')!,
+    mcpFormat: byId.get('mcpFormat')!,
+    mcpCopyConfig: byId.get('mcpCopyConfig')!,
+    mcpCopyConfigLabel: byId.get('mcpCopyConfigLabel')!,
+    projectErrorBanner: byId.get('projectErrorBanner')!,
+    projectErrorReason: byId.get('projectErrorReason')!,
+    projectErrorPath: byId.get('projectErrorPath')!,
+    projectErrorOpen: byId.get('projectErrorOpen')!,
+    projectErrorRetry: byId.get('projectErrorRetry')!,
+    metricsInterval: byId.get('metricsInterval')!,
     metricsCard: byId.get('metricsCard')!,
     metricsDot: byId.get('metricsDot')!,
     metricsStatusText: byId.get('metricsStatusText')!,
@@ -483,13 +490,59 @@ test('webview CSS uses IDE native tokens for switches, segmented controls, metri
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });
 
+function enableMonitoring(harness: ReturnType<typeof createWebviewHarness>) {
+  harness.dispatchMessage({
+    type: 'metricsConfig',
+    config: {
+      enabled: true, refreshIntervalSeconds: 10,
+      sidebar: { cpu: true, ram: true, gpu: true, disk: true, sessionDuration: true },
+      statusBar: {}
+    }
+  });
+}
+
+test('dropdown distinguishes disabled, manual and automatic monitoring', () => {
+  const harness = createWebviewHarness();
+  const select = harness.metricsInterval;
+  assert.equal(select.value, 'off');
+  for (const value of ['0', '30', 'off']) {
+    select.value = value;
+    select.dispatchEvent('change');
+    assert.deepEqual(harness.postedMessages.at(-1), {
+      type: 'setMetricsRefreshInterval', refreshIntervalSeconds: value === 'off' ? null : Number(value)
+    });
+  }
+  harness.dispatchMessage({
+    type: 'metricsConfig',
+    config: { enabled: true, refreshIntervalSeconds: 0, sidebar: { cpu: true }, statusBar: {} }
+  });
+  harness.dispatchMessage({ type: 'metricsState', metrics: { connected: true, status: 'idle' } });
+  assert.equal(harness.getFooter()?.text, 'Click refresh to collect metrics.');
+  harness.metricsRefresh.dispatchEvent('click');
+  assert.deepEqual(harness.postedMessages.at(-1), { type: 'refreshMetrics' });
+});
+
+test('monitoring is off by default and hides stale metrics after disabling', () => {
+  const harness = createWebviewHarness();
+  assert.equal(harness.metricsStatusText.textContent, 'Monitoring disabled');
+  enableMonitoring(harness);
+  assert.equal(harness.getRows().length, 5);
+  harness.dispatchMessage({ type: 'metricsConfig', config: { enabled: false, sidebar: {}, statusBar: {} } });
+  harness.dispatchMessage({ type: 'metricsState', metrics: { connected: true, refreshing: true } });
+  assert.equal(harness.metricsStatusText.textContent, 'Monitoring disabled');
+  assert.equal(harness.metricsCard.classList.contains('hidden'), false);
+  assert.equal(harness.metricsRefresh.classList.contains('hidden'), true);
+  assert.equal(harness.getRows().length, 0);
+});
+
 test('disconnected state renders all checked metrics with "-" and red status dot', () => {
   const harness = createWebviewHarness();
+  enableMonitoring(harness);
 
   assert.equal(harness.metricsCard.classList.contains('hidden'), false);
   assert.equal(harness.metricsDot.classList.contains('is-disconnected'), true);
   assert.equal(harness.metricsDot.classList.contains('is-connected'), false);
-  assert.equal(harness.metricsStatusText.textContent, '未连接');
+  assert.equal(harness.metricsStatusText.textContent, 'Disconnected');
   assert.equal(harness.metricsRefresh.disabled, true);
 
   const rows = harness.getRows();
@@ -499,19 +552,20 @@ test('disconnected state renders all checked metrics with "-" and red status dot
       { label: 'CPU', value: '-', hasBar: true, barWidth: '0.0%' },
       { label: 'RAM', value: '-', hasBar: true, barWidth: '0.0%' },
       { label: 'GPU', value: '-', hasBar: true, barWidth: '0.0%' },
-      { label: '磁盘', value: '-', hasBar: true, barWidth: '0.0%' },
-      { label: '运行时长', value: '-', hasBar: false, barWidth: undefined }
+      { label: 'Disk', value: '-', hasBar: true, barWidth: '0.0%' },
+      { label: 'Duration', value: '-', hasBar: false, barWidth: undefined }
     ]
   );
   assert.equal(rows.every((r) => r.muted), true);
   assert.deepEqual(harness.getFooter(), {
-    text: '未连接到 Kaggle 会话',
+    text: 'Not connected to a Kaggle session',
     hasError: false
   });
 });
 
 test('connected pure CPU session still displays checked GPU row with "-"', () => {
   const harness = createWebviewHarness();
+  enableMonitoring(harness);
 
   harness.dispatchMessage({
     type: 'metricsState',
@@ -542,7 +596,7 @@ test('connected pure CPU session still displays checked GPU row with "-"', () =>
   });
 
   assert.equal(harness.metricsDot.classList.contains('is-connected'), true);
-  assert.equal(harness.metricsStatusText.textContent, '已连接');
+  assert.equal(harness.metricsStatusText.textContent, 'Connected');
   assert.equal(harness.metricsRefresh.disabled, false);
 
   const rows = harness.getRows();
@@ -552,12 +606,12 @@ test('connected pure CPU session still displays checked GPU row with "-"', () =>
       { label: 'CPU', value: '0.1%', muted: false, hasBar: true },
       { label: 'RAM', value: '1.4/30G', muted: false, hasBar: true },
       { label: 'GPU', value: '-', muted: true, hasBar: true },
-      { label: '磁盘', value: '21M/19.5G', muted: false, hasBar: true },
-      { label: '运行时长', value: '5h 04m', muted: false, hasBar: false }
+      { label: 'Disk', value: '21M/19.5G', muted: false, hasBar: true },
+      { label: 'Duration', value: '5h 04m', muted: false, hasBar: false }
     ]
   );
   assert.equal(rows[2]?.barWidth, '0.0%');
-  assert.match(harness.getFooter()?.text ?? '', /^更新于 \d{2}:\d{2}:\d{2}$/);
+  assert.match(harness.getFooter()?.text ?? '', /^Updated \d{2}:\d{2}:\d{2}$/);
 });
 
 test('connected multi-GPU session renders each GPU row with real values', () => {
@@ -566,6 +620,7 @@ test('connected multi-GPU session renders each GPU row with real values', () => 
   harness.dispatchMessage({
     type: 'metricsConfig',
     config: {
+      enabled: true,
       refreshIntervalSeconds: 10,
       sidebar: { cpu: false, ram: false, gpu: true, disk: false, sessionDuration: false },
       statusBar: { cpu: true, ram: true, gpu: true, disk: false, sessionDuration: false }
@@ -618,6 +673,7 @@ test('card reflects checked sidebar metrics and hides when all are unchecked', (
   harness.dispatchMessage({
     type: 'metricsConfig',
     config: {
+      enabled: true,
       refreshIntervalSeconds: 10,
       sidebar: { cpu: true, ram: false, gpu: true, disk: false, sessionDuration: false },
       statusBar: { cpu: true, ram: true, gpu: true, disk: false, sessionDuration: false }
@@ -636,6 +692,7 @@ test('card reflects checked sidebar metrics and hides when all are unchecked', (
   harness.dispatchMessage({
     type: 'metricsConfig',
     config: {
+      enabled: true,
       refreshIntervalSeconds: 10,
       sidebar: { cpu: false, ram: false, gpu: false, disk: false, sessionDuration: false },
       statusBar: { cpu: true, ram: true, gpu: true, disk: false, sessionDuration: false }
@@ -647,6 +704,7 @@ test('card reflects checked sidebar metrics and hides when all are unchecked', (
 
 test('connected loading and error states without snapshot keep metric grid with "-" values', () => {
   const harness = createWebviewHarness();
+  enableMonitoring(harness);
 
   harness.dispatchMessage({
     type: 'metricsState',
@@ -658,11 +716,11 @@ test('connected loading and error states without snapshot keep metric grid with 
   });
 
   assert.equal(harness.metricsDot.classList.contains('is-loading'), true);
-  assert.equal(harness.metricsStatusText.textContent, '采集中');
+  assert.equal(harness.metricsStatusText.textContent, 'Collecting');
   assert.equal(harness.getRows().length, 5);
   assert.equal(harness.getRows().every((r) => r.value === '-'), true);
   assert.deepEqual(harness.getFooter(), {
-    text: '正在采集运行状态…',
+    text: 'Collecting runtime status…',
     hasError: false
   });
 
@@ -672,16 +730,16 @@ test('connected loading and error states without snapshot keep metric grid with 
       connected: true,
       status: 'error',
       refreshing: false,
-      lastError: '请求超时'
+      lastError: 'Request timed out'
     }
   });
 
   assert.equal(harness.metricsDot.classList.contains('is-error'), true);
-  assert.equal(harness.metricsStatusText.textContent, '采集异常');
+  assert.equal(harness.metricsStatusText.textContent, 'Error');
   assert.equal(harness.getRows().length, 5);
   assert.equal(harness.getRows().every((r) => r.value === '-'), true);
   assert.deepEqual(harness.getFooter(), {
-    text: '采集失败：请求超时',
+    text: 'Collection failed: Request timed out',
     hasError: true
   });
 });
@@ -730,6 +788,7 @@ test('settings drawer stays hidden on initial hydration and toggles cleanly with
   harness.dispatchMessage({
     type: 'metricsConfig',
     config: {
+      enabled: true,
       refreshIntervalSeconds: 10,
       sidebar: { cpu: true, ram: true, gpu: true, disk: true, sessionDuration: true },
       statusBar: { cpu: true, ram: true, gpu: true, disk: false, sessionDuration: false }
@@ -845,8 +904,8 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
   // Initial counts before any toggles
   assert.equal(harness.sidebarMetricsCount.textContent, '5/5');
   assert.equal(harness.statusBarMetricsCount.textContent, '3/5');
-  assert.equal(harness.aiSubControls.classList.contains('is-inactive'), true);
-  assert.equal(harness.aiCopyMcpConfig.classList.contains('is-muted'), true);
+  assert.equal(harness.mcpSubControls.classList.contains('is-inactive'), true);
+  assert.equal(harness.mcpCopyConfig.classList.contains('is-muted'), true);
 
   harness.dispatchMessage({
     type: 'state',
@@ -867,21 +926,21 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
   assert.equal(harness.keepAliveInput.checked, false);
   assert.equal(harness.keepAliveIntervalInput.disabled, true);
   assert.equal(harness.keepAliveIntervalGroup.classList.contains('is-disabled'), true);
-  assert.equal(harness.saveButton.textContent, '断开');
+  assert.equal(harness.saveButton.textContent, 'Disconnect');
   assert.equal(harness.saveButton.classList.contains('is-primary'), false);
   assert.equal(harness.saveButton.classList.contains('is-danger'), true);
 
-  // Editing URL turns button back into primary "连接"
+  // Editing URL turns button back into primary "Connect"
   harness.urlInput.value = 'https://example.kaggle.net/proxy-v2';
   harness.urlInput.dispatchEvent('input');
-  assert.equal(harness.saveButton.textContent, '连接');
+  assert.equal(harness.saveButton.textContent, 'Connect');
   assert.equal(harness.saveButton.classList.contains('is-primary'), true);
   assert.equal(harness.saveButton.classList.contains('is-danger'), false);
 
-  // Restoring URL restores warning-red "断开"
+  // Restoring URL restores warning-red "Disconnect"
   harness.urlInput.value = 'https://example.kaggle.net/proxy';
   harness.urlInput.dispatchEvent('input');
-  assert.equal(harness.saveButton.textContent, '断开');
+  assert.equal(harness.saveButton.textContent, 'Disconnect');
   assert.equal(harness.saveButton.classList.contains('is-primary'), false);
   assert.equal(harness.saveButton.classList.contains('is-danger'), true);
 
@@ -917,63 +976,129 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
     pathMode: 'workspaceRelative'
   });
 
-  // Hydrate AI state and interact with switches + permission segmented control
+  // Hydrate MCP state and interact with switches + permission segmented control
   harness.dispatchMessage({
-    type: 'aiState',
-    ai: {
+    type: 'mcpState',
+    mcp: {
       enabled: true,
       permissionMode: 'readWrite',
       allowOutsideRemoteDir: false,
       allowCodeExecution: false,
-      running: true,
-      port: 43210,
       scriptPath: '/tmp/mcp-stdio.js'
     }
   });
-  assert.equal(harness.aiEnabledInput.checked, true);
-  assert.equal(harness.aiAllowCodeExecutionInput.checked, false);
-  assert.equal(harness.aiSubControls.classList.contains('is-inactive'), false);
-  assert.equal(harness.aiCopyMcpConfig.classList.contains('is-muted'), false);
-  assert.equal(harness.aiBridgeStatus.classList.contains('is-running'), true);
-  assert.equal(harness.aiStatusLabel.textContent, '运行中');
-  assert.equal(harness.aiBridgeStatusText.textContent, '127.0.0.1:43210');
-  assert.equal(harness.aiPermissionButtons[1].getAttribute('aria-checked'), 'true');
-  assert.equal(harness.aiPermissionHint.classList.contains('is-warn'), false);
+  assert.equal(harness.mcpEnabledInput.checked, true);
+  assert.equal(harness.mcpAllowCodeExecutionInput.checked, false);
+  assert.equal(harness.mcpSubControls.classList.contains('is-inactive'), false);
+  assert.equal(harness.mcpCopyConfig.classList.contains('is-muted'), false);
+  assert.equal(harness.mcpPermissionButtons[1].getAttribute('aria-checked'), 'true');
+  assert.equal(harness.mcpPermissionHint.classList.contains('is-warn'), false);
 
-  // Click high-risk permission via keyboard ArrowRight
-  harness.aiPermissionButtons[1].dispatchEvent('keydown', { key: 'ArrowRight' });
-  assert.equal(harness.aiPermissionButtons[2].getAttribute('aria-checked'), 'true');
-  assert.equal(harness.aiPermissionHint.classList.contains('is-warn'), true);
-  assert.match(harness.aiPermissionHintText.textContent, /删除/);
+  // Click high-risk permission via keyboard ArrowRight (single-field patch + seq)
+  harness.mcpPermissionButtons[1].dispatchEvent('keydown', { key: 'ArrowRight' });
+  assert.equal(harness.mcpPermissionButtons[2].getAttribute('aria-checked'), 'true');
+  assert.equal(harness.mcpPermissionHint.classList.contains('is-warn'), true);
+  assert.match(harness.mcpPermissionHintText.textContent, /deleting/i);
   assert.deepEqual(harness.postedMessages.at(-1), {
-    type: 'setAiSettings',
-    enabled: true,
-    permissionMode: 'full',
-    allowOutsideRemoteDir: false,
-    allowCodeExecution: false
+    type: 'setMcpSettings',
+    seq: 1,
+    permissionMode: 'full'
   });
 
-  harness.aiAllowOutsideInput.checked = true;
-  harness.aiAllowOutsideInput.dispatchEvent('change');
+  harness.mcpAllowOutsideInput.checked = true;
+  harness.mcpAllowOutsideInput.dispatchEvent('change');
   assert.deepEqual(harness.postedMessages.at(-1), {
-    type: 'setAiSettings',
-    enabled: true,
-    permissionMode: 'full',
-    allowOutsideRemoteDir: true,
-    allowCodeExecution: false
+    type: 'setMcpSettings',
+    seq: 2,
+    allowOutsideRemoteDir: true
   });
 
-  harness.aiAllowCodeExecutionInput.checked = true;
-  harness.aiAllowCodeExecutionInput.dispatchEvent('change');
+  // Stale mcpState with older ackSeq must not overwrite the newer local toggle.
+  harness.dispatchMessage({
+    type: 'mcpState',
+    mcp: {
+      enabled: true,
+      permissionMode: 'full',
+      allowOutsideRemoteDir: false,
+      allowCodeExecution: false,
+      scriptPath: '/tmp/mcp-stdio.js',
+      ackSeq: 1
+    }
+  });
+  assert.equal(harness.mcpAllowOutsideInput.checked, true);
+
+  harness.mcpAllowCodeExecutionInput.checked = true;
+  harness.mcpAllowCodeExecutionInput.dispatchEvent('change');
   assert.deepEqual(harness.postedMessages.at(-1), {
-    type: 'setAiSettings',
-    enabled: true,
-    permissionMode: 'full',
-    allowOutsideRemoteDir: true,
+    type: 'setMcpSettings',
+    seq: 3,
     allowCodeExecution: true
   });
 
+  // Matching ackSeq (or force: true) applies cleanly.
+  harness.dispatchMessage({
+    type: 'mcpState',
+    mcp: {
+      enabled: true,
+      permissionMode: 'full',
+      allowOutsideRemoteDir: true,
+      allowCodeExecution: true,
+      scriptPath: '/tmp/mcp-stdio.js',
+      ackSeq: 3
+    }
+  });
+  assert.equal(harness.mcpAllowCodeExecutionInput.checked, true);
+
+  // Project error banner blocks controls and exposes open/retry actions.
+  harness.dispatchMessage({
+    type: 'state',
+    state: {
+      url: '',
+      remoteDir: '',
+      pathMode: 'workspaceRelative',
+      workspaceLocation: 'sidebar',
+      keepAlive: false,
+      keepAliveIntervalMinutes: 10,
+      connected: false,
+      projectError: {
+        kind: 'corrupt',
+        file: '/tmp/home/workspaces/abc/config.json',
+        reason: '项目配置文件无法读取',
+        message: '项目配置文件无法读取（/tmp/home/workspaces/abc/config.json）'
+      }
+    }
+  });
+  assert.equal(harness.projectErrorBanner.classList.contains('hidden'), false);
+  assert.equal(harness.projectErrorReason.textContent, '项目配置文件无法读取');
+  assert.equal(harness.projectErrorPath.textContent, '/tmp/home/workspaces/abc/config.json');
+  assert.equal(harness.saveButton.disabled, true);
+  harness.projectErrorOpen.dispatchEvent('click');
+  assert.deepEqual(harness.postedMessages.at(-1), {
+    type: 'openProjectConfig',
+    file: '/tmp/home/workspaces/abc/config.json'
+  });
+  harness.projectErrorRetry.dispatchEvent('click');
+  assert.deepEqual(harness.postedMessages.at(-1), { type: 'retryLoadProject' });
+
+  // Clearing projectError restores normal controls.
+  harness.dispatchMessage({
+    type: 'state',
+    state: {
+      url: 'https://example.kaggle.net/proxy',
+      remoteDir: 'work',
+      pathMode: 'workspaceRelative',
+      workspaceLocation: 'sidebar',
+      keepAlive: true,
+      keepAliveIntervalMinutes: 10,
+      connected: true,
+      projectError: null
+    }
+  });
+  assert.equal(harness.projectErrorBanner.classList.contains('hidden'), true);
+  assert.equal(harness.saveButton.disabled, false);
+
   // Toggle a sidebar metric strip item and verify .is-checked class + live counter + message
+  enableMonitoring(harness);
   const sidebarCpuBox = harness.checkboxes[0];
   const sidebarCpuItem = harness.metricStripItems[0];
   assert.equal(sidebarCpuItem.classList.contains('is-checked'), true);
@@ -989,52 +1114,52 @@ test('switches, selects, 5-column metric strips, MCP controls and smart connect 
   });
 
   // Barless duration metric is marked .is-barless so it spans full grid width
-  const durationRow = harness.getRows().find((r) => r.label === '运行时长');
+  const durationRow = harness.getRows().find((r) => r.label === 'Duration');
   assert.equal(durationRow?.barless, true);
 
   // Copy MCP config posts message and toggles copied icon/label feedback
-  harness.aiMcpFormat.value = 'vscode';
-  harness.aiCopyMcpConfig.dispatchEvent('click');
+  harness.mcpFormat.value = 'vscode';
+  harness.mcpCopyConfig.dispatchEvent('click');
   assert.deepEqual(harness.postedMessages.at(-1), {
     type: 'copyMcpConfig',
     format: 'vscode'
   });
-  assert.equal(harness.aiCopyMcpConfig.classList.contains('is-copied'), true);
-  assert.equal(harness.aiCopyMcpConfigLabel.textContent, '已复制 MCP 配置');
+  assert.equal(harness.mcpCopyConfig.classList.contains('is-copied'), true);
+  assert.equal(harness.mcpCopyConfigLabel.textContent, 'Copied MCP Config');
 
   // Busy state updates connect button text and restores smart state cleanly
   harness.dispatchMessage({ type: 'busy', busy: true });
   assert.equal(harness.saveButton.disabled, true);
-  assert.equal(harness.saveButton.textContent, '连接中…');
+  assert.equal(harness.saveButton.textContent, 'Connecting…');
   assert.equal(harness.saveButton.classList.contains('is-primary'), true);
   assert.equal(harness.saveButton.classList.contains('is-danger'), false);
   harness.dispatchMessage({ type: 'busy', busy: false });
   assert.equal(harness.saveButton.disabled, false);
-  assert.equal(harness.saveButton.textContent, '断开');
+  assert.equal(harness.saveButton.textContent, 'Disconnect');
   assert.equal(harness.saveButton.classList.contains('is-danger'), true);
 
-  // Clicking disconnect sends disconnect message, keeps danger style while busy, preserves URL, and returns to primary "连接"
+  // Clicking disconnect sends disconnect message, keeps danger style while busy, preserves URL, and returns to primary "Connect"
   harness.postedMessages.length = 0;
   harness.saveButton.dispatchEvent('click');
   assert.deepEqual(harness.postedMessages.at(-1), { type: 'disconnect' });
   assert.equal(harness.saveButton.disabled, true);
-  assert.equal(harness.saveButton.textContent, '断开中…');
+  assert.equal(harness.saveButton.textContent, 'Disconnecting…');
   assert.equal(harness.saveButton.classList.contains('is-danger'), true);
   assert.equal(harness.saveButton.classList.contains('is-primary'), false);
 
   harness.dispatchMessage({ type: 'connectionState', connected: false });
   harness.dispatchMessage({ type: 'busy', busy: false });
   assert.equal(harness.saveButton.disabled, false);
-  assert.equal(harness.saveButton.textContent, '连接');
+  assert.equal(harness.saveButton.textContent, 'Connect');
   assert.equal(harness.saveButton.classList.contains('is-primary'), true);
   assert.equal(harness.saveButton.classList.contains('is-danger'), false);
   assert.equal(harness.urlInput.value, 'https://example.kaggle.net/proxy');
 
-  // Clicking "连接" while disconnected posts save with preserved URL
+  // Clicking "Connect" while disconnected posts save with preserved URL
   harness.postedMessages.length = 0;
   harness.saveButton.dispatchEvent('click');
   assert.equal((harness.postedMessages.at(-1) as { type?: string }).type, 'save');
-  assert.equal(harness.saveButton.textContent, '连接中…');
+  assert.equal(harness.saveButton.textContent, 'Connecting…');
   assert.equal(harness.saveButton.classList.contains('is-primary'), true);
   assert.equal(harness.saveButton.classList.contains('is-danger'), false);
 });

@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { JupyterClient } from './client';
-import { getRemoteUploadDebounceMs, getRemoteUploadMaxDelayMs } from './config';
+import { currentProject, getRemoteUploadDebounceMs, getRemoteUploadMaxDelayMs } from './config';
 import { isConnectionError, KaggleError, shortError } from './core/errors';
+import { t } from './core/i18n';
 import { normalizeRemotePath } from './core/url';
 import { RemoteUploadQueue } from './remoteSave';
 
@@ -27,13 +28,17 @@ interface ContentsModel {
 export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider {
   private readonly changeEmitter = new vscode.EventEmitter<vscode.FileChangeEvent[]>();
   readonly onDidChangeFile = this.changeEmitter.event;
+  private readonly pendingChangeEmitter = new vscode.EventEmitter<void>();
+  readonly onDidChangePending = this.pendingChangeEmitter.event;
+  private readonly documentTargets = new Map<string,string>();
   private readonly manualSaveKeys = new Set<string>();
   private readonly uploadQueue = new RemoteUploadQueue({
     upload: (key, content) => this.upload(key, content),
     shouldDebounce: () =>
       vscode.workspace.getConfiguration('files').get<string>('autoSave', 'off') !== 'off',
     getDebounceMs: getRemoteUploadDebounceMs,
-    getMaxDelayMs: getRemoteUploadMaxDelayMs
+    getMaxDelayMs: getRemoteUploadMaxDelayMs,
+    onDidChangePending: () => this.pendingChangeEmitter.fire()
   });
 
   constructor(
@@ -58,17 +63,24 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
     const remotePath = toRemotePath(uri);
     try {
       const client = await this.resolveClient();
-      const model = (await client.getContents(remotePath)) as ContentsModel | undefined;
+      const rawModel = await client.getContents(remotePath);
+      if (!rawModel || typeof rawModel !== 'object' || Array.isArray(rawModel)) {
+        throw new KaggleError('badRequest', t('client.invalidMetadata'));
+      }
+      const model = rawModel as ContentsModel;
+      if (typeof model.type !== 'string') {
+        throw new KaggleError('badRequest', t('remoteFs.missingType'));
+      }
       const type =
-        model?.type === 'directory' ? vscode.FileType.Directory : vscode.FileType.File;
-      const mtime = parseTimestamp(model?.last_modified) ?? Date.now();
+        model.type === 'directory' ? vscode.FileType.Directory : vscode.FileType.File;
+      const mtime = parseTimestamp(model.last_modified) ?? Date.now();
       const stat: vscode.FileStat = {
         type,
         ctime: mtime,
         mtime,
-        size: typeof model?.size === 'number' ? model.size : 0
+        size: typeof model.size === 'number' ? model.size : 0
       };
-      if (model?.writable === false) {
+      if (model.writable === false) {
         stat.permissions = vscode.FilePermission.Readonly;
       }
       return stat;
@@ -97,6 +109,7 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
 
   async readFile(uri: vscode.Uri): Promise<Uint8Array> {
     const remotePath = toRemotePath(uri);
+    const target=currentProject().target;
     let bytes: Uint8Array;
     try {
       const client = await this.resolveClient();
@@ -107,9 +120,11 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
     }
     if (isBinary(bytes)) {
       throw vscode.FileSystemError.Unavailable(
-        '这是二进制文件，无法在文本编辑器中打开，请使用“下载”。'
+        t('remoteFs.binaryUnsupported')
       );
     }
+    if(target!==currentProject().target)throw vscode.FileSystemError.Unavailable(t('remoteFs.targetChanged'));
+    this.documentTargets.set(uri.toString(),target);
     return bytes;
   }
 
@@ -119,6 +134,7 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
     _options: { create: boolean; overwrite: boolean }
   ): Promise<void> {
     const key = uri.toString();
+    if(!this.documentTargets.has(key))this.documentTargets.set(key,currentProject().target);
     const manual = this.manualSaveKeys.delete(key);
     try {
       if (manual) {
@@ -156,6 +172,10 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
    * Check whether an open `kaggle-remote:` document or pending debounced upload
    * conflicts with an external (e.g. AI) mutation of `remotePath`.
    */
+  pendingPaths(): string[] {
+    return this.uploadQueue.pendingKeys().map(key => toRemotePath(vscode.Uri.parse(key)));
+  }
+
   getEditorConflictReason(remotePath: string): string | undefined {
     const normalized = normalizeRemotePath(remotePath);
     if (!normalized) {
@@ -164,7 +184,7 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
     const uri = vscode.Uri.from({ scheme: REMOTE_SCHEME, path: `/${normalized}` });
     const key = uri.toString();
     if (this.uploadQueue.hasPending(key)) {
-      return `远端文件 "${normalized}" 在 VS Code 编辑器中有待上传的防抖修改，为防覆盖已阻止本次写入。`;
+      return t('remoteFs.pendingDebouncedEdit', { path: normalized });
     }
     for (const doc of vscode.workspace.textDocuments) {
       if (doc.uri.scheme !== REMOTE_SCHEME || !doc.isDirty) {
@@ -172,7 +192,7 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
       }
       const docPath = toRemotePath(doc.uri);
       if (docPath === normalized || docPath.startsWith(`${normalized}/`)) {
-        return `远端文件 "${docPath}" 在 VS Code 编辑器中有未保存的更改，为防覆盖已阻止本次操作。`;
+        return t('remoteFs.unsavedEditorChanges', { path: docPath });
       }
     }
     return undefined;
@@ -190,6 +210,7 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
 
   dispose(): void {
     this.uploadQueue.dispose();
+    this.pendingChangeEmitter.dispose();
     this.changeEmitter.dispose();
   }
 
@@ -197,10 +218,12 @@ export class KaggleRemoteFileSystemProvider implements vscode.FileSystemProvider
     const uri = vscode.Uri.parse(key);
     const remotePath = toRemotePath(uri);
     const client = await this.resolveClient();
+    if(this.documentTargets.get(key)!==currentProject().target)
+      throw vscode.FileSystemError.Unavailable(t('remoteFs.staleSessionWriteBlocked'));
     await client.putFile(remotePath, Buffer.from(content));
     this.changeEmitter.fire([{ type: vscode.FileChangeType.Changed, uri }]);
     this.onMutation?.();
-    this.log(`已保存远端文件: ${remotePath}`);
+    this.log(t('remoteFs.savedFile', { path: remotePath }));
   }
 
   async createDirectory(uri: vscode.Uri): Promise<void> {
@@ -310,5 +333,5 @@ async function deleteRemoteTree(
     }
   }
   await client.deleteContents(remotePath);
-  log(`删除目录完成: ${remotePath}`);
+  log(t('remoteFs.deletedDir', { path: remotePath }));
 }

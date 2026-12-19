@@ -1,3 +1,4 @@
+import { environmentProxy, isNoProxy } from './core/clientFactory';
 import * as vscode from 'vscode';
 import { getProxySetting } from './config';
 
@@ -24,38 +25,5 @@ export function resolveProxy(target: URL): string | undefined {
     return configured;
   }
 
-  const environment =
-    process.env.HTTPS_PROXY ||
-    process.env.https_proxy ||
-    process.env.HTTP_PROXY ||
-    process.env.http_proxy ||
-    '';
-  const environmentNoProxy = process.env.NO_PROXY || process.env.no_proxy || '';
-  if (environment.trim() && !isNoProxy(target.hostname, environmentNoProxy)) {
-    return environment.trim();
-  }
-
-  return undefined;
-}
-
-function isNoProxy(hostname: string, noProxy: string): boolean {
-  if (!noProxy.trim()) {
-    return false;
-  }
-
-  const host = hostname.toLowerCase().replace(/:\d+$/, '');
-  for (const rawEntry of noProxy.split(',')) {
-    const entry = rawEntry.trim().toLowerCase();
-    if (!entry) {
-      continue;
-    }
-    if (entry === '*') {
-      return true;
-    }
-    const suffix = entry.replace(/:\d+$/, '').replace(/^\./, '');
-    if (host === suffix || host.endsWith(`.${suffix}`)) {
-      return true;
-    }
-  }
-  return false;
+  return environmentProxy(target);
 }

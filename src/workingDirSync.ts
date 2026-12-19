@@ -1,14 +1,27 @@
 import type { JupyterClient } from './client';
 import type { ConnectionState } from './core/connectionState';
 import { isSessionError, shortError } from './core/errors';
+import { getLocale, t } from './core/i18n';
 import type { ConfigureWorkingDirResult } from './core/remoteCwd';
 import { normalizeRemotePath } from './core/url';
+
+type ConsentTarget = { id: string; revision: string; target: string };
+
+export function resolveConsent(
+  original: ConsentTarget, current: ConsentTarget | undefined,
+  sameConnection: boolean, choice: boolean | undefined
+): 'allowed' | 'denied' | undefined {
+  if (choice === undefined || !sameConnection || !current || original.id !== current.id ||
+      original.target !== current.target || original.revision !== current.revision) return;
+  return choice ? 'allowed' : 'denied';
+}
 
 export interface WorkingDirSyncOptions {
   clientFactory: (serverUrl: string) => JupyterClient;
   loadUrl: () => Promise<string>;
   getRemoteDir: () => string;
   isEnabled: () => boolean;
+  projectId?: () => string;
   state: ConnectionState;
   log: (message: string) => void;
 }
@@ -27,7 +40,7 @@ export interface SyncWorkingDirOptions {
 export class WorkingDirSyncManager {
   private lastSyncedKey: string | undefined;
   private lastDirExisted: boolean | undefined;
-  private hasConfiguredStartup = false;
+  private lifetime = new AbortController();
   private inFlight: Promise<ConfigureWorkingDirResult | undefined> | undefined;
   private pendingOptions: SyncWorkingDirOptions | undefined;
   private disposed = false;
@@ -40,7 +53,7 @@ export class WorkingDirSyncManager {
    * run executes after the current one finishes.
    */
   async sync(syncOptions: SyncWorkingDirOptions = {}): Promise<ConfigureWorkingDirResult | undefined> {
-    if (this.disposed) {
+    if (this.disposed || !this.options.isEnabled()) {
       return undefined;
     }
 
@@ -93,8 +106,27 @@ export class WorkingDirSyncManager {
   reset(): void {
     this.lastSyncedKey = undefined;
     this.lastDirExisted = undefined;
-    this.hasConfiguredStartup = false;
+    this.lifetime.abort();
+    this.lifetime = new AbortController();
     this.pendingOptions = undefined;
+  }
+
+  // Only called after a separate, explicit cleanup confirmation.
+  async removeStartup(): Promise<boolean> {
+    const { signal } = this.lifetime;
+    await this.inFlight;
+    if (signal.aborted || this.disposed || !this.options.state.connected) return false;
+    const url = await this.options.loadUrl();
+    if (signal.aborted || !url || this.options.isEnabled()) return false;
+    const client = this.options.clientFactory(url);
+    try {
+      await client.configureKernelWorkingDir('', {
+        enabled: false, projectId: this.options.projectId?.(), signal
+      });
+      return !signal.aborted;
+    } finally {
+      await client.dispose();
+    }
   }
 
   dispose(): void {
@@ -109,6 +141,7 @@ export class WorkingDirSyncManager {
       return undefined;
     }
 
+    const { signal } = this.lifetime;
     const url = (await this.options.loadUrl())?.trim();
     if (!url || !this.options.state.connected || this.disposed) {
       return undefined;
@@ -122,15 +155,11 @@ export class WorkingDirSyncManager {
       return undefined;
     }
 
-    if (enabled && !remoteDir) {
+    if (signal.aborted || !enabled || !remoteDir) {
       return undefined;
     }
 
-    if (!enabled && !this.hasConfiguredStartup && !syncOptions.force) {
-      return undefined;
-    }
-
-    const key = `${url}\0${enabled ? remoteDir : ''}\0${enabled ? '1' : '0'}`;
+    const key = url + '\0' + remoteDir;
     if (!syncOptions.force && this.lastSyncedKey === key) {
       return undefined;
     }
@@ -138,38 +167,25 @@ export class WorkingDirSyncManager {
     const client = this.options.clientFactory(url);
     try {
       const result = await client.configureKernelWorkingDir(remoteDir, {
-        enabled,
+        enabled, signal, projectId: this.options.projectId?.(),
         onlyExistingIdle: syncOptions.onlyExistingIdle
       });
 
-      if (this.disposed) {
-        return result;
-      }
-
-      if (!enabled) {
-        this.lastSyncedKey = key;
-        this.hasConfiguredStartup = false;
-        this.lastDirExisted = undefined;
-        if (result.startupConfigured === false && result.startupPath) {
-          this.options.log('[工作目录] 已关闭自动切换并清理远端内核启动脚本');
-        }
-        return result;
-      }
-
+      if (signal.aborted) return undefined;
       if (result.startupConfigured) {
         this.lastSyncedKey = key;
-        this.hasConfiguredStartup = true;
         this.lastDirExisted = result.dirExists;
       }
 
       this.logSuccess(remoteDir, result);
       return result;
     } catch (error) {
+      if (signal.aborted) return undefined;
       if (isSessionError(error)) {
         this.options.state.markDisconnected();
         this.reset();
       }
-      this.options.log(`[工作目录] 同步远端内核目录失败: ${shortError(error)}`);
+      this.options.log(t('workingDir.syncFailedLog', { error: shortError(error) }));
       return undefined;
     } finally {
       await client.dispose();
@@ -181,7 +197,7 @@ export class WorkingDirSyncManager {
     if (!result.startupConfigured && result.updatedKernels === 0) {
       if (result.skippedBusyKernels > 0) {
         this.options.log(
-          `[工作目录] 当前 ${result.skippedBusyKernels} 个内核正在运行，暂未同步到 ${targetLabel}`
+          t('workingDir.busyOnlyLog', { busy: result.skippedBusyKernels, target: targetLabel })
         );
       }
       return;
@@ -189,16 +205,21 @@ export class WorkingDirSyncManager {
 
     const details: string[] = [];
     if (result.updatedKernels > 0) {
-      details.push(`已切换 ${result.updatedKernels} 个运行中内核`);
+      details.push(t('workingDir.detailUpdated', { count: result.updatedKernels }));
     }
     if (result.skippedBusyKernels > 0) {
-      details.push(`跳过 ${result.skippedBusyKernels} 个繁忙内核`);
+      details.push(t('workingDir.detailSkippedBusy', { count: result.skippedBusyKernels }));
     }
     if (!result.dirExists) {
-      details.push(`目录 "${remoteDir}" 尚未创建，上传后将自动生效`);
+      details.push(t('workingDir.detailNotCreated', { dir: remoteDir }));
     }
-    const suffix = details.length > 0 ? `（${details.join('，')}）` : '';
-    this.options.log(`[工作目录] 已配置内核自动进入 ${targetLabel}${suffix}`);
+    const suffix =
+      details.length > 0
+        ? getLocale() === 'zh-CN'
+          ? `（${details.join('，')}）`
+          : ` (${details.join(', ')})`
+        : '';
+    this.options.log(t('workingDir.configuredLog', { target: targetLabel, suffix }));
   }
 }
 

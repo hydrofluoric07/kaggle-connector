@@ -14,12 +14,16 @@
 
   const urlInput = document.getElementById('url');
   const remoteDirInput = document.getElementById('remoteDir');
+  const languageSelect = document.getElementById('language');
   const pathModeSelect = document.getElementById('pathMode');
   const workspaceLocationSelect = document.getElementById('workspaceLocation');
-  const keepAliveInput = document.getElementById('keepAlive');
-  const keepAliveIntervalInput = document.getElementById('keepAliveInterval');
-  const keepAliveIntervalGroup = document.getElementById('keepAliveIntervalGroup');
+  const syncInput = document.getElementById('workingDirSync');
+  if (syncInput) syncInput.addEventListener('change', () => {
+    syncInput.checked = !syncInput.checked;
+    vscode.postMessage({ type: 'toggleWorkingDir' });
+  });
   const saveButton = document.getElementById('save');
+  const testButton = document.getElementById('testConnection');
   const metricsCard = document.getElementById('metricsCard');
   const metricsDot = document.getElementById('metricsDot');
   const metricsStatusText = document.getElementById('metricsStatusText');
@@ -35,25 +39,27 @@
   const drawerScrollArea = document.querySelector('.drawer-scroll');
   const drawerScrollbarEl = document.getElementById('drawerScrollbar');
   const drawerScrollbarThumb = document.getElementById('drawerScrollbarThumb');
-  const aiEnabledInput = document.getElementById('aiEnabled');
-  const aiPermissionModeEl = document.getElementById('aiPermissionMode');
-  const aiPermissionHintEl = document.getElementById('aiPermissionHint');
-  const aiPermissionHintTextEl = document.getElementById('aiPermissionHintText');
-  const aiAllowOutsideCheckbox = document.getElementById('aiAllowOutsideRemoteDir');
-  const aiAllowCodeExecutionCheckbox = document.getElementById('aiAllowCodeExecution');
-  const aiBridgeStatusEl = document.getElementById('aiBridgeStatus');
-  const aiStatusLabelEl = document.getElementById('aiStatusLabel');
-  const aiBridgeStatusTextEl = document.getElementById('aiBridgeStatusText');
-  const aiSubControlsEl = document.getElementById('aiSubControls');
-  const aiMcpFormatSelect = document.getElementById('aiMcpFormat');
-  const aiCopyMcpConfigBtn = document.getElementById('aiCopyMcpConfig');
-  const aiCopyMcpConfigLabelEl = document.getElementById('aiCopyMcpConfigLabel');
+  const mcpEnabledInput = document.getElementById('mcpEnabled');
+  const mcpPermissionModeEl = document.getElementById('mcpPermissionMode');
+  const mcpPermissionHintEl = document.getElementById('mcpPermissionHint');
+  const mcpPermissionHintTextEl = document.getElementById('mcpPermissionHintText');
+  const mcpAllowOutsideCheckbox = document.getElementById('mcpAllowOutsideRemoteDir');
+  const mcpAllowCodeExecutionCheckbox = document.getElementById('mcpAllowCodeExecution');
+  const mcpSubControlsEl = document.getElementById('mcpSubControls');
+  const mcpFormatSelect = document.getElementById('mcpFormat');
+  const mcpCopyConfigBtn = document.getElementById('mcpCopyConfig');
+  const mcpCopyConfigLabelEl = document.getElementById('mcpCopyConfigLabel');
+  const projectErrorBanner = document.getElementById('projectErrorBanner');
+  const projectErrorReasonEl = document.getElementById('projectErrorReason');
+  const projectErrorPathEl = document.getElementById('projectErrorPath');
+  const projectErrorOpenBtn = document.getElementById('projectErrorOpen');
+  const projectErrorRetryBtn = document.getElementById('projectErrorRetry');
   const metricsCheckboxes = Array.prototype.slice.call(
     document.querySelectorAll('input[data-metrics-region][data-metrics-key]')
   );
   const buttons = Array.prototype.slice.call(
     document.querySelectorAll(
-      '.settings-pane button:not(.info-button):not(.metrics-icon-btn):not(.drawer-close-btn)'
+      '.settings-pane button:not(.info-button):not(.metrics-icon-btn):not(.drawer-close-btn):not(.project-error-btn)'
     )
   );
   const settingsScrollArea = document.querySelector('.settings-scroll');
@@ -310,33 +316,105 @@
     };
   }
 
-  const AI_PERMISSION_HINTS = {
-    readOnly: '仅允许读取与检索文件',
-    readWrite: '允许读取与修改，禁止删除',
-    full: '包含读写与删除操作（受保护根目录除外）'
+  const I18N = {
+    'metrics.disabled': 'Monitoring disabled',
+    'metrics.disconnected': 'Disconnected',
+    'metrics.connected': 'Connected',
+    'metrics.error': 'Error',
+    'metrics.errorDot': 'Status collection error',
+    'metrics.loading': 'Collecting',
+    'metrics.loadingDot': 'Collecting runtime status',
+    'metrics.notConnectedSession': 'Not connected to a Kaggle session',
+    'metrics.collectFailed': 'Collection failed: {error}',
+    'metrics.unknownError': 'Unknown error',
+    'metrics.manualHint': 'Click refresh to collect metrics.',
+    'metrics.collecting': 'Collecting runtime status…',
+    'metrics.quota': 'Quota {cores} vCPU',
+    'metrics.cpuPending': 'CPU data pending refresh',
+    'metrics.ramAnon': 'Anon {value}',
+    'metrics.ramCache': 'Cache {value}',
+    'metrics.ramPending': 'RAM data pending refresh',
+    'metrics.gpuUtil': ' · Util ',
+    'metrics.gpuVram': ' · VRAM ',
+    'metrics.tpuEnabled': 'Enabled',
+    'metrics.tpuTip': 'TPU accelerator detected',
+    'metrics.noGpu': 'No GPU available in current session',
+    'metrics.mountPath': 'Mount path: ',
+    'metrics.diskLabel': 'Disk',
+    'metrics.diskPending': 'Disk data pending refresh',
+    'metrics.startedAt': 'Started at ',
+    'metrics.activeKernels': 'Active kernels ',
+    'metrics.durationLabel': 'Duration',
+    'metrics.durationUnavailable': 'Session duration unavailable',
+    'metrics.refreshError': 'Refresh error: {error}',
+    'metrics.updatedAt': 'Updated {time}',
+    'form.connect': 'Connect',
+    'form.disconnect': 'Disconnect',
+    'form.connecting': 'Connecting…',
+    'form.disconnecting': 'Disconnecting…',
+    'form.projectBlockedTitle': 'Project configuration failed to load; repair or retry first',
+    'form.disconnectTitle': 'Disconnect current Kaggle session (keeps saved URL)',
+    'form.connectTitle': 'Save settings and connect to Kaggle',
+    'drawer.refreshOff': 'Off',
+    'drawer.refreshManual': 'Manual only',
+    'drawer.refreshEvery': 'Every {seconds}s',
+    'drawer.mcpPermReadOnlyHint': 'Allow reading and searching files only',
+    'drawer.mcpPermReadWriteHint': 'Allow reading and editing; deletion forbidden',
+    'drawer.mcpPermFullHint': 'Allow reading, editing, and deleting (except protected roots)',
+    'drawer.mcpCopyBtn': 'Copy MCP Config',
+    'drawer.mcpCopiedBtn': 'Copied MCP Config',
+    'help.url':
+      'Kaggle Notebook → Run → Kaggle Jupyter Server → copy VS Code Compatible URL (stored encrypted per workspace).',
+    'help.remoteDir':
+      'Relative to Jupyter root (/kaggle/working on Kaggle); required and stored per workspace.',
+    'help.pathMode': 'Preserving relative paths prevents same-name files from overwriting each other.',
+    'help.workspaceLocation': 'Switch where the Kaggle Workspace remote tree is displayed.',
+    'help.statusMonitor': 'Configure how often Notebook runtime metrics are refreshed.',
+    'help.mcp':
+      'Authorize external AI clients to access this project via MCP, even when VS Code is closed. Enabling code execution lets Python and Shell access files outside REMOTE_DIR.'
   };
 
-  function updateAiPermissionHint(mode) {
-    const key = mode === 'readOnly' || mode === 'full' ? mode : 'readWrite';
-    if (aiPermissionHintTextEl) {
-      aiPermissionHintTextEl.textContent = AI_PERMISSION_HINTS[key];
-    } else if (aiPermissionHintEl) {
-      aiPermissionHintEl.textContent = AI_PERMISSION_HINTS[key];
+  function tr(key, params) {
+    let text = Object.prototype.hasOwnProperty.call(I18N, key) ? I18N[key] : key;
+    if (params) {
+      Object.keys(params).forEach(function (k) {
+        text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+      });
     }
-    if (aiPermissionHintEl) {
-      aiPermissionHintEl.classList.toggle('is-warn', key === 'full');
+    return text;
+  }
+
+  let currentMcpPermissionMode = 'readWrite';
+
+  function updateMcpPermissionHint(mode) {
+    const key = mode === 'readOnly' || mode === 'full' ? mode : 'readWrite';
+    currentMcpPermissionMode = key;
+    const hintKey =
+      key === 'readOnly'
+        ? 'drawer.mcpPermReadOnlyHint'
+        : key === 'full'
+          ? 'drawer.mcpPermFullHint'
+          : 'drawer.mcpPermReadWriteHint';
+    const text = tr(hintKey);
+    if (mcpPermissionHintTextEl) {
+      mcpPermissionHintTextEl.textContent = text;
+    } else if (mcpPermissionHintEl) {
+      mcpPermissionHintEl.textContent = text;
+    }
+    if (mcpPermissionHintEl) {
+      mcpPermissionHintEl.classList.toggle('is-warn', key === 'full');
     }
   }
 
-  const aiPermissionModeControl = createSegmentedControl(
-    aiPermissionModeEl,
+  const mcpPermissionModeControl = createSegmentedControl(
+    mcpPermissionModeEl,
     'readWrite',
     function (nextMode) {
-      updateAiPermissionHint(nextMode);
-      postAiSettings();
+      updateMcpPermissionHint(nextMode);
+      postMcpPatch({ permissionMode: nextMode });
     }
   );
-  updateAiPermissionHint('readWrite');
+  updateMcpPermissionHint('readWrite');
 
   const MIN_SETTINGS_HEIGHT = 110;
   const MIN_WORKSPACE_HEIGHT = 96;
@@ -412,10 +490,21 @@
   let isConnectedState = false;
   let busyState = false;
   let busyAction = null;
+  let projectBlocked = false;
+  let currentProjectErrorFile = '';
+  let mcpMutationSeq = 0;
 
   function setWorkspaceLocationUi(location) {
     const normalized = location === 'explorer' ? 'explorer' : 'sidebar';
-    if (workspaceLocationSelect) {
+    if (languageSelect) {
+    languageSelect.addEventListener('change', function () {
+      vscode.postMessage({
+        type: 'setLanguage',
+        language: languageSelect.value || 'auto'
+      });
+    });
+  }
+  if (workspaceLocationSelect) {
       workspaceLocationSelect.value = normalized;
     }
     splitActive = normalized === 'sidebar';
@@ -429,25 +518,78 @@
   }
 
   function updateConnectButton() {
+    testButton.disabled = busyState || projectBlocked;
     if (!saveButton) {
       return;
     }
     if (busyState) {
       saveButton.disabled = true;
+      if (busyAction === 'test') return;
       const isDisconnecting = busyAction === 'disconnect';
       saveButton.classList.toggle('is-primary', !isDisconnecting);
       saveButton.classList.toggle('is-danger', isDisconnecting);
-      saveButton.textContent = isDisconnecting ? '断开中…' : '连接中…';
+      saveButton.textContent = isDisconnecting ? tr('form.disconnecting') : tr('form.connecting');
+      return;
+    }
+    if (projectBlocked) {
+      saveButton.disabled = true;
+      saveButton.classList.add('is-primary');
+      saveButton.classList.remove('is-danger');
+      saveButton.textContent = tr('form.connect');
+      saveButton.title = tr('form.projectBlockedTitle');
       return;
     }
     saveButton.disabled = false;
     const showDisconnect = isDisconnectButtonMode();
     saveButton.classList.toggle('is-primary', !showDisconnect);
     saveButton.classList.toggle('is-danger', showDisconnect);
-    saveButton.textContent = showDisconnect ? '断开' : '连接';
-    saveButton.title = showDisconnect
-      ? '断开当前 Kaggle 连接（保留已填写的 URL）'
-      : '保存配置并连接到 Kaggle';
+    saveButton.textContent = showDisconnect ? tr('form.disconnect') : tr('form.connect');
+    saveButton.title = showDisconnect ? tr('form.disconnectTitle') : tr('form.connectTitle');
+  }
+
+  function applyProjectErrorUi(err) {
+    projectBlocked = Boolean(err);
+    currentProjectErrorFile = err && err.file ? String(err.file) : '';
+    if (projectErrorBanner) {
+      projectErrorBanner.classList.toggle('hidden', !projectBlocked);
+    }
+    if (projectErrorReasonEl) {
+      projectErrorReasonEl.textContent = err && err.reason ? String(err.reason) : '';
+    }
+    if (projectErrorPathEl) {
+      projectErrorPathEl.textContent = currentProjectErrorFile;
+      projectErrorPathEl.classList.toggle('hidden', !currentProjectErrorFile);
+    }
+    if (projectErrorOpenBtn) {
+      projectErrorOpenBtn.classList.toggle('hidden', !currentProjectErrorFile);
+    }
+    const disabledInputs = [
+      urlInput,
+      remoteDirInput,
+      pathModeSelect,
+      mcpEnabledInput,
+      mcpAllowOutsideCheckbox,
+      mcpAllowCodeExecutionCheckbox,
+      mcpCopyConfigBtn
+    ];
+    disabledInputs.forEach(function (el) {
+      if (el) el.disabled = projectBlocked;
+    });
+    if (extraControlsDisabledSync) {
+      extraControlsDisabledSync(projectBlocked);
+    }
+    updateConnectButton();
+  }
+
+  if (projectErrorOpenBtn) {
+    projectErrorOpenBtn.addEventListener('click', function () {
+      vscode.postMessage({ type: 'openProjectConfig', file: currentProjectErrorFile });
+    });
+  }
+  if (projectErrorRetryBtn) {
+    projectErrorRetryBtn.addEventListener('click', function () {
+      vscode.postMessage({ type: 'retryLoadProject' });
+    });
   }
 
   function applyConnectedUi(connected) {
@@ -597,46 +739,101 @@
     updateConnectButton();
   }
 
-  function clampKeepAliveMinutes(raw) {
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) {
-      return 10;
-    }
-    return Math.min(30, Math.max(1, Math.floor(parsed)));
-  }
+  let extraControlsDisabledSync = null;
+  let extraStateApply = null;
+  let extraMessageHandler = null;
+  let extraSendFields = null;
+  let extraLocaleApply = null;
 
-  function applyKeepAliveControls(enabled, intervalMinutes) {
-    const isEnabled = enabled !== false;
-    const minutes = clampKeepAliveMinutes(intervalMinutes);
-    if (keepAliveInput) {
-      keepAliveInput.checked = isEnabled;
+  function applyLocale(locale, language, strings) {
+    if (strings && typeof strings === 'object') {
+      Object.assign(I18N, strings);
     }
-    if (keepAliveIntervalInput) {
-      keepAliveIntervalInput.value = String(minutes);
-      keepAliveIntervalInput.disabled = !isEnabled;
+    if (locale && document.documentElement && document.documentElement.setAttribute) {
+      document.documentElement.setAttribute('lang', String(locale));
     }
-    if (keepAliveIntervalGroup) {
-      keepAliveIntervalGroup.classList.toggle('is-disabled', !isEnabled);
+    if (languageSelect && typeof language === 'string') {
+      languageSelect.value = language;
     }
+    HELP_TEXT.url = tr('help.url');
+    HELP_TEXT.remoteDir = tr('help.remoteDir');
+    HELP_TEXT.pathMode = tr('help.pathMode');
+    HELP_TEXT.workspaceLocation = tr('help.workspaceLocation');
+    HELP_TEXT.statusMonitor = tr('help.statusMonitor');
+    HELP_TEXT.mcp = tr('help.mcp');
+    if (extraLocaleApply) {
+      extraLocaleApply(strings || I18N);
+    }
+    if (document.querySelectorAll) {
+      Array.prototype.slice.call(document.querySelectorAll('[data-i18n]')).forEach(function (el) {
+        const key = el.getAttribute && el.getAttribute('data-i18n');
+        if (key && Object.prototype.hasOwnProperty.call(I18N, key)) {
+          el.textContent = I18N[key];
+        }
+      });
+      Array.prototype.slice
+        .call(document.querySelectorAll('[data-i18n-title]'))
+        .forEach(function (el) {
+          const key = el.getAttribute && el.getAttribute('data-i18n-title');
+          if (key && Object.prototype.hasOwnProperty.call(I18N, key)) {
+            el.title = I18N[key];
+          }
+        });
+      Array.prototype.slice
+        .call(document.querySelectorAll('[data-i18n-placeholder]'))
+        .forEach(function (el) {
+          const key = el.getAttribute && el.getAttribute('data-i18n-placeholder');
+          if (key && Object.prototype.hasOwnProperty.call(I18N, key)) {
+            el.placeholder = I18N[key];
+          }
+        });
+      Array.prototype.slice
+        .call(document.querySelectorAll('[data-i18n-aria-label]'))
+        .forEach(function (el) {
+          const key = el.getAttribute && el.getAttribute('data-i18n-aria-label');
+          if (key && Object.prototype.hasOwnProperty.call(I18N, key)) {
+            el.setAttribute('aria-label', I18N[key]);
+          }
+        });
+    }
+    if (metricsIntervalSelect && metricsIntervalSelect.options) {
+      Array.prototype.slice.call(metricsIntervalSelect.options).forEach(function (opt) {
+        if (opt.value === 'off') {
+          opt.textContent = tr('drawer.refreshOff');
+          return;
+        }
+        opt.textContent =
+          opt.value === '0'
+            ? tr('drawer.refreshManual')
+            : tr('drawer.refreshEvery', { seconds: opt.value });
+      });
+    }
+    updateConnectButton();
+    updateMcpPermissionHint(currentMcpPermissionMode);
+    if (mcpCopyConfigLabelEl && mcpCopyConfigBtn && !mcpCopyConfigBtn.classList.contains('is-copied')) {
+      mcpCopyConfigLabelEl.textContent = tr('drawer.mcpCopyBtn');
+    }
+    renderMetricsCard();
+    closeHelp();
   }
 
   function send(type) {
-    if (busyState) {
+    if (busyState || projectBlocked) {
       return;
     }
     busyAction = type;
     setBusy(true);
-    vscode.postMessage({
+    const payload = {
       type: type,
       url: urlInput.value,
       remoteDir: remoteDirInput.value,
       pathMode: pathModeSelect ? pathModeSelect.value : 'workspaceRelative',
-      workspaceLocation: workspaceLocationSelect ? workspaceLocationSelect.value : 'sidebar',
-      keepAlive: keepAliveInput ? Boolean(keepAliveInput.checked) : true,
-      keepAliveIntervalMinutes: clampKeepAliveMinutes(
-        keepAliveIntervalInput ? keepAliveIntervalInput.value : 10
-      )
-    });
+      workspaceLocation: workspaceLocationSelect ? workspaceLocationSelect.value : 'sidebar'
+    };
+    if (extraSendFields) {
+      Object.assign(payload, extraSendFields());
+    }
+    vscode.postMessage(payload);
   }
 
   function sendDisconnect() {
@@ -654,16 +851,28 @@
       return;
     }
 
+    if (message.type === 'locale') {
+      applyLocale(message.locale, message.language, message.strings);
+      return;
+    }
+
     if (message.type === 'state') {
       const state = message.state || {};
+      if (syncInput) syncInput.checked = Boolean(state.syncEnabled);
       persistedUrl = state.url || '';
       urlInput.value = persistedUrl;
       remoteDirInput.value = state.remoteDir || '';
+      if (languageSelect && typeof state.language === 'string') {
+        languageSelect.value = state.language;
+      }
       if (pathModeSelect) {
         pathModeSelect.value = state.pathMode || 'workspaceRelative';
       }
-      applyKeepAliveControls(state.keepAlive, state.keepAliveIntervalMinutes);
+      if (extraStateApply) {
+        extraStateApply(state);
+      }
       applyConnectedUi(state.connected);
+      applyProjectErrorUi(state.projectError || null);
       setWorkspaceLocationUi(state.workspaceLocation || 'sidebar');
       settingsScrollbar.update();
       return;
@@ -679,8 +888,7 @@
       return;
     }
 
-    if (message.type === 'keepAliveSettings') {
-      applyKeepAliveControls(message.keepAlive, message.keepAliveIntervalMinutes);
+    if (extraMessageHandler && extraMessageHandler(message)) {
       return;
     }
 
@@ -701,9 +909,9 @@
       return;
     }
 
-    if (message.type === 'aiState') {
-      if (message.ai) {
-        applyAiControls(message.ai);
+    if (message.type === 'mcpState') {
+      if (message.mcp) {
+        applyMcpControls(message.mcp);
       }
       return;
     }
@@ -848,6 +1056,7 @@
   const MIB = 1024 * 1024;
   const EMPTY_METRIC_VALUE = '-';
   let metricsConfig = {
+    enabled: false,
     refreshIntervalSeconds: 10,
     sidebar: { cpu: true, ram: true, gpu: true, disk: true, sessionDuration: true },
     statusBar: { cpu: true, ram: true, gpu: true, disk: false, sessionDuration: false }
@@ -950,7 +1159,10 @@
     if (!existing) {
       const opt = document.createElement('option');
       opt.value = value;
-      opt.textContent = value === '0' ? '仅手动刷新' : '每 ' + value + ' 秒刷新';
+      opt.textContent =
+        value === '0'
+          ? tr('drawer.refreshManual')
+          : tr('drawer.refreshEvery', { seconds: value });
       metricsIntervalSelect.appendChild(opt);
     }
     metricsIntervalSelect.value = value;
@@ -980,7 +1192,11 @@
   }
 
   function applyMetricsConfigControls(config) {
-    applyMetricsIntervalControl(config.refreshIntervalSeconds);
+    if (config.enabled) {
+      applyMetricsIntervalControl(config.refreshIntervalSeconds);
+    } else if (metricsIntervalSelect) {
+      metricsIntervalSelect.value = 'off';
+    }
     metricsCheckboxes.forEach(function (checkbox) {
       const region = checkbox.dataset.metricsRegion;
       const key = checkbox.dataset.metricsKey;
@@ -1042,9 +1258,28 @@
       return;
     }
     const sel = (metricsConfig && metricsConfig.sidebar) || {};
-    const shouldShowCard = hasAnySidebarMetric(sel);
+    const off = !metricsConfig.enabled;
+    metricsCard.classList.toggle('is-off', off);
+    const shouldShowCard = off || hasAnySidebarMetric(sel);
+    metricsBody.classList.toggle('hidden', off);
+    if (metricsRefreshBtn) metricsRefreshBtn.classList.toggle('hidden', off);
+    if (metricsDot) metricsDot.classList.toggle('hidden', off);
     metricsCard.classList.toggle('hidden', !shouldShowCard);
     if (!shouldShowCard) {
+      settingsScrollbar.update();
+      return;
+    }
+
+    if (off) {
+      metricsBody.textContent = '';
+      if (metricsStatusText) {
+        metricsStatusText.className = 'metrics-status-text';
+        metricsStatusText.textContent = tr('metrics.disabled');
+      }
+      if (metricsRefreshBtn) {
+        metricsRefreshBtn.disabled = true;
+        metricsRefreshBtn.classList.remove('is-spinning');
+      }
       settingsScrollbar.update();
       return;
     }
@@ -1056,32 +1291,32 @@
       metricsDot.className = 'metrics-dot';
       if (!connected) {
         metricsDot.classList.add('is-disconnected');
-        metricsDot.title = '未连接';
+        metricsDot.title = tr('metrics.disconnected');
       } else if (metricsState.status === 'error') {
         metricsDot.classList.add('is-error');
-        metricsDot.title = '状态采集异常';
+        metricsDot.title = tr('metrics.errorDot');
       } else if (metricsState.refreshing && !snap) {
         metricsDot.classList.add('is-loading');
-        metricsDot.title = '正在采集运行状态';
+        metricsDot.title = tr('metrics.loadingDot');
       } else {
         metricsDot.classList.add('is-connected');
-        metricsDot.title = '已连接';
+        metricsDot.title = tr('metrics.connected');
       }
     }
 
     if (metricsStatusText) {
       metricsStatusText.className = 'metrics-status-text';
       if (!connected) {
-        metricsStatusText.textContent = '未连接';
+        metricsStatusText.textContent = tr('metrics.disconnected');
       } else if (metricsState.status === 'error') {
         metricsStatusText.classList.add('is-error');
-        metricsStatusText.textContent = '采集异常';
+        metricsStatusText.textContent = tr('metrics.error');
       } else if (metricsState.refreshing && !snap) {
         metricsStatusText.classList.add('is-loading');
-        metricsStatusText.textContent = '采集中';
+        metricsStatusText.textContent = tr('metrics.loading');
       } else {
         metricsStatusText.classList.add('is-connected');
-        metricsStatusText.textContent = '已连接';
+        metricsStatusText.textContent = tr('metrics.connected');
       }
     }
 
@@ -1093,10 +1328,12 @@
     metricsBody.textContent = '';
 
     const unavailableTip = !connected
-      ? '未连接到 Kaggle 会话'
+      ? tr('metrics.notConnectedSession')
       : metricsState.status === 'error'
-        ? '采集失败：' + (metricsState.lastError || '未知错误')
-        : '正在采集运行状态…';
+        ? tr('metrics.collectFailed', { error: metricsState.lastError || tr('metrics.unknownError') })
+        : metricsConfig.refreshIntervalSeconds === 0 && !metricsState.refreshing
+          ? tr('metrics.manualHint')
+          : tr('metrics.collecting');
 
     const grid = document.createElement('div');
     grid.className = 'metrics-grid';
@@ -1114,23 +1351,24 @@
         const tip =
           (typeof cpu.coresUsed === 'number'
             ? cpu.coresUsed.toFixed(2) + ' / ' + coresLabel + ' vCPU'
-            : '配额 ' + coresLabel + ' vCPU') +
-          '（' +
+            : tr('metrics.quota', { cores: coresLabel })) +
+          ' (' +
           cpu.source +
-          '）';
+          ')';
         grid.appendChild(createMetricRow('CPU', fmtPercent(pct), pct, tip, false));
       } else {
         const tip = !snap
           ? unavailableTip
           : cpu && typeof cpu.limitCores === 'number'
-            ? '配额 ' +
-              (Number.isInteger(cpu.limitCores)
-                ? String(cpu.limitCores)
-                : cpu.limitCores.toFixed(1)) +
-              ' vCPU（' +
+            ? tr('metrics.quota', {
+                cores: Number.isInteger(cpu.limitCores)
+                  ? String(cpu.limitCores)
+                  : cpu.limitCores.toFixed(1)
+              }) +
+              ' (' +
               cpu.source +
-              '）'
-            : 'CPU 数据待刷新';
+              ')'
+            : tr('metrics.cpuPending');
         grid.appendChild(createMetricRow('CPU', EMPTY_METRIC_VALUE, 0, tip, true));
       }
     }
@@ -1141,17 +1379,17 @@
         const pct = (ram.workingSetBytes / ram.limitBytes) * 100;
         const extras = [];
         if (typeof ram.anonBytes === 'number') {
-          extras.push('匿名 ' + fmtGiB(ram.anonBytes));
+          extras.push(tr('metrics.ramAnon', { value: fmtGiB(ram.anonBytes) }));
         }
         if (typeof ram.fileBytes === 'number') {
-          extras.push('页缓存 ' + fmtGiB(ram.fileBytes));
+          extras.push(tr('metrics.ramCache', { value: fmtGiB(ram.fileBytes) }));
         }
         const tip =
           'Working Set ' +
           fmtGiB(ram.workingSetBytes) +
           ' / ' +
           fmtGiB(ram.limitBytes) +
-          (extras.length ? '（' + extras.join(' · ') + '）' : '');
+          (extras.length ? ' (' + extras.join(' · ') + ')' : '');
         grid.appendChild(
           createMetricRow(
             'RAM',
@@ -1162,7 +1400,7 @@
           )
         );
       } else {
-        const tip = !snap ? unavailableTip : '内存数据待刷新';
+        const tip = !snap ? unavailableTip : tr('metrics.ramPending');
         grid.appendChild(createMetricRow('RAM', EMPTY_METRIC_VALUE, 0, tip, true));
       }
     }
@@ -1193,10 +1431,10 @@
             typeof gpu.tempC === 'number' ? ' · ' + Math.round(gpu.tempC) + '°C' : '';
           const tip =
             gpu.name +
-            ' · 算力 ' +
+            tr('metrics.gpuUtil') +
             utilText +
             (hasVram
-              ? ' · 显存 ' +
+              ? tr('metrics.gpuVram') +
                 fmtGiB(gpu.memUsedMiB * MIB) +
                 ' / ' +
                 fmtGiB(gpu.memTotalMiB * MIB)
@@ -1206,10 +1444,10 @@
         });
       } else if (snap && snap.tpuDetected) {
         grid.appendChild(
-          createMetricRow('TPU', '已启用', null, '检测到 TPU 加速环境', false)
+          createMetricRow('TPU', tr('metrics.tpuEnabled'), null, tr('metrics.tpuTip'), false)
         );
       } else {
-        const tip = !snap ? unavailableTip : '当前会话无可用 GPU';
+        const tip = !snap ? unavailableTip : tr('metrics.noGpu');
         grid.appendChild(createMetricRow('GPU', EMPTY_METRIC_VALUE, 0, tip, true));
       }
     }
@@ -1220,17 +1458,19 @@
         const pct = (disk.usedBytes / disk.totalBytes) * 100;
         const val = fmtCompactBytes(disk.usedBytes) + '/' + fmtGiBShort(disk.totalBytes) + 'G';
         const tip =
-          '挂载路径：' +
+          tr('metrics.mountPath') +
           disk.path +
-          '（' +
+          ' (' +
           fmtGiB(disk.usedBytes) +
           ' / ' +
           fmtGiB(disk.totalBytes) +
-          '）';
-        grid.appendChild(createMetricRow('磁盘', val, pct, tip, false));
+          ')';
+        grid.appendChild(createMetricRow(tr('metrics.diskLabel'), val, pct, tip, false));
       } else {
-        const tip = !snap ? unavailableTip : '磁盘数据待刷新';
-        grid.appendChild(createMetricRow('磁盘', EMPTY_METRIC_VALUE, 0, tip, true));
+        const tip = !snap ? unavailableTip : tr('metrics.diskPending');
+        grid.appendChild(
+          createMetricRow(tr('metrics.diskLabel'), EMPTY_METRIC_VALUE, 0, tip, true)
+        );
       }
     }
 
@@ -1238,14 +1478,14 @@
       if (snap && typeof snap.sessionDurationMs === 'number') {
         const tipParts = [];
         if (snap.startedAt) {
-          tipParts.push('启动于 ' + fmtClock(Date.parse(snap.startedAt)));
+          tipParts.push(tr('metrics.startedAt') + fmtClock(Date.parse(snap.startedAt)));
         }
         if (typeof snap.kernelsCount === 'number') {
-          tipParts.push('活跃内核 ' + snap.kernelsCount);
+          tipParts.push(tr('metrics.activeKernels') + snap.kernelsCount);
         }
         grid.appendChild(
           createMetricRow(
-            '运行时长',
+            tr('metrics.durationLabel'),
             fmtDuration(snap.sessionDurationMs),
             null,
             tipParts.join(' · '),
@@ -1253,8 +1493,10 @@
           )
         );
       } else {
-        const tip = !snap ? unavailableTip : '会话时长暂不可用';
-        grid.appendChild(createMetricRow('运行时长', EMPTY_METRIC_VALUE, null, tip, true));
+        const tip = !snap ? unavailableTip : tr('metrics.durationUnavailable');
+        grid.appendChild(
+          createMetricRow(tr('metrics.durationLabel'), EMPTY_METRIC_VALUE, null, tip, true)
+        );
       }
     }
 
@@ -1263,18 +1505,16 @@
     const footer = document.createElement('div');
     if (!connected) {
       footer.className = 'metrics-footer';
-      footer.textContent = '未连接到 Kaggle 会话';
+      footer.textContent = tr('metrics.notConnectedSession');
     } else if (!snap) {
       const isError = metricsState.status === 'error';
       footer.className = 'metrics-footer' + (isError ? ' has-error' : '');
-      footer.textContent = isError
-        ? '采集失败：' + (metricsState.lastError || '未知错误')
-        : '正在采集运行状态…';
+      footer.textContent = unavailableTip;
     } else {
       footer.className = 'metrics-footer' + (metricsState.lastError ? ' has-error' : '');
       footer.textContent = metricsState.lastError
-        ? '刷新异常：' + metricsState.lastError
-        : '更新于 ' + fmtClock(snap.collectedAt);
+        ? tr('metrics.refreshError', { error: metricsState.lastError })
+        : tr('metrics.updatedAt', { time: fmtClock(snap.collectedAt) });
     }
     metricsBody.appendChild(footer);
 
@@ -1283,7 +1523,7 @@
 
   if (metricsRefreshBtn) {
     metricsRefreshBtn.addEventListener('click', function () {
-      if (!metricsState.connected || metricsState.refreshing) {
+      if (!metricsConfig.enabled || !metricsState.connected || metricsState.refreshing) {
         return;
       }
       vscode.postMessage({ type: 'refreshMetrics' });
@@ -1292,9 +1532,8 @@
 
   if (metricsIntervalSelect) {
     metricsIntervalSelect.addEventListener('change', function () {
-      const nextSeconds = Number(metricsIntervalSelect.value);
-      if (Number.isFinite(nextSeconds)) {
-        metricsConfig.refreshIntervalSeconds = nextSeconds;
+      const nextSeconds = metricsIntervalSelect.value === 'off' ? null : Number(metricsIntervalSelect.value);
+      if (nextSeconds === null || Number.isFinite(nextSeconds)) {
         vscode.postMessage({
           type: 'setMetricsRefreshInterval',
           refreshIntervalSeconds: nextSeconds
@@ -1340,17 +1579,12 @@
 
   const helpPopover = document.getElementById('helpPopover');
   const HELP_TEXT = {
-    url: 'Kaggle Notebook → Run → Kaggle Jupyter Server → 复制 VS Code Compatible URL。',
-    remoteDir: '相对于 Jupyter 根目录；Kaggle 上是 /kaggle/working，不能为空。',
-    pathMode: '保留相对路径可避免多选时同名文件互相覆盖。',
-    workspaceLocation:
-      '切换 Kaggle Workspace 远端目录树的显示位置。',
-    keepAlive:
-      '按设定间隔后台保活',
-    statusMonitor:
-      '设置获取状态的刷新频率。',
-    aiMcp:
-      '在本地回环（127.0.0.1）启动受随机令牌保护的 MCP Bridge，供 Antigravity、Claude Code、Cursor、Codex、VS Code Copilot 等 AI 客户端操作 Kaggle 云端文件、探索 /kaggle/input 数据集、查看硬件资源、结构化读写 Notebook（含看图），并在开启执行开关后运行云端代码与管理后台任务；Kaggle JWT 凭据永不落盘。'
+    url: tr('help.url'),
+    remoteDir: tr('help.remoteDir'),
+    pathMode: tr('help.pathMode'),
+    workspaceLocation: tr('help.workspaceLocation'),
+    statusMonitor: tr('help.statusMonitor'),
+    mcp: tr('help.mcp')
   };
   let helpAnchor = null;
 
@@ -1433,9 +1667,19 @@
   settingsScrollEl.addEventListener('scroll', closeHelp, { passive: true });
 
   let autosaveTimer;
+  // A click moves focus before firing click. Do not persist the draft on blur.
+  testButton.addEventListener('mousedown', function (event) {
+    event.preventDefault();
+  });
+  testButton.addEventListener('click', function () {
+    clearTimeout(autosaveTimer);
+    send('test');
+  });
   function scheduleAutosave() {
     clearTimeout(autosaveTimer);
+    if (busyAction === 'test') return;
     autosaveTimer = setTimeout(function () {
+      if (document.activeElement === testButton) return;
       vscode.postMessage({
         type: 'autosave',
         url: urlInput.value,
@@ -1451,6 +1695,14 @@
   if (pathModeSelect) {
     pathModeSelect.addEventListener('change', scheduleAutosave);
   }
+  if (languageSelect) {
+    languageSelect.addEventListener('change', function () {
+      vscode.postMessage({
+        type: 'setLanguage',
+        language: languageSelect.value || 'auto'
+      });
+    });
+  }
   if (workspaceLocationSelect) {
     workspaceLocationSelect.addEventListener('change', function () {
       const nextLocation = workspaceLocationSelect.value === 'explorer' ? 'explorer' : 'sidebar';
@@ -1462,134 +1714,183 @@
     });
   }
 
-  function postKeepAliveSettings() {
-    const enabled = keepAliveInput ? Boolean(keepAliveInput.checked) : true;
-    const minutes = clampKeepAliveMinutes(
-      keepAliveIntervalInput ? keepAliveIntervalInput.value : 10
-    );
+  if (typeof __KC_KEEP_ALIVE__ === 'undefined' || __KC_KEEP_ALIVE__) {
+    const keepAliveInput = document.getElementById('keepAlive');
+    const keepAliveIntervalInput = document.getElementById('keepAliveInterval');
+    const keepAliveIntervalGroup = document.getElementById('keepAliveIntervalGroup');
+
+    HELP_TEXT.keepAlive = 'Keep the Kaggle session alive in the background on the configured interval.';
+
+    extraLocaleApply = function (strings) {
+      if (strings && strings['keepAlive.helpText']) {
+        HELP_TEXT.keepAlive = strings['keepAlive.helpText'];
+      }
+    };
+
+    const clampKeepAliveMinutes = function (raw) {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) {
+        return 10;
+      }
+      return Math.min(30, Math.max(1, Math.floor(parsed)));
+    };
+
+    const applyKeepAliveControls = function (enabled, intervalMinutes) {
+      const isEnabled = enabled !== false;
+      const minutes = clampKeepAliveMinutes(intervalMinutes);
+      if (keepAliveInput) {
+        keepAliveInput.checked = isEnabled;
+      }
+      if (keepAliveIntervalInput) {
+        keepAliveIntervalInput.value = String(minutes);
+        keepAliveIntervalInput.disabled = !isEnabled;
+      }
+      if (keepAliveIntervalGroup) {
+        keepAliveIntervalGroup.classList.toggle('is-disabled', !isEnabled);
+      }
+    };
+
+    const postKeepAliveSettings = function () {
+      const enabled = keepAliveInput ? Boolean(keepAliveInput.checked) : true;
+      const minutes = clampKeepAliveMinutes(
+        keepAliveIntervalInput ? keepAliveIntervalInput.value : 10
+      );
+      if (keepAliveIntervalInput) {
+        keepAliveIntervalInput.value = String(minutes);
+        keepAliveIntervalInput.disabled = !enabled;
+      }
+      if (keepAliveIntervalGroup) {
+        keepAliveIntervalGroup.classList.toggle('is-disabled', !enabled);
+      }
+      vscode.postMessage({
+        type: 'setKeepAlive',
+        keepAlive: enabled,
+        keepAliveIntervalMinutes: minutes
+      });
+    }
+
+    extraControlsDisabledSync = function (blocked) {
+      if (keepAliveInput) {
+        keepAliveInput.disabled = blocked;
+      }
+      if (keepAliveIntervalInput) {
+        keepAliveIntervalInput.disabled = blocked || (keepAliveInput ? !keepAliveInput.checked : false);
+      }
+    };
+
+    extraStateApply = function (state) {
+      applyKeepAliveControls(state.keepAlive, state.keepAliveIntervalMinutes);
+    };
+
+    extraMessageHandler = function (message) {
+      if (message.type === 'keepAliveSettings') {
+        applyKeepAliveControls(message.keepAlive, message.keepAliveIntervalMinutes);
+        return true;
+      }
+      return false;
+    };
+
+    extraSendFields = function () {
+      return {
+        keepAlive: keepAliveInput ? Boolean(keepAliveInput.checked) : true,
+        keepAliveIntervalMinutes: clampKeepAliveMinutes(
+          keepAliveIntervalInput ? keepAliveIntervalInput.value : 10
+        )
+      };
+    };
+
+    if (keepAliveInput) {
+      keepAliveInput.addEventListener('change', postKeepAliveSettings);
+    }
     if (keepAliveIntervalInput) {
-      keepAliveIntervalInput.value = String(minutes);
-      keepAliveIntervalInput.disabled = !enabled;
-    }
-    if (keepAliveIntervalGroup) {
-      keepAliveIntervalGroup.classList.toggle('is-disabled', !enabled);
-    }
-    vscode.postMessage({
-      type: 'setKeepAlive',
-      keepAlive: enabled,
-      keepAliveIntervalMinutes: minutes
-    });
-  }
-
-  if (keepAliveInput) {
-    keepAliveInput.addEventListener('change', postKeepAliveSettings);
-  }
-  if (keepAliveIntervalInput) {
-    keepAliveIntervalInput.addEventListener('change', postKeepAliveSettings);
-  }
-
-  function syncAiEnabledVisuals(enabled) {
-    if (aiSubControlsEl) {
-      aiSubControlsEl.classList.toggle('is-inactive', !enabled);
-    }
-    if (aiCopyMcpConfigBtn) {
-      aiCopyMcpConfigBtn.classList.toggle('is-muted', !enabled);
+      keepAliveIntervalInput.addEventListener('change', postKeepAliveSettings);
     }
   }
 
-  function applyAiControls(ai) {
-    if (!ai) {
+  function syncMcpEnabledVisuals(enabled) {
+    if (mcpSubControlsEl) {
+      mcpSubControlsEl.classList.toggle('is-inactive', !enabled);
+    }
+    if (mcpCopyConfigBtn) {
+      mcpCopyConfigBtn.classList.toggle('is-muted', !enabled);
+    }
+  }
+
+  function applyMcpControls(mcp) {
+    if (!mcp) {
       return;
     }
-    const enabled = Boolean(ai.enabled);
-    if (aiEnabledInput) {
-      aiEnabledInput.checked = enabled;
+    if (typeof mcp.ackSeq === 'number' && mcp.ackSeq < mcpMutationSeq && !mcp.force) {
+      return;
     }
-    syncAiEnabledVisuals(enabled);
+    if (mcp.force && typeof mcp.ackSeq === 'number' && mcp.ackSeq > mcpMutationSeq) {
+      mcpMutationSeq = mcp.ackSeq;
+    }
+    const enabled = Boolean(mcp.enabled);
+    if (mcpEnabledInput) {
+      mcpEnabledInput.checked = enabled;
+    }
+    syncMcpEnabledVisuals(enabled);
     const mode =
-      ai.permissionMode === 'readOnly' || ai.permissionMode === 'full'
-        ? ai.permissionMode
+      mcp.permissionMode === 'readOnly' || mcp.permissionMode === 'full'
+        ? mcp.permissionMode
         : 'readWrite';
-    aiPermissionModeControl.setValue(mode);
-    updateAiPermissionHint(mode);
-    if (aiAllowOutsideCheckbox) {
-      aiAllowOutsideCheckbox.checked = Boolean(ai.allowOutsideRemoteDir);
+    mcpPermissionModeControl.setValue(mode);
+    updateMcpPermissionHint(mode);
+    if (mcpAllowOutsideCheckbox) {
+      mcpAllowOutsideCheckbox.checked = Boolean(mcp.allowOutsideRemoteDir);
     }
-    if (aiAllowCodeExecutionCheckbox) {
-      aiAllowCodeExecutionCheckbox.checked = Boolean(ai.allowCodeExecution);
-    }
-    if (aiBridgeStatusEl) {
-      aiBridgeStatusEl.className = 'ai-status-bar';
-      let labelText = '已停止';
-      let endpointText = '未监听端口';
-      if (ai.running && ai.port) {
-        aiBridgeStatusEl.classList.add('is-running');
-        labelText = '运行中';
-        endpointText = '127.0.0.1:' + ai.port;
-      } else if (enabled) {
-        aiBridgeStatusEl.classList.add('is-starting');
-        labelText = '启动中';
-        endpointText = '正在启动本地 MCP Bridge…';
-      }
-      aiBridgeStatusEl.title = labelText + ' · ' + endpointText;
-      if (aiStatusLabelEl) {
-        aiStatusLabelEl.textContent = labelText;
-      }
-      if (aiBridgeStatusTextEl) {
-        aiBridgeStatusTextEl.textContent = endpointText;
-      } else {
-        aiBridgeStatusEl.textContent = labelText + ' · ' + endpointText;
-      }
+    if (mcpAllowCodeExecutionCheckbox) {
+      mcpAllowCodeExecutionCheckbox.checked = Boolean(mcp.allowCodeExecution);
     }
   }
 
-  function postAiSettings() {
-    const enabled = aiEnabledInput ? Boolean(aiEnabledInput.checked) : undefined;
-    if (typeof enabled === 'boolean') {
-      syncAiEnabledVisuals(enabled);
+  function postMcpPatch(patch) {
+    if (projectBlocked) {
+      return;
     }
-    vscode.postMessage({
-      type: 'setAiSettings',
-      enabled: enabled,
-      permissionMode: aiPermissionModeControl.getValue(),
-      allowOutsideRemoteDir: aiAllowOutsideCheckbox
-        ? Boolean(aiAllowOutsideCheckbox.checked)
-        : undefined,
-      allowCodeExecution: aiAllowCodeExecutionCheckbox
-        ? Boolean(aiAllowCodeExecutionCheckbox.checked)
-        : undefined
+    if (typeof patch.enabled === 'boolean') {
+      syncMcpEnabledVisuals(patch.enabled);
+    }
+    mcpMutationSeq += 1;
+    vscode.postMessage(Object.assign({ type: 'setMcpSettings', seq: mcpMutationSeq }, patch));
+  }
+
+  if (mcpEnabledInput) {
+    mcpEnabledInput.addEventListener('change', function () {
+      postMcpPatch({ enabled: Boolean(mcpEnabledInput.checked) });
     });
   }
-
-  if (aiEnabledInput) {
-    aiEnabledInput.addEventListener('change', postAiSettings);
+  if (mcpAllowOutsideCheckbox) {
+    mcpAllowOutsideCheckbox.addEventListener('change', function () {
+      postMcpPatch({ allowOutsideRemoteDir: Boolean(mcpAllowOutsideCheckbox.checked) });
+    });
   }
-  if (aiAllowOutsideCheckbox) {
-    aiAllowOutsideCheckbox.addEventListener('change', postAiSettings);
-  }
-  if (aiAllowCodeExecutionCheckbox) {
-    aiAllowCodeExecutionCheckbox.addEventListener('change', postAiSettings);
+  if (mcpAllowCodeExecutionCheckbox) {
+    mcpAllowCodeExecutionCheckbox.addEventListener('change', function () {
+      postMcpPatch({ allowCodeExecution: Boolean(mcpAllowCodeExecutionCheckbox.checked) });
+    });
   }
 
   let copyFeedbackTimer;
-  if (aiCopyMcpConfigBtn) {
-    aiCopyMcpConfigBtn.addEventListener('click', function () {
+  if (mcpCopyConfigBtn) {
+    mcpCopyConfigBtn.addEventListener('click', function () {
       vscode.postMessage({
         type: 'copyMcpConfig',
-        format: aiMcpFormatSelect ? aiMcpFormatSelect.value : 'mcpServers'
+        format: mcpFormatSelect ? mcpFormatSelect.value : 'mcpServers'
       });
-      aiCopyMcpConfigBtn.classList.add('is-copied');
-      if (aiCopyMcpConfigLabelEl) {
+      mcpCopyConfigBtn.classList.add('is-copied');
+      if (mcpCopyConfigLabelEl) {
         clearTimeout(copyFeedbackTimer);
-        aiCopyMcpConfigLabelEl.textContent = '已复制 MCP 配置';
+        mcpCopyConfigLabelEl.textContent = tr('drawer.mcpCopiedBtn');
         copyFeedbackTimer = setTimeout(function () {
-          aiCopyMcpConfigBtn.classList.remove('is-copied');
-          aiCopyMcpConfigLabelEl.textContent = '复制 MCP 配置';
+          mcpCopyConfigBtn.classList.remove('is-copied');
+          mcpCopyConfigLabelEl.textContent = tr('drawer.mcpCopyBtn');
         }, 1800);
       }
     });
   }
 
-  syncAiEnabledVisuals(false);
+  syncMcpEnabledVisuals(false);
   vscode.postMessage({ type: 'ready' });
 })();

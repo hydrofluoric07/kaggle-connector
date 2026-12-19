@@ -1,4 +1,5 @@
 import { KaggleError } from './errors';
+import { t } from './i18n';
 import { normalizeRemotePath } from './url';
 
 export const KERNEL_CWD_MARKER = '__KC_CWD__:';
@@ -39,7 +40,7 @@ export function splitRemoteDirParts(remoteDir: string): string[] {
   const parts = normalized.split('/').filter(Boolean);
   for (const part of parts) {
     if (part === '.' || part === '..' || part.includes('/') || part.includes('\\')) {
-      throw new KaggleError('badRequest', `无效的工作目录路径：${remoteDir}`);
+      throw new KaggleError('badRequest', t('cwd.invalidPath', { remoteDir }));
     }
   }
   return parts;
@@ -118,10 +119,11 @@ export function buildStartupScriptCode(parts: readonly string[]): string {
  */
 export function buildKernelConfigureCwdCode(
   parts: readonly string[],
-  enabled: boolean
+  enabled: boolean,
+  projectId = 'global'
 ): string {
   if (enabled && parts.length === 0) {
-    throw new KaggleError('badRequest', '工作目录不能为空');
+    throw new KaggleError('badRequest', t('cwd.empty'));
   }
   const partsJson = JSON.stringify(parts);
   const startupBase64 = enabled
@@ -142,10 +144,35 @@ export function buildKernelConfigureCwdCode(
     '        ipython_dir = os.path.expanduser("~/.ipython")',
     '    startup_dir = os.path.join(ipython_dir, "profile_default", "startup")',
     `    startup_path = os.path.join(startup_dir, ${JSON.stringify(STARTUP_SCRIPT_NAME)})`,
+    '    import hashlib, fcntl, tempfile',
+    '    if enabled:',
+    '        os.makedirs(startup_dir, exist_ok=True)',
+    '    if not os.path.isdir(startup_dir):',
+    '        print(' + JSON.stringify(KERNEL_CWD_MARKER) + ' + json.dumps({"ok": True}))',
+    '        return',
+    '    import contextlib',
+    '    with contextlib.ExitStack() as stack:',
+    '        fd = os.open(startup_dir, os.O_RDONLY)',
+    '        stack.callback(os.close, fd)',
+    '        fcntl.flock(fd, fcntl.LOCK_EX)',
+    '        owner = ' + JSON.stringify('# Kaggle Connector ' + projectId + ' '),
+    '        def signed(body):',
+    '            return owner.encode() + hashlib.sha256(body).hexdigest().encode() + b"\\n" + body',
+    '        if os.path.lexists(startup_path):',
+    '            if os.path.islink(startup_path) or not os.path.isfile(startup_path):',
+    '                raise RuntimeError("Unsafe startup file")',
+    '            with open(startup_path, "rb") as f:',
+    '                previous = f.read(65537)',
+    '            if len(previous) > 65536 or previous != signed(previous.partition(b"\\n")[2]):',
+    '                raise RuntimeError("Startup script belongs to another project or was modified")',
+    '        if enabled:',
+    '            with tempfile.NamedTemporaryFile(dir=startup_dir, delete=False) as tmp:',
+    '                tmp.write(signed(base64.b64decode(startup_b64)))',
+    '            os.replace(tmp.name, startup_path)',
+    '        elif os.path.lexists(startup_path):',
+    '            os.unlink(startup_path)',
     '    if not enabled:',
     '        try:',
-    '            if os.path.lexists(startup_path):',
-    '                os.unlink(startup_path)',
     '            print(' + JSON.stringify(KERNEL_CWD_MARKER) + ' + json.dumps({"ok": True, "startupConfigured": False, "dirExists": False, "cwdChanged": False, "startupPath": startup_path}))',
     '        except Exception as exc:',
     '            print(' + JSON.stringify(KERNEL_CWD_MARKER) + ' + json.dumps({"ok": False, "error": str(exc)}))',
@@ -155,14 +182,6 @@ export function buildKernelConfigureCwdCode(
     '        return',
     ...jupyterRootResolveLines('    '),
     '    proj = os.path.abspath(os.path.join(root, *parts))',
-    '    try:',
-    '        os.makedirs(startup_dir, exist_ok=True)',
-    '        script_text = base64.b64decode(startup_b64).decode("utf-8")',
-    '        with open(startup_path, "w", encoding="utf-8") as f:',
-    '            f.write(script_text)',
-    '    except Exception as exc:',
-    '        print(' + JSON.stringify(KERNEL_CWD_MARKER) + ' + json.dumps({"ok": False, "error": str(exc)}))',
-    '        return',
     '    dir_exists = False',
     '    cwd_changed = False',
     '    if os.path.commonpath([root, os.path.realpath(proj)]) == root:',
@@ -206,7 +225,7 @@ export function parseKernelConfigureCwdResult(
     try {
       payload = JSON.parse(markerLine.slice(KERNEL_CWD_MARKER.length)) as typeof payload;
     } catch {
-      throw new KaggleError('unknown', '内核工作目录配置返回内容无效', {
+      throw new KaggleError('unknown', t('cwd.invalidPayload'), {
         detail: markerLine.slice(0, 200)
       });
     }
@@ -219,17 +238,17 @@ export function parseKernelConfigureCwdResult(
         startupPath: typeof payload.startupPath === 'string' ? payload.startupPath : undefined
       };
     }
-    const detail = typeof payload.error === 'string' ? payload.error : '远端内核目录配置失败';
-    throw new KaggleError('badRequest', `远端内核目录配置失败：${detail}`, { detail });
+    const detail = typeof payload.error === 'string' ? payload.error : t('cwd.failedDefault');
+    throw new KaggleError('badRequest', t('cwd.failed', { detail }), { detail });
   }
 
   if (result.errorName) {
-    throw new KaggleError('badRequest', `内核执行失败：${result.errorName}`, {
+    throw new KaggleError('badRequest', t('cwd.kernelExecFailed', { errorName: result.errorName }), {
       detail: result.errorValue
     });
   }
 
-  throw new KaggleError('unknown', '内核未返回工作目录配置结果', {
+  throw new KaggleError('unknown', t('cwd.noResult'), {
     detail: (result.stderr || result.stdout).slice(0, 200)
   });
 }

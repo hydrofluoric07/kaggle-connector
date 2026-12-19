@@ -131,6 +131,25 @@ test('official McpServer validates arguments via Zod and returns structured succ
       arguments: {}
     });
     assert.equal(unknownTool.isError, true);
+
+    // 5. New kaggle_job wait and kaggle_upload excludeGlobs params pass Zod validation
+    const waitCall = await client.callTool({
+      name: 'kaggle_job',
+      arguments: { action: 'wait', jobId: 'job_123', timeoutSeconds: 60, pollIntervalSeconds: 3 }
+    });
+    assert.equal(waitCall.isError, false);
+
+    const invalidWait = await client.callTool({
+      name: 'kaggle_job',
+      arguments: { action: 'wait', jobId: 'job_123', timeoutSeconds: 300 }
+    });
+    assert.equal(invalidWait.isError, true);
+
+    const uploadWithExcludes = await client.callTool({
+      name: 'kaggle_upload',
+      arguments: { localPaths: ['ml'], excludeGlobs: ['ml/artifacts/', 'ml/cache/'], dryRun: true }
+    });
+    assert.equal(uploadWithExcludes.isError, false);
   } finally {
     await client.close();
     await server.close();
@@ -140,10 +159,10 @@ test('official McpServer validates arguments via Zod and returns structured succ
 test('classifyAiToolError maps session errors and redacts Kaggle URL tokens and JWTs', () => {
   const jwt =
     'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwMTIzNDU2Nzg5MCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
-  const rawMessage = `GET https://kkb-production.jupyter-proxy.kaggle.net/k/secret-session-id/proxy/api/status?token=abc123 failed with ${jwt}`;
+  const rawMessage = `GET https://kkb-production.jupyter-proxy.kaggle.net/k/secret-session-id/shortSecret/proxy/api/status?token=abc123 failed with ${jwt}`;
   const redacted = redactSensitiveUrls(rawMessage);
   assert.doesNotMatch(redacted, /secret-session-id/);
-  assert.doesNotMatch(redacted, /abc123/);
+  assert.doesNotMatch(redacted, /abc123|shortSecret/);
   assert.doesNotMatch(redacted, /SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c/);
 
   const mapped = classifyAiToolError(new KaggleError('auth', rawMessage));

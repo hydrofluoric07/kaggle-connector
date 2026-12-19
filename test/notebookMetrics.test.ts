@@ -225,7 +225,7 @@ test('formatStatusBarText strictly respects checked fields and omits GPU on pure
     disk: true,
     sessionDuration: true
   });
-  assert.equal(textDiskDuration, '$(pulse) 磁盘 2.1/19.5G · 3h 04m');
+  assert.equal(textDiskDuration, '$(pulse) Disk 2.1/19.5G · 3h 04m');
 
   // Only GPU checked on pure CPU session -> status bar hidden (undefined)
   assert.equal(formatStatusBarText(state, { ...NONE_SELECTED, gpu: true }), undefined);
@@ -249,19 +249,20 @@ test('formatStatusBarText strictly respects checked fields and omits GPU on pure
 
   // Pure CPU tooltip includes RAM breakdown and omits GPU details completely
   const cfg: StatusMonitorConfig = {
+    enabled: true,
     refreshIntervalSeconds: 10,
     sidebar: ALL_SELECTED,
     statusBar: { cpu: true, ram: true, gpu: true, disk: false, sessionDuration: false }
   };
   const tooltip = formatStatusBarTooltipLines(state, cfg).join('\n');
-  assert.match(tooltip, /Working Set|匿名/);
+  assert.match(tooltip, /Working Set|Anon/);
   assert.doesNotMatch(tooltip, /GPU/);
-  assert.match(tooltip, /每 10 秒/);
+  assert.match(tooltip, /Every 10s/);
 
   // Multi-GPU tooltip lists each GPU independently
   const multiGpuTooltip = formatStatusBarTooltipLines(multiGpuState, cfg).join('\n');
-  assert.match(multiGpuTooltip, /\*\*GPU 0\*\*（Tesla T4）：算力 40%/);
-  assert.match(multiGpuTooltip, /\*\*GPU 1\*\*（Tesla T4）：算力 60%/);
+  assert.match(multiGpuTooltip, /\*\*GPU 0\*\* \(Tesla T4\): Util 40%/);
+  assert.match(multiGpuTooltip, /\*\*GPU 1\*\* \(Tesla T4\): Util 60%/);
 });
 
 test('formatBytesGiB and formatDuration format boundary values cleanly', () => {
@@ -283,7 +284,19 @@ test('generated Python probe executes cleanly under python3 and parses valid met
   });
   let stdout: string;
   try {
-    stdout = execFileSync('python3', ['-c', code], { encoding: 'utf8', timeout: 5000 });
+    // The remote runtime is Linux. Supply cgroup fixtures on non-Linux development hosts.
+    const host = process.platform === 'linux' ? '' : [
+      'import io, time',
+      'def open(path, *args, **kwargs):',
+      '    return io.StringIO({',
+      '        "/sys/fs/cgroup/cpu.stat": "usage_usec " + str(time.monotonic_ns() // 1000),',
+      '        "/sys/fs/cgroup/cpu.max": "200000 100000",',
+      '        "/sys/fs/cgroup/memory.current": "1024",',
+      '        "/sys/fs/cgroup/memory.max": "4096",',
+      '    }[path])',
+      ''
+    ].join('\n');
+    stdout = execFileSync('python3', ['-c', host + code], { encoding: 'utf8', timeout: 10000 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
       return;

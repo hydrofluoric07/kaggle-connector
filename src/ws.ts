@@ -4,6 +4,7 @@ import * as https from 'node:https';
 import type * as net from 'node:net';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { KaggleError, classifyHttpError, classifyNetworkError } from './core/errors';
+import { t } from './core/i18n';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_PAYLOAD_BYTES = 16 * 1024 * 1024;
@@ -92,7 +93,7 @@ class MinimalWebSocket {
 
   sendText(text: string): void {
     if (this.closed) {
-      throw new KaggleError('network', 'WebSocket 连接已关闭');
+      throw new KaggleError('network', t('ws.closed'));
     }
     this.socket.write(encodeClientFrame(0x1, Buffer.from(text, 'utf8')));
   }
@@ -248,14 +249,14 @@ function tryDecodeServerFrame(
     }
     const bigLength = buffer.readBigUInt64BE(2);
     if (bigLength > BigInt(MAX_WS_PAYLOAD_BYTES)) {
-      throw new KaggleError('unknown', 'WebSocket 响应帧过大');
+      throw new KaggleError('unknown', t('ws.frameTooLarge'));
     }
     payloadLength = Number(bigLength);
     offset = 10;
   }
 
   if (payloadLength > MAX_WS_PAYLOAD_BYTES) {
-    throw new KaggleError('unknown', 'WebSocket 响应帧过大');
+    throw new KaggleError('unknown', t('ws.frameTooLarge'));
   }
 
   const maskOffset = offset;
@@ -283,7 +284,7 @@ function tryDecodeServerFrame(
 
 function openWebSocket(url: string, options: WebSocketConnectOptions): Promise<MinimalWebSocket> {
   if (options.signal?.aborted) {
-    return Promise.reject(new KaggleError('cancelled', '操作已取消'));
+    return Promise.reject(new KaggleError('cancelled', t('common.cancelled')));
   }
 
   const target = new URL(url);
@@ -342,7 +343,7 @@ function openWebSocket(url: string, options: WebSocketConnectOptions): Promise<M
 
     const timeoutMs = options.timeoutMs ?? 30000;
     timeoutTimer = setTimeout(() => {
-      const timeoutError = new Error(`WebSocket 连接超时（${timeoutMs} ms）`) as Error & {
+      const timeoutError = new Error(t('ws.connectTimeout', { ms: timeoutMs })) as Error & {
         code?: string;
       };
       timeoutError.code = 'ETIMEDOUT';
@@ -350,7 +351,7 @@ function openWebSocket(url: string, options: WebSocketConnectOptions): Promise<M
     }, timeoutMs);
 
     if (options.signal) {
-      abortListener = () => fail(new KaggleError('cancelled', '操作已取消'));
+      abortListener = () => fail(new KaggleError('cancelled', t('common.cancelled')));
       options.signal.addEventListener('abort', abortListener, { once: true });
     }
 
@@ -367,7 +368,7 @@ function openWebSocket(url: string, options: WebSocketConnectOptions): Promise<M
       const accept = String(response.headers['sec-websocket-accept'] ?? '');
       if (accept && accept !== expectedAccept) {
         socket.destroy();
-        fail(new KaggleError('network', 'WebSocket 握手校验失败'));
+        fail(new KaggleError('network', t('ws.handshakeFailed')));
         return;
       }
       if (settled) {
@@ -497,7 +498,7 @@ export class KernelChannelSession {
   ): Promise<KernelExecuteResult> {
     const run = async (): Promise<KernelExecuteResult> => {
       if (!this.ws.isOpen()) {
-        throw new KaggleError('network', 'WebSocket 连接已关闭');
+        throw new KaggleError('network', t('ws.closed'));
       }
       const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
       return executeOnWebSocket(this.ws, this.session, code, timeoutMs, options.signal, {
@@ -743,7 +744,7 @@ function waitForKernelMessage<T>(
   onCleanup?: () => void
 ): Promise<T> {
   if (signal?.aborted) {
-    return Promise.reject(new KaggleError('cancelled', '操作已取消'));
+    return Promise.reject(new KaggleError('cancelled', t('common.cancelled')));
   }
 
   return new Promise<T>((resolve, reject) => {
@@ -785,13 +786,13 @@ function waitForKernelMessage<T>(
     };
 
     timer = setTimeout(() => {
-      const error = new Error(`内核执行超时（${timeoutMs} ms）`) as Error & { code?: string };
+      const error = new Error(t('ws.execTimeout', { ms: timeoutMs })) as Error & { code?: string };
       error.code = 'ETIMEDOUT';
       fail(classifyNetworkError(error));
     }, timeoutMs);
 
     if (signal) {
-      abortListener = () => fail(new KaggleError('cancelled', '操作已取消'));
+      abortListener = () => fail(new KaggleError('cancelled', t('common.cancelled')));
       signal.addEventListener('abort', abortListener, { once: true });
     }
 
@@ -810,7 +811,7 @@ function waitForKernelMessage<T>(
     });
 
     unsubClose = ws.onClose((reason) => {
-      fail(reason ?? new KaggleError('network', '内核 WebSocket 连接已断开'));
+      fail(reason ?? new KaggleError('network', t('ws.kernelDisconnected')));
     });
 
     try {

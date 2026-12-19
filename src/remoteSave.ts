@@ -1,3 +1,5 @@
+import { t } from './core/i18n';
+
 export interface RemoteUploadQueueOptions {
   /** Upload the latest content for a key. Errors reject waiting save calls. */
   upload: (key: string, content: Uint8Array) => Promise<void>;
@@ -6,6 +8,8 @@ export interface RemoteUploadQueueOptions {
   getDebounceMs: () => number;
   /** Force an upload if content has been pending this long, even while saving. */
   getMaxDelayMs: () => number;
+  /** Fired whenever the set of keys with queued or in-flight uploads changes. */
+  onDidChangePending?: () => void;
 }
 
 interface PendingUpload {
@@ -36,7 +40,7 @@ export class RemoteUploadQueue {
 
   write(key: string, content: Uint8Array): Promise<void> {
     if (this.disposed) {
-      return Promise.reject(new Error('上传队列已释放'));
+      return Promise.reject(new Error(t('remoteSave.disposed')));
     }
     if (!this.options.shouldDebounce()) {
       return this.writeNow(key, content);
@@ -44,6 +48,7 @@ export class RemoteUploadQueue {
 
     return new Promise<void>((resolve, reject) => {
       const now = Date.now();
+      const wasPending = this.hasPending(key);
       let entry = this.pending.get(key);
       if (!entry) {
         entry = { content, firstQueuedAt: now, waiters: [] };
@@ -56,6 +61,9 @@ export class RemoteUploadQueue {
         }
       }
       entry.waiters.push({ resolve, reject });
+      if (!wasPending) {
+        this.notifyPendingChange();
+      }
 
       const debounceMs = Math.max(0, this.options.getDebounceMs());
       const maxDelayMs = Math.max(0, this.options.getMaxDelayMs());
@@ -78,8 +86,9 @@ export class RemoteUploadQueue {
    */
   writeNow(key: string, content: Uint8Array): Promise<void> {
     if (this.disposed) {
-      return Promise.reject(new Error('上传队列已释放'));
+      return Promise.reject(new Error(t('remoteSave.disposed')));
     }
+    const wasPending = this.hasPending(key);
     let entry = this.pending.get(key);
     if (!entry) {
       entry = { content, firstQueuedAt: Date.now(), waiters: [] };
@@ -90,6 +99,9 @@ export class RemoteUploadQueue {
         clearTimeout(entry.timer);
         entry.timer = undefined;
       }
+    }
+    if (!wasPending) {
+      this.notifyPendingChange();
     }
     return new Promise<void>((resolve, reject) => {
       entry!.waiters.push({ resolve, reject });
@@ -118,6 +130,10 @@ export class RemoteUploadQueue {
   }
 
   /** True when a key has queued debounced content or an active upload in flight. */
+  pendingKeys(): string[] {
+    return [...new Set([...this.pending.keys(), ...this.chains.keys()])];
+  }
+
   hasPending(key: string): boolean {
     return this.pending.has(key) || this.chains.has(key);
   }
@@ -132,14 +148,29 @@ export class RemoteUploadQueue {
 
   dispose(): void {
     this.disposed = true;
-    const error = new Error('上传队列已释放');
-    for (const entry of this.pending.values()) {
+    const error = new Error(t('remoteSave.disposed'));
+    let removedStandalone = false;
+    for (const [key, entry] of this.pending.entries()) {
+      if (!this.chains.has(key)) {
+        removedStandalone = true;
+      }
       if (entry.timer) {
         clearTimeout(entry.timer);
       }
       entry.waiters.forEach((waiter) => waiter.reject(error));
     }
     this.pending.clear();
+    if (removedStandalone) {
+      this.notifyPendingChange();
+    }
+  }
+
+  private notifyPendingChange(): void {
+    try {
+      this.options.onDidChangePending?.();
+    } catch {
+      // Ignore listener errors so queue state transitions never fail.
+    }
   }
 
   private enqueue(key: string, content: Uint8Array): Promise<void> {
@@ -151,6 +182,9 @@ export class RemoteUploadQueue {
     return next.finally(() => {
       if (this.chains.get(key) === next) {
         this.chains.delete(key);
+        if (!this.pending.has(key)) {
+          this.notifyPendingChange();
+        }
       }
     });
   }
